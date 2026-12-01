@@ -1,0 +1,440 @@
+{
+ "nodes": [
+  {
+   "name": "paragraph",
+   "content": "inline*",
+   "inline": false,
+   "textblock": true,
+   "leaf": false,
+   "dfa": [
+    {
+     "validEnd": true,
+     "edges": [
+      [
+       "hardBreak",
+       0
+      ],
+      [
+       "text",
+       0
+      ],
+      [
+       "noteLink",
+       0
+      ]
+     ]
+    }
+   ]
+  },
+  {
+   "name": "blockquote",
+   "content": "block+",
+   "inline": false,
+   "textblock": false,
+   "leaf": false,
+   "dfa": [
+    {
+     "validEnd": false,
+     "edges": [
+      [
+       "paragraph",
+       1
+      ],
+      [
+       "blockquote",
+       1
+      ],
+      [
+       "bulletList",
+       1
+      ],
+      [
+       "heading",
+       1
+      ],
+      [
+       "horizontalRule",
+       1
+      ],
+      [
+       "orderedList",
+       1
+      ],
+      [
+       "codeBlock",
+       1
+      ]
+     ]
+    },
+    {
+     "validEnd": true,
+     "edges": [
+      [
+       "paragraph",
+       1
+      ],
+      [
+       "blockquote",
+       1
+      ],
+      [
+       "bulletList",
+       1
+      ],
+      [
+       "heading",
+       1
+      ],
+      [
+       "horizontalRule",
+       1
+      ],
+      [
+       "orderedList",
+       1
+      ],
+      [
+       "codeBlock",
+       1
+      ]
+     ]
+    }
+   ]
+  },
+  {
+   "name": "bulletList",
+   "content": "listItem+",
+   "inline": false,
+   "textblock": false,
+   "leaf": false,
+   "dfa": [
+    {
+     "validEnd": false,
+     "edges": [
+      [
+       "listItem",
+       1
+      ]
+     ]
+    },
+    {
+     "validEnd": true,
+     "edges": [
+      [
+       "listItem",
+       1
+      ]
+     ]
+    }
+   ]
+  },
+  {
+   "name": "hardBreak",
+   "content": "",
+   "inline": true,
+   "textblock": false,
+   "leaf": true,
+   "dfa": [
+    {
+     "validEnd": true,
+     "edges": []
+    }
+   ]
+  },
+  {
+   "name": "heading",
+   "content": "inline*",
+   "inline": false,
+   "textblock": true,
+   "leaf": false,
+   "dfa": [
+    {
+     "validEnd": true,
+     "edges": [
+      [
+       "hardBreak",
+       0
+      ],
+      [
+       "text",
+       0
+      ],
+      [
+       "noteLink",
+       0
+      ]
+     ]
+    }
+   ]
+  },
+  {
+   "name": "horizontalRule",
+   "content": "",
+   "inline": false,
+   "textblock": false,
+   "leaf": true,
+   "dfa": [
+    {
+     "validEnd": true,
+     "edges": []
+    }
+   ]
+  },
+  {
+   "name": "listItem",
+   "content": "paragraph block*",
+   "inline": false,
+   "textblock": false,
+   "leaf": false,
+   "dfa": [
+    {
+     "validEnd": false,
+     "edges": [
+      [
+       "paragraph",
+       1
+      ]
+     ]
+    },
+    {
+     "validEnd": true,
+     "edges": [
+      [
+       "paragraph",
+       1
+      ],
+      [
+       "blockquote",
+       1
+      ],
+      [
+       "bulletList",
+       1
+      ],
+      [
+       "heading",
+       1
+      ],
+      [
+       "horizontalRule",
+       1
+      ],
+      [
+       "orderedList",
+       1
+      ],
+      [
+       "codeBlock",
+       1
+      ]
+     ]
+    }
+   ]
+  },
+  {
+   "name": "orderedList",
+   "content": "listItem+",
+   "inline": false,
+   "textblock": false,
+   "leaf": false,
+   "dfa": [
+    {
+     "validEnd": false,
+     "edges": [
+      [
+       "listItem",
+       1
+      ]
+     ]
+    },
+    {
+     "validEnd": true,
+     "edges": [
+      [
+       "listItem",
+       1
+      ]
+     ]
+    }
+   ]
+  },
+  {
+   "name": "text",
+   "content": "",
+   "inline": true,
+   "textblock": false,
+   "leaf": true,
+   "dfa": [
+    {
+     "validEnd": true,
+     "edges": []
+    }
+   ]
+  },
+  {
+   "name": "doc",
+   "content": "title block+",
+   "inline": false,
+   "textblock": false,
+   "leaf": false,
+   "dfa": [
+    {
+     "validEnd": false,
+     "edges": [
+      [
+       "title",
+       1
+      ]
+     ]
+    },
+    {
+     "validEnd": false,
+     "edges": [
+      [
+       "paragraph",
+       2
+      ],
+      [
+       "blockquote",
+       2
+      ],
+      [
+       "bulletList",
+       2
+      ],
+      [
+       "heading",
+       2
+      ],
+      [
+       "horizontalRule",
+       2
+      ],
+      [
+       "orderedList",
+       2
+      ],
+      [
+       "codeBlock",
+       2
+      ]
+     ]
+    },
+    {
+     "validEnd": true,
+     "edges": [
+      [
+       "paragraph",
+       2
+      ],
+      [
+       "blockquote",
+       2
+      ],
+      [
+       "bulletList",
+       2
+      ],
+      [
+       "heading",
+       2
+      ],
+      [
+       "horizontalRule",
+       2
+      ],
+      [
+       "orderedList",
+       2
+      ],
+      [
+       "codeBlock",
+       2
+      ]
+     ]
+    }
+   ]
+  },
+  {
+   "name": "title",
+   "content": "text*",
+   "inline": false,
+   "textblock": true,
+   "leaf": false,
+   "dfa": [
+    {
+     "validEnd": true,
+     "edges": [
+      [
+       "text",
+       0
+      ]
+     ]
+    }
+   ]
+  },
+  {
+   "name": "codeBlock",
+   "content": "text*",
+   "inline": false,
+   "textblock": true,
+   "leaf": false,
+   "dfa": [
+    {
+     "validEnd": true,
+     "edges": [
+      [
+       "text",
+       0
+      ]
+     ]
+    }
+   ]
+  },
+  {
+   "name": "noteLink",
+   "content": "",
+   "inline": true,
+   "textblock": false,
+   "leaf": true,
+   "dfa": [
+    {
+     "validEnd": true,
+     "edges": []
+    }
+   ]
+  }
+ ],
+ "marks": [
+  {
+   "name": "bold",
+   "rank": 0,
+   "inclusive": true
+  },
+  {
+   "name": "code",
+   "rank": 1,
+   "inclusive": true
+  },
+  {
+   "name": "italic",
+   "rank": 2,
+   "inclusive": true
+  },
+  {
+   "name": "strike",
+   "rank": 3,
+   "inclusive": true
+  },
+  {
+   "name": "underline",
+   "rank": 4,
+   "inclusive": true
+  },
+  {
+   "name": "textColor",
+   "rank": 5,
+   "inclusive": true
+  }
+ ]
+}

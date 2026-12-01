@@ -1,0 +1,175 @@
+{
+ "name": "set-code-block-across-two-languages",
+ "divergent": null,
+ "doc": {
+  "type": "doc",
+  "content": [
+   {
+    "type": "title",
+    "content": [
+     {
+      "type": "text",
+      "text": "C"
+     }
+    ]
+   },
+   {
+    "type": "codeBlock",
+    "attrs": {
+     "language": "rust"
+    },
+    "content": [
+     {
+      "type": "text",
+      "text": "a"
+     }
+    ]
+   },
+   {
+    "type": "codeBlock",
+    "attrs": {
+     "language": "js"
+    },
+    "content": [
+     {
+      "type": "text",
+      "text": "b"
+     }
+    ]
+   },
+   {
+    "type": "paragraph"
+   }
+  ]
+ },
+ "steps": [
+  {
+   "op": "select",
+   "at": [
+    1,
+    0
+   ],
+   "to": [
+    2,
+    1
+   ],
+   "time": 1018750
+  },
+  {
+   "op": "setCodeBlock",
+   "time": 1018800
+  }
+ ],
+ "expect": [
+  {
+   "applied": true,
+   "note": "",
+   "doc": {
+    "type": "doc",
+    "content": [
+     {
+      "type": "title",
+      "content": [
+       {
+        "type": "text",
+        "text": "C"
+       }
+      ]
+     },
+     {
+      "type": "codeBlock",
+      "attrs": {
+       "language": "rust"
+      },
+      "content": [
+       {
+        "type": "text",
+        "text": "a"
+       }
+      ]
+     },
+     {
+      "type": "codeBlock",
+      "attrs": {
+       "language": "js"
+      },
+      "content": [
+       {
+        "type": "text",
+        "text": "b"
+       }
+      ]
+     },
+     {
+      "type": "paragraph"
+     }
+    ]
+   },
+   "selection": [
+    [
+     1,
+     0
+    ],
+    [
+     2,
+     1
+    ]
+   ]
+  },
+  {
+   "applied": true,
+   "note": "",
+   "doc": {
+    "type": "doc",
+    "content": [
+     {
+      "type": "title",
+      "content": [
+       {
+        "type": "text",
+        "text": "C"
+       }
+      ]
+     },
+     {
+      "type": "codeBlock",
+      "attrs": {
+       "language": null
+      },
+      "content": [
+       {
+        "type": "text",
+        "text": "a"
+       }
+      ]
+     },
+     {
+      "type": "codeBlock",
+      "attrs": {
+       "language": null
+      },
+      "content": [
+       {
+        "type": "text",
+        "text": "b"
+       }
+      ]
+     },
+     {
+      "type": "paragraph"
+     }
+    ]
+   },
+   "selection": [
+    [
+     1,
+     0
+    ],
+    [
+     2,
+     1
+    ]
+   ]
+  }
+ ]
+}

@@ -99,6 +99,7 @@ fn run_step(state: &EditorState, step: &Value) -> Option<Cmd> {
         "setTextColor" => commands::set_mark(state, Mark::TextColor(TextColor::from_name(step["color"].as_str().unwrap()).unwrap()), time),
         "toggleHeading" => commands::toggle_heading(state, step["level"].as_u64().unwrap() as u8, time),
         "setParagraph" => commands::set_paragraph(state, time),
+        "setCodeBlock" => commands::set_code_block(state, time),
         "toggleBulletList" => commands::toggle_list(state, false, time),
         "toggleOrderedList" => commands::toggle_list(state, true, time),
         "liftListItem" => commands::lift_list_item(state, time),
@@ -165,7 +166,7 @@ fn replay(fx: &Value) -> Run {
                 }
             }
         }
-        if let Err(e) = state.doc.check() {
+        if let (false, Err(e)) = (fx["invalidDoc"] == true, state.doc.check()) {
             run.failure = Some(format!("{name} step {i} ({op}): check() failed: {e}"));
             return run;
         }

@@ -208,4 +208,27 @@ export const SCENARIOS = [
   { name: 'br-bold-partial', doc: doc('B', p(t('ab'), br, t('cd'))), steps: [sel([1, 1], [1, 4]), op('toggleMark', { mark: 'bold' }), type('X')] },
   { name: 'br-split-bold', doc: doc('B', p(t('ab', 'bold'), br, t('cd', 'bold'))), steps: [sel([1, 2]), op('splitBlock'), type('Q')] },
   { name: 'br-bold-code-excluded', doc: doc('B', p(t('ab', 'bold'), t('cd', 'code'), t('ef', 'bold'))), steps: [sel([1, 0], [1, 6]), op('toggleMark', { mark: 'bold' })] },
+
+  // ----- a doc Tiptap loads but check() rejects: the empty listItem that ProseMirror's own paste leaves -----
+  {
+    name: 'load-empty-list-item',
+    doc: doc('L', p(t('intro')), ul(li(p(t('one'))), { type: 'listItem' }, li(p(t('three'))))),
+    invalidDoc: true,
+    steps: [sel([1, 2]), type('z'), sel([2, 0]), type('y'), op('toggleMark', { mark: 'bold' }), op('undo'), op('undo')],
+  },
+
+  // ----- setNode copies the parent's attrs, so a code block keeps its language -----
+  { name: 'set-code-block-keeps-language', doc: doc('C', code('rust', 'fn main'), p(t('x'))), steps: [sel([1, 2]), op('setCodeBlock')] },
+  { name: 'set-code-block-from-paragraph', doc: plain, steps: [sel([1, 2]), op('setCodeBlock'), op('undo')] },
+  { name: 'set-code-block-from-heading', doc: doc('H', h(2, t('Head')), p(t('x'))), steps: [sel([1, 2]), op('setCodeBlock')] },
+  { name: 'set-code-block-across-two-languages', doc: doc('C', code('rust', 'a'), code('js', 'b')), steps: [sel([1, 0], [2, 1]), op('setCodeBlock')] },
+  { name: 'set-code-block-toggle-twice', doc: doc('C', code('rust', 'fn main'), p(t('x'))), steps: [sel([1, 2]), op('setCodeBlock'), op('setParagraph'), op('setCodeBlock')] },
+
+  // ----- keymap rules that arrive with E4 -----
+  { name: 'key-bs-quote-second-child', doc: doc('Q', bq(p(t('first')), p(t('second')))), steps: [sel([2, 0]), op('key', { key: 'Backspace' })], divergent: 'Blockquote Backspace (E4): the caret at the start of a non-first child lifts that child out of the quote' },
+  { name: 'key-bs-quote-second-child-undo', doc: doc('Q', bq(p(t('first')), p(t('second')))), steps: [sel([2, 0]), op('key', { key: 'Backspace' }), op('undo')], divergent: 'Blockquote Backspace (E4): the lift is one history event' },
+  { name: 'key-bs-after-quote', doc: doc('Q', bq(p(t('quoted'))), p(t('after'))), steps: [sel([2, 0]), op('key', { key: 'Backspace' })], divergent: 'Blockquote Backspace (E4): the block right after a quote merges its text into the last textblock of the quote' },
+  { name: 'key-delete-end-of-list-item', doc: lists, steps: [sel([3, 3]), op('key', { key: 'Delete' })], divergent: 'ListKeymap Delete (E4): the end of an item pulls the text of the next item up' },
+  { name: 'key-delete-end-of-last-item', doc: lists, steps: [sel([4, 5]), op('key', { key: 'Delete' })] },
+  { name: 'key-delete-end-before-nested', doc: nested2, steps: [sel([2, 1]), op('key', { key: 'Delete' })] },
 ];

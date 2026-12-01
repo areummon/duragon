@@ -295,3 +295,23 @@ fn unknown_text_color_replaces_a_real_one() {
     let marks = to_json(&s.apply(tr).state.doc);
     assert_eq!(marks["content"][1]["content"][0]["marks"], json!([{"type": "textColor", "attrs": {"color": "red"}}]));
 }
+
+/// ProseMirror's own paste can leave an empty `listItem`. Tiptap loads and saves such a doc, so a note the Svelte app
+/// saved that way must open here, whatever `Node::check` says about it.
+#[test]
+fn a_doc_tiptap_paste_made_loads_and_saves_unchanged() {
+    let stored = json!({"type": "doc", "content": [
+        {"type": "title", "content": [{"type": "text", "text": "T"}]},
+        {"type": "bulletList", "content": [
+            {"type": "listItem", "content": [{"type": "paragraph", "content": [{"type": "text", "text": "one"}]}]},
+            {"type": "listItem"}
+        ]}
+    ]});
+    let doc = parse_doc(&stored, "T").expect("loads");
+    assert!(doc.check().is_err(), "the doc is schema-invalid, which is the point of the test");
+    let saved = to_saved_json(&doc);
+    let mut want = stored.clone();
+    want["content"].as_array_mut().unwrap().push(json!({"type": "paragraph"}));
+    assert_eq!(to_json(&doc), want);
+    assert_eq!(saved, stored);
+}

@@ -29,7 +29,7 @@ impl Set {
                 Kind::OrderedList,
                 Kind::CodeBlock,
             ],
-            Set::Inline => &[Kind::Text, Kind::HardBreak, Kind::NoteLink],
+            Set::Inline => &[Kind::HardBreak, Kind::Text, Kind::NoteLink],
             Set::Text => &[Kind::Text],
             Set::Item => &[Kind::ListItem],
         }
@@ -216,5 +216,110 @@ impl NodeType {
             let (a, b) = (self.content_match().edges(), other.content_match().edges());
             a.iter().any(|(x, _)| b.iter().any(|(y, _)| x == y))
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::Value;
+
+    fn kind_of(name: &str) -> Kind {
+        match name {
+            "doc" => Kind::Doc,
+            "title" => Kind::Title,
+            "paragraph" => Kind::Paragraph,
+            "heading" => Kind::Heading,
+            "blockquote" => Kind::Blockquote,
+            "bulletList" => Kind::BulletList,
+            "orderedList" => Kind::OrderedList,
+            "listItem" => Kind::ListItem,
+            "codeBlock" => Kind::CodeBlock,
+            "horizontalRule" => Kind::HorizontalRule,
+            "hardBreak" => Kind::HardBreak,
+            "noteLink" => Kind::NoteLink,
+            "text" => Kind::Text,
+            other => panic!("create.ts has a node type `{other}` that the Rust schema lacks; port it, then regenerate oracle/schema.json"),
+        }
+    }
+
+    /// The content expression `spec` stands for, in ProseMirror's syntax.
+    fn expression(k: Kind) -> String {
+        let s = spec(k);
+        let rest = match s.rest {
+            None => None,
+            Some(Set::Block) => Some("block"),
+            Some(Set::Inline) => Some("inline"),
+            Some(Set::Text) => Some("text"),
+            Some(Set::Item) => Some("listItem"),
+        };
+        let prefix = s.prefix.and_then(Kind::default_type).map(|t| format!("{} ", t.name()));
+        let suffix = if s.plus { "+" } else { "*" };
+        format!("{}{}", prefix.unwrap_or_default(), rest.map(|r| format!("{r}{suffix}")).unwrap_or_default()).trim().to_string()
+    }
+
+    /// `oracle/schema.json` is dumped by `oracle.mjs` from the real schema in `src/lib/editor/create.ts`. This walks
+    /// each node's ContentMatch DFA there and the hand-written one here in lockstep, so a change to create.ts that the
+    /// DFAs do not follow fails the build until `node crates/editor/oracle/oracle.mjs` is rerun and `spec` is updated.
+    #[test]
+    fn dfas_equal_the_schema_in_create_ts() {
+        let dump: Value = serde_json::from_str(include_str!("../oracle/schema.json")).unwrap();
+        let nodes = dump["nodes"].as_array().unwrap();
+        let mut problems = Vec::new();
+        let names: Vec<&str> = nodes.iter().map(|n| n["name"].as_str().unwrap()).collect();
+        let ours = ["doc", "title", "paragraph", "heading", "blockquote", "bulletList", "orderedList", "listItem", "codeBlock", "horizontalRule", "hardBreak", "noteLink", "text"];
+        for n in &names {
+            if !ours.contains(n) {
+                problems.push(format!("create.ts has node `{n}`, which the Rust schema lacks"));
+            }
+        }
+        for n in ours {
+            if !names.contains(&n) {
+                problems.push(format!("the Rust schema has node `{n}`, which create.ts lacks"));
+            }
+        }
+        for n in nodes {
+            let name = n["name"].as_str().unwrap();
+            if !ours.contains(&name) {
+                continue;
+            }
+            let k = kind_of(name);
+            let (want, got) = (n["content"].as_str().unwrap(), expression(k));
+            if !(want == got || k.is_leaf() && want.is_empty() && got.is_empty()) {
+                problems.push(format!("{name}: content expression is `{want}` in create.ts, `{got}` here"));
+            }
+            let dfa = n["dfa"].as_array().unwrap();
+            let mut seen: Vec<Vec<ContentMatch>> = vec![Vec::new(); dfa.len()];
+            let mut queue = vec![(0usize, ContentMatch::start(k))];
+            while let Some((s, m)) = queue.pop() {
+                if seen[s].contains(&m) {
+                    continue;
+                }
+                seen[s].push(m);
+                let state = &dfa[s];
+                if state["validEnd"].as_bool().unwrap() != m.valid_end() {
+                    problems.push(format!("{name} state {s}: validEnd differs"));
+                }
+                let theirs: Vec<(Kind, usize)> = state["edges"].as_array().unwrap().iter().map(|e| (kind_of(e[0].as_str().unwrap()), e[1].as_u64().unwrap() as usize)).collect();
+                let mine = m.edges();
+                let (tk, mk): (Vec<Kind>, Vec<Kind>) = (theirs.iter().map(|e| e.0).collect(), mine.iter().map(|e| e.0).collect());
+                if tk != mk {
+                    problems.push(format!("{name} state {s}: edges are {tk:?} in create.ts, {mk:?} here"));
+                }
+                for (kind, next) in mine {
+                    if let Some((_, t)) = theirs.iter().find(|e| e.0 == kind) {
+                        queue.push((*t, next));
+                    }
+                }
+            }
+        }
+        let ranks: Vec<&str> = dump["marks"].as_array().unwrap().iter().map(|m| m["name"].as_str().unwrap()).collect();
+        if ranks != ["bold", "code", "italic", "strike", "underline", "textColor"] {
+            problems.push(format!("mark order in create.ts is {ranks:?}; `Mark`'s declaration order is the stored rank"));
+        }
+        if dump["marks"].as_array().unwrap().iter().any(|m| m["inclusive"] != true) {
+            problems.push("a mark in create.ts is not inclusive; `ResolvedPos::marks_across` assumes every mark is".into());
+        }
+        assert!(problems.is_empty(), "the schema in create.ts and the DFAs in content.rs disagree:\n{}", problems.join("\n"));
     }
 }

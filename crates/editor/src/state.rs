@@ -65,16 +65,16 @@ impl Selection {
     pub fn map(&self, doc: &Node, mapping: &impl Mappable) -> Selection {
         match *self {
             Self::Text { anchor, head } => {
-                let h = doc.resolve(mapping.map(head, Assoc::After)).expect("mapped head in doc");
+                let Some(h) = resolve_lenient(doc, mapping.map(head, Assoc::After)) else { return Self::All };
                 if !h.parent().ty().inline_content() {
                     return near(&h, 1);
                 }
-                let a = doc.resolve(mapping.map(anchor, Assoc::After)).expect("mapped anchor in doc");
-                Self::Text { anchor: if a.parent().ty().inline_content() { a.pos } else { h.pos }, head: h.pos }
+                let anchor = resolve_lenient(doc, mapping.map(anchor, Assoc::After)).filter(|a| a.parent().ty().inline_content()).map_or(h.pos, |a| a.pos);
+                Self::Text { anchor, head: h.pos }
             }
             Self::Node { pos } => {
                 let r = mapping.map_result(pos, Assoc::After);
-                let p = doc.resolve(r.pos).expect("mapped node selection in doc");
+                let Some(p) = resolve_lenient(doc, r.pos) else { return Self::All };
                 if r.deleted() {
                     near(&p, 1)
                 } else {
@@ -119,9 +119,12 @@ impl Bookmark {
     }
     pub fn resolve(&self, doc: &Node) -> Selection {
         match *self {
-            Self::Text { anchor, head } => text_between(&doc.resolve(anchor).expect("bookmark in doc"), &doc.resolve(head).expect("bookmark in doc"), None),
+            Self::Text { anchor, head } => match (resolve_lenient(doc, anchor), resolve_lenient(doc, head)) {
+                (Some(a), Some(h)) => text_between(&a, &h, None),
+                _ => Selection::All,
+            },
             Self::Node { anchor } => {
-                let r = doc.resolve(anchor).expect("bookmark in doc");
+                let Some(r) = resolve_lenient(doc, anchor) else { return Selection::All };
                 match r.node_after() {
                     Some(n) if n.ty().is_selectable() => Selection::Node { pos: anchor },
                     _ => near(&r, 1),
@@ -142,7 +145,10 @@ pub fn text_between(anchor: &ResolvedPos, head: &ResolvedPos, bias: Option<i32>)
     let mut head = head.clone();
     if !head.parent().ty().inline_content() {
         match find_from(&head, bias, true).or_else(|| find_from(&head, -bias, true)) {
-            Some(Selection::Text { head: h, .. }) => head = anchor.doc().resolve(h).expect("found head"),
+            Some(Selection::Text { head: h, .. }) => match anchor.doc().resolve(h) {
+                Ok(r) => head = r,
+                Err(_) => return near(&head, bias),
+            },
             _ => return near(&head, bias),
         }
     }
@@ -153,7 +159,9 @@ pub fn text_between(anchor: &ResolvedPos, head: &ResolvedPos, bias: Option<i32>)
         } else {
             let found = find_from(&anchor, -bias, true).or_else(|| find_from(&anchor, bias, true));
             if let Some(Selection::Text { anchor: a, .. }) = found {
-                anchor = head.doc().resolve(a).expect("found anchor");
+                if let Ok(r) = head.doc().resolve(a) {
+                    anchor = r;
+                }
             }
             if (anchor.pos < head.pos) != (d_pos < 0) {
                 anchor = head.clone();
@@ -163,7 +171,7 @@ pub fn text_between(anchor: &ResolvedPos, head: &ResolvedPos, bias: Option<i32>)
     Selection::Text { anchor: anchor.pos, head: head.pos }
 }
 
-fn find_selection_in(doc: &Node, node: &Node, pos: i64, index: usize, dir: i32, text: bool) -> Option<Selection> {
+fn find_selection_in(node: &Node, pos: i64, index: usize, dir: i32, text: bool) -> Option<Selection> {
     if node.ty().inline_content() {
         return Some(Selection::cursor(Pos::new(pos as u32)));
     }
@@ -173,7 +181,7 @@ fn find_selection_in(doc: &Node, node: &Node, pos: i64, index: usize, dir: i32, 
         let child = node.child(i as usize);
         if !child.ty().is_atom() {
             let inner_index = if dir < 0 { child.child_count() } else { 0 };
-            if let Some(inner) = find_selection_in(doc, child, pos + i64::from(dir), inner_index, dir, text) {
+            if let Some(inner) = find_selection_in(child, pos + i64::from(dir), inner_index, dir, text) {
                 return Some(inner);
             }
         } else if !text && child.ty().is_selectable() {
@@ -187,26 +195,31 @@ fn find_selection_in(doc: &Node, node: &Node, pos: i64, index: usize, dir: i32, 
 
 /// ProseMirror's `Selection.findFrom`.
 pub fn find_from(r: &ResolvedPos, dir: i32, text_only: bool) -> Option<Selection> {
-    let doc = r.doc();
     let inner = if r.parent().ty().inline_content() {
         Some(Selection::cursor(r.pos))
     } else {
-        find_selection_in(doc, r.parent(), i64::from(r.pos.get()), r.index(r.depth()), dir, text_only)
+        find_selection_in(r.parent(), i64::from(r.pos.get()), r.index(r.depth()), dir, text_only)
     };
     if inner.is_some() {
         return inner;
     }
     for depth in (0..r.depth()).rev() {
         let found = if dir < 0 {
-            find_selection_in(doc, r.node(depth), i64::from(r.before(depth + 1)), r.index(depth), dir, text_only)
+            find_selection_in(r.node(depth), i64::from(r.before(depth + 1)), r.index(depth), dir, text_only)
         } else {
-            find_selection_in(doc, r.node(depth), i64::from(r.after(depth + 1)), r.index(depth) + 1, dir, text_only)
+            find_selection_in(r.node(depth), i64::from(r.after(depth + 1)), r.index(depth) + 1, dir, text_only)
         };
         if found.is_some() {
             return found;
         }
     }
     None
+}
+
+/// Resolves `pos` clamped to the doc. ProseMirror throws on a bad position; a mapped position that still falls outside
+/// the doc, or inside a character, gives `None` and the caller falls back to selecting everything.
+fn resolve_lenient(doc: &Node, pos: Pos) -> Option<ResolvedPos> {
+    doc.resolve(Pos::new(pos.get().min(doc.content_size()))).ok()
 }
 
 /// ProseMirror's `Selection.near`.
@@ -216,15 +229,15 @@ pub fn near(r: &ResolvedPos, bias: i32) -> Selection {
 
 /// `near` at a position, clamped to the doc.
 pub fn near_at(doc: &Node, pos: Pos, bias: i32) -> Selection {
-    near(&doc.resolve(Pos::new(pos.get().min(doc.content_size()))).expect("clamped position resolves"), bias)
+    resolve_lenient(doc, pos).map_or(Selection::All, |r| near(&r, bias))
 }
 
 pub fn at_start(doc: &Node) -> Selection {
-    find_selection_in(doc, doc, 0, 0, 1, false).unwrap_or(Selection::All)
+    find_selection_in(doc, 0, 0, 1, false).unwrap_or(Selection::All)
 }
 
 pub fn at_end(doc: &Node) -> Selection {
-    find_selection_in(doc, doc, i64::from(doc.content_size()), doc.child_count(), -1, false).unwrap_or(Selection::All)
+    find_selection_in(doc, i64::from(doc.content_size()), doc.child_count(), -1, false).unwrap_or(Selection::All)
 }
 
 /// What a transaction did, for the view and for anchor upkeep.
@@ -306,12 +319,13 @@ impl EditorState {
             let mut append = state.tr(Origin::Normalize, tr.time_ms());
             append.mark_appended(&tr);
             let end = Pos::new(state.doc.content_size());
-            append.insert(end, vec![Node::leaf(NodeType::Paragraph)]).expect("a paragraph fits at the end of the doc");
-            for m in append.mapping().maps() {
-                mapping.append_map(m.clone(), None);
+            if append.insert(end, vec![Node::leaf(NodeType::Paragraph)]).is_ok() {
+                for m in append.mapping().maps() {
+                    mapping.append_map(m.clone(), None);
+                }
+                doc_changed |= append.doc_changed();
+                state = state.apply_inner(&append);
             }
-            doc_changed |= append.doc_changed();
-            state = state.apply_inner(&append);
         }
         Applied { state, mapping, doc_changed, typing }
     }

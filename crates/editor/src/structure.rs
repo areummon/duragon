@@ -41,7 +41,7 @@ pub fn lift_target(range: &NodeRange) -> Option<u32> {
 
 fn find_wrapping_outside(range: &NodeRange, ty: &NodeType) -> Option<Vec<Kind>> {
     let (parent, start, end) = (range.parent(), range.start_index(), range.end_index());
-    let around = parent.content_match_at(start).find_wrapping(ty.kind())?;
+    let around = parent.content_match_at(start)?.find_wrapping(ty.kind())?;
     let outer = around.first().copied().unwrap_or_else(|| ty.kind());
     let outer_ty = outer.default_type()?;
     parent.can_replace_with(start, end, &outer_ty, None).then_some(around)
@@ -118,7 +118,7 @@ fn can_append_with_substituted_linebreaks(a: &Node, b: &Node) -> bool {
     if b.content_size() == 0 {
         return a.ty().compatible_content(b.ty());
     }
-    let mut m = Some(a.content_match_at(a.child_count()));
+    let mut m = a.content_match_at(a.child_count());
     for child in b.children() {
         let kind = if child.ty().kind() == Kind::HardBreak { Kind::Text } else { child.ty().kind() };
         m = m.and_then(|m| m.match_kind(kind));
@@ -134,37 +134,6 @@ pub fn can_join(doc: &Node, pos: Pos) -> bool {
     let Ok(r) = doc.resolve(pos) else { return false };
     let index = r.index(r.depth());
     joinable(r.node_before().as_ref(), r.node_after().as_ref()) && r.parent().can_delete(index, index + 1)
-}
-
-/// ProseMirror's `joinPoint`: the closest position at or around `pos` where joining is possible.
-pub fn join_point(doc: &Node, pos: Pos, dir: i32) -> Option<Pos> {
-    let r = doc.resolve(pos).ok()?;
-    let mut pos = pos;
-    let mut d = r.depth() as i64;
-    loop {
-        let du = d as u32;
-        let mut index = r.index(du);
-        let (before, after);
-        if du == r.depth() {
-            before = r.node_before();
-            after = r.node_after();
-        } else if dir > 0 {
-            before = Some(r.node(du + 1).clone());
-            index += 1;
-            after = r.node(du).maybe_child(index).cloned();
-        } else {
-            before = index.checked_sub(1).and_then(|i| r.node(du).maybe_child(i)).cloned();
-            after = Some(r.node(du + 1).clone());
-        }
-        if before.as_ref().is_some_and(|b| !b.is_textblock()) && joinable(before.as_ref(), after.as_ref()) && r.node(du).can_delete(index, index + 1) {
-            return Some(pos);
-        }
-        if d == 0 {
-            return None;
-        }
-        pos = Pos::new(if dir < 0 { r.before(du) } else { r.after(du) });
-        d -= 1;
-    }
 }
 
 /// ProseMirror's `insertPoint`: where a node of `ty` can go at or next to `pos`.

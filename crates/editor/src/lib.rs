@@ -5,22 +5,22 @@
 //! `pm_commands` are the Tiptap and ProseMirror commands the editor runs. Positions count UTF-8 bytes in text where
 //! ProseMirror counts UTF-16 units; that is the one intended difference and no stored value depends on it.
 pub mod commands;
-pub mod content;
+pub(crate) mod content;
 pub mod corpus;
-pub mod fit;
+pub(crate) mod fit;
 pub mod history;
 pub mod json;
-pub mod mapping;
+pub(crate) mod mapping;
 pub mod node;
-pub mod pm_commands;
+pub(crate) mod pm_commands;
 pub mod pos;
 pub mod schema;
-pub mod slice;
+pub(crate) mod slice;
 pub mod state;
-pub mod step;
-pub mod structure;
+pub(crate) mod step;
+pub(crate) mod structure;
 pub mod text;
-pub mod transform;
+pub(crate) mod transform;
 pub mod tx;
 
 pub use json::{parse_doc, to_json, to_saved_json};
