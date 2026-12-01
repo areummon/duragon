@@ -2,15 +2,25 @@
 use gpui_kit::base::{Scrollbar, ScrollbarAxis};
 use gpui_kit::*;
 
-use super::{color, hover, kbd, r, theme_of};
-use crate::motion::tokens;
+use super::{hover, kbd, r, theme_of};
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum CommandIcon {
+    #[default]
+    Note,
+    Create,
+}
 
 pub struct CommandRow {
     pub title: SharedString,
     pub hint: Option<SharedString>,
+    pub icon: CommandIcon,
 }
 
-/// The palette's list (spec 4.15): a search field above rows. The selected row, and the hovered one, fill `shelf`.
+/// The command palette list (spec 4.15, `CommandPalette.svelte`, `palette-open`):
+/// 52px input with 18px horizontal padding, 16px font, no search icon, placeholder
+/// `"Find a note, or name a new one"` in `faint`; list padding 4 under a 1px `rule` top border;
+/// 36px rows with 12px horizontal padding, gap 10, FileText/Plus 15px `faint`, active row `riddle-wash`.
 pub fn command_list(id: impl Into<ElementId>, query: impl Into<SharedString>, rows: Vec<CommandRow>, selected: usize, window: &mut Window, cx: &mut App) -> Div {
     let id: ElementId = id.into();
     let t = theme_of(cx);
@@ -18,40 +28,47 @@ pub fn command_list(id: impl Into<ElementId>, query: impl Into<SharedString>, ro
     let field = div()
         .flex()
         .items_center()
-        .gap(r(10.))
-        .h(r(44.))
-        .px(r(14.))
-        .border_b_1()
-        .border_color(t.c.rule)
-        .child(svg().path("icons/search.svg").size(r(16.)).text_color(t.c.faint))
+        .h(r(52.))
+        .px(r(18.))
+        .text_size(r(16.))
         .child(if query.is_empty() {
-            div().text_size(r(14.)).text_color(t.mix.placeholder).child("Search notes or run a command")
+            div().text_color(t.c.faint).child("Find a note, or name a new one")
         } else {
-            div().text_size(r(14.)).text_color(t.c.ink).child(query)
+            div().text_color(t.c.ink).child(query)
         });
-    let list = rows.into_iter().enumerate().map(|(i, row)| {
-        let rid: ElementId = (id.clone(), SharedString::from(format!("row-{i}"))).into();
-        let (hovered, on_hover) = hover(&rid, window, cx);
-        let bg = color((rid.clone(), "bg"), if hovered || i == selected { t.c.shelf } else { crate::theme::with_alpha(t.c.shelf, 0.0) }, tokens::UI_FAST, window, cx);
-        let line = div()
-            .id(rid)
-            .flex()
-            .items_center()
-            .min_h(r(36.))
-            .px(r(10.))
-            .rounded(r(8.))
-            .bg(bg)
-            .text_size(r(14.))
-            .text_color(t.c.ink)
-            .cursor_pointer()
-            .on_hover(on_hover)
-            .child(div().child(row.title));
-        match row.hint {
-            Some(h) => line.child(div().ml_auto().child(kbd(h, cx))),
-            None => line,
-        }
-    });
-    div().flex().flex_col().child(field).child(div().flex().flex_col().p(r(6.)).children(list))
+    let mut root = div().flex().flex_col().child(field);
+    if !rows.is_empty() {
+        let list = rows.into_iter().enumerate().map(|(i, row)| {
+            let rid: ElementId = (id.clone(), SharedString::from(format!("row-{i}"))).into();
+            let (hovered, on_hover) = hover(&rid, window, cx);
+            let icon_path = match row.icon {
+                CommandIcon::Note => "icons/file-text.svg",
+                CommandIcon::Create => "icons/plus.svg",
+            };
+            let mut line = div()
+                .id(rid)
+                .flex()
+                .items_center()
+                .gap(r(10.))
+                .h(r(36.))
+                .px(r(12.))
+                .rounded(r(8.))
+                .text_size(r(14.))
+                .text_color(t.c.ink)
+                .on_hover(on_hover)
+                .child(svg().path(icon_path).size(r(15.)).flex_none().text_color(t.c.faint))
+                .child(div().flex_1().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().child(row.title));
+            if hovered || i == selected {
+                line = line.bg(t.c.riddle_wash);
+            }
+            match row.hint {
+                Some(h) => line.child(div().ml_auto().flex_none().child(kbd(h, cx))),
+                None => line,
+            }
+        });
+        root = root.child(div().flex().flex_col().border_t_1().border_color(t.c.rule).p(r(4.)).children(list));
+    }
+    root
 }
 
 /// A scrolling region with a thin themed thumb: `faint`, `graphite` on hover. The thumb fades in and out over 150ms.

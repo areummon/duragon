@@ -13,12 +13,15 @@ mod overlay;
 
 use gpui_kit::*;
 
-pub use controls::{kbd, select_trigger, slider, switch, toggle};
-pub use list::{command_list, scroll_area, CommandRow};
+pub use controls::{close_button, kbd, select_trigger, slider, solid_button, switch, toggle};
+pub use list::{command_list, scroll_area, CommandIcon, CommandRow};
 pub use overlay::{dialog, menu, menu_item, menu_separator, popover, sheet, toast, tooltip, Drawer, MenuEntry, Side};
 
 use crate::motion::{self, Motion};
 use crate::theme::{self, ShadowSpec, Theme};
+
+/// A click callback accepted by kit buttons and dialog close buttons.
+pub type ClickHandler = Box<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
 
 /// A spec pixel length at the window's default rem size of 16px.
 pub fn r(px_at_16: f32) -> Rems {
@@ -55,6 +58,59 @@ pub(crate) fn hover(id: &ElementId, window: &mut Window, cx: &mut App) -> (bool,
             }
         });
     })
+}
+
+/// Wires left-button press tracking and animated press scale (`motion::press_scale`) onto `el`.
+/// Under reduced motion, `press_scale` stays 1.0 so no `ScaleBox` is applied (spec 2.5).
+pub(crate) fn pressable(
+    id: &ElementId,
+    pressed_scale: f32,
+    m: Motion,
+    fill_width: bool,
+    el: Stateful<Div>,
+    window: &mut Window,
+    cx: &mut App,
+) -> AnyElement {
+    let state = window.use_keyed_state(ElementId::NamedChild(id.clone().into(), "press".into()), cx, |_, _| false);
+    let pressed = *state.read(cx);
+    let scale = motion::press_scale((id.clone(), "press-scale"), pressed, pressed_scale, m, window, cx);
+    let down_state = state.clone();
+    let up_state = state.clone();
+    let out_state = state;
+    let el = el
+        .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+            down_state.update(cx, |p, cx| {
+                if !*p {
+                    *p = true;
+                    cx.notify();
+                }
+            });
+        })
+        .on_mouse_up(MouseButton::Left, move |_, _, cx| {
+            up_state.update(cx, |p, cx| {
+                if *p {
+                    *p = false;
+                    cx.notify();
+                }
+            });
+        })
+        .on_mouse_up_out(MouseButton::Left, move |_, _, cx| {
+            out_state.update(cx, |p, cx| {
+                if *p {
+                    *p = false;
+                    cx.notify();
+                }
+            });
+        });
+    if (scale - 1.0).abs() > f32::EPSILON {
+        let mut boxed = motion::scale_box((id.clone(), "press-box"), scale, el);
+        if fill_width {
+            boxed = boxed.fill_width();
+        }
+        boxed.into_any_element()
+    } else {
+        el.into_any_element()
+    }
 }
 
 pub(crate) fn theme_of(cx: &App) -> std::sync::Arc<Theme> {

@@ -1,18 +1,20 @@
 //! Popover, menu, tooltip, dialog, sheet and toast: the surfaces that mount and unmount.
 use gpui_kit::*;
 
-use super::{card, color, hover, r, shadows, theme_of};
-use crate::motion::{self, presence, tokens, transition_visual, Enter, Visual, VisualExt};
+use super::{card, close_button, color, hover, pressable, r, shadows, theme_of, ClickHandler};
+use crate::motion::{presence, tokens, transition_visual, Enter, Visual, VisualExt};
 
-/// A popover card (spec 4.7): paper, 1px rule, radius 10, `lift`, padding 4, min-width 200, 14px. It rises from 4px
-/// below (or above, when it opens upward) with scale 0.97 over 180ms `quintOut`. Returns nothing once it is gone.
+/// A popover card (spec 4.7, `Popover.svelte`, `ui.css:1-14`): paper, 1px rule, radius 10, `lift`, padding 4,
+/// min-width 200, 14px/1.3. It rises from 4px below (or above, when it opens upward) with scale 0.97 over 180ms
+/// `quintOut`, scaling from top-left (or bottom-left when upward). Returns nothing once it is gone.
 pub fn popover(id: impl Into<ElementId>, open: bool, upward: bool, content: impl IntoElement, window: &mut Window, cx: &mut App) -> Option<AnyElement> {
     let id: ElementId = id.into();
     let t = theme_of(cx);
     let enter = Enter::Rise { y: if upward { 4.0 } else { -4.0 }, scale: 0.97, ms: 180 };
     let v = presence((id.clone(), "presence"), open, enter, window, cx)?;
-    let body = card(&t).min_w(r(200.)).p(r(4.)).rounded(r(10.)).text_size(r(14.)).child(content);
-    Some(body.visual((id, "visual"), v))
+    let origin = if upward { point(0.0, 1.0) } else { point(0.0, 0.0) };
+    let body = card(&t).min_w(r(200.)).p(r(4.)).rounded(r(10.)).text_size(r(14.)).line_height(relative(1.3)).child(content);
+    Some(body.visual_with_origin((id, "visual"), v, origin))
 }
 
 /// A menu: a popover whose content is rows.
@@ -22,11 +24,13 @@ pub fn menu(id: impl Into<ElementId>, open: bool, items: Vec<MenuEntry>, window:
         .into_iter()
         .enumerate()
         .map(|(i, item)| match item {
-            MenuEntry::Row { label, kbd, selected } => menu_item((id.clone(), SharedString::from(format!("row-{i}"))), label, kbd, selected, window, cx).into_any_element(),
+            MenuEntry::Row { label, kbd, checked, focused } => {
+                menu_item((id.clone(), SharedString::from(format!("row-{i}"))), label, kbd, checked, focused, window, cx)
+            }
             MenuEntry::Separator => menu_separator(cx).into_any_element(),
             MenuEntry::Group(label) => {
                 let t = theme_of(cx);
-                div().px(r(10.)).pt(r(8.)).pb(r(4.)).text_size(r(12.)).text_color(t.c.faint).child(label).into_any_element()
+                div().px(r(10.)).pt(r(8.)).pb(r(4.)).text_size(r(12.)).line_height(relative(1.3)).text_color(t.c.faint).child(label).into_any_element()
             }
         })
         .collect();
@@ -34,19 +38,31 @@ pub fn menu(id: impl Into<ElementId>, open: bool, items: Vec<MenuEntry>, window:
 }
 
 pub enum MenuEntry {
-    Row { label: SharedString, kbd: Option<SharedString>, selected: bool },
+    /// A menu row. `checked` draws a check icon on the right (the selected choice); `focused` fills `shelf`
+    /// (the keyboard-focus look, shared with hover).
+    Row { label: SharedString, kbd: Option<SharedString>, checked: bool, focused: bool },
     Separator,
     Group(SharedString),
 }
 
-/// A menu row: min-height 32, padding 6 10, radius 7, gap 10. Hover or focus fills `shelf` over 100ms `ease-ui`.
-pub fn menu_item(id: impl Into<ElementId>, label: impl Into<SharedString>, kbd: Option<SharedString>, selected: bool, window: &mut Window, cx: &mut App) -> Stateful<Div> {
+/// A menu row (spec 4.7, `ui.css:15-29`): min-height 32, padding 6 10, radius 7, gap 10. Hover or keyboard focus
+/// fills `shelf` over 100ms `ease-ui`. A selected choice is marked with a right-aligned check icon (no fill).
+/// Press scales to 0.97 (160ms `ease-step`), disabled under reduced motion.
+pub fn menu_item(
+    id: impl Into<ElementId>,
+    label: impl Into<SharedString>,
+    kbd: Option<SharedString>,
+    checked: bool,
+    focused: bool,
+    window: &mut Window,
+    cx: &mut App,
+) -> AnyElement {
     let id: ElementId = id.into();
     let t = theme_of(cx);
     let (hovered, on_hover) = hover(&id, window, cx);
-    let bg = color((id.clone(), "bg"), if hovered || selected { t.c.shelf } else { crate::theme::with_alpha(t.c.shelf, 0.0) }, tokens::UI_FAST, window, cx);
-    let row = div()
-        .id(id)
+    let bg = color((id.clone(), "bg"), if hovered || focused { t.c.shelf } else { crate::theme::with_alpha(t.c.shelf, 0.0) }, tokens::UI_FAST, window, cx);
+    let mut row = div()
+        .id(id.clone())
         .flex()
         .items_center()
         .gap(r(10.))
@@ -56,14 +72,22 @@ pub fn menu_item(id: impl Into<ElementId>, label: impl Into<SharedString>, kbd: 
         .py(r(6.))
         .rounded(r(7.))
         .bg(bg)
+        .text_size(r(14.))
+        .line_height(relative(1.3))
         .text_color(t.c.ink)
         .cursor_pointer()
         .on_hover(on_hover)
         .child(div().child(label.into()));
-    match kbd {
-        Some(k) => row.child(div().ml_auto().pl(r(16.)).text_size(r(12.)).text_color(t.c.faint).child(k)),
-        None => row,
+    let mut has_right = false;
+    if let Some(k) = kbd {
+        row = row.child(div().ml_auto().pl(r(16.)).text_size(r(12.)).text_color(t.c.faint).child(k));
+        has_right = true;
     }
+    if checked {
+        let icon = svg().path("icons/check.svg").size(r(15.)).flex_none().text_color(t.c.graphite);
+        row = row.child(if has_right { icon } else { icon.ml_auto() });
+    }
+    pressable(&id, 0.97, tokens::PRESS, true, row, window, cx)
 }
 
 pub fn menu_separator(cx: &App) -> Div {
@@ -90,9 +114,17 @@ pub fn tooltip(id: impl Into<ElementId>, shown: bool, text: impl Into<SharedStri
     Some(tip.visual((id, "visual"), v))
 }
 
-/// A modal (spec 4.7): a `veil` scrim fades in 200ms, the card pops in from 0.98 over 200ms and out in 140ms.
-/// Fill the nearest positioned ancestor.
-pub fn dialog(id: impl Into<ElementId>, open: bool, content: impl IntoElement, window: &mut Window, cx: &mut App) -> Option<AnyElement> {
+/// A modal (spec 4.7, `Modal.svelte`): `veil` scrim (padding 24) fades in 200ms; the card is `paper` + `lift`
+/// (no extra 1px border, no default card padding — callers own their interior padding), radius 14, 14px/1.4,
+/// with a `CloseButton` at top 18 / right 18. Pops in from 0.98 over 200ms and out in 140ms.
+pub fn dialog(
+    id: impl Into<ElementId>,
+    open: bool,
+    on_close: Option<ClickHandler>,
+    content: impl IntoElement,
+    window: &mut Window,
+    cx: &mut App,
+) -> Option<AnyElement> {
     let id: ElementId = id.into();
     let t = theme_of(cx);
     let scrim = presence((id.clone(), "scrim"), open, Enter::Veil { ms: 200 }, window, cx)?;
@@ -100,7 +132,17 @@ pub fn dialog(id: impl Into<ElementId>, open: bool, content: impl IntoElement, w
     let mut layer = div().absolute().inset_0().flex().items_center().justify_center().p(r(24.));
     layer = layer.child(div().absolute().inset_0().bg(t.c.veil).opacity(scrim.opacity));
     if let Some(v) = card_v {
-        let body = card(&t).rounded(r(14.)).p(r(20.)).text_size(r(14.)).line_height(relative(1.4)).child(content);
+        let close_btn = close_button((id.clone(), "close"), on_close, window, cx);
+        let body = div()
+            .relative()
+            .bg(t.c.paper)
+            .shadow(shadows(&t.shadow.lift))
+            .rounded(r(14.))
+            .text_size(r(14.))
+            .line_height(relative(1.4))
+            .text_color(t.c.ink)
+            .child(content)
+            .child(div().absolute().top(r(18.)).right(r(18.)).child(close_btn));
         layer = layer.child(body.visual((id, "card-visual"), v));
     }
     Some(layer.into_any_element())
@@ -141,14 +183,13 @@ pub fn sheet(id: impl Into<ElementId>, open: bool, Drawer { side, width, slide }
     if v.opacity > 0.0 { layer.child(panel) } else { layer }.into_any_element()
 }
 
-/// A toast (spec 4.7): bottom-left card, padding 9 10 9 16, radius 14, 13.5px `graphite`, optional action pill.
-/// Enters and leaves with `rise` y 6, 200ms.
+/// A toast (spec 4.7, `Toast.svelte`): bottom-left card, padding 9 10 9 16, radius 14, 13.5px/1.4 `graphite`,
+/// optional action pill with 0.97 press scale (160ms `ease-step`, none under reduced motion). Enters and leaves
+/// with `rise` y 6, 200ms.
 pub fn toast(id: impl Into<ElementId>, shown: bool, text: impl Into<SharedString>, action: Option<SharedString>, window: &mut Window, cx: &mut App) -> Option<AnyElement> {
     let id: ElementId = id.into();
     let t = theme_of(cx);
     let v = presence((id.clone(), "presence"), shown, Enter::Rise { y: 6.0, scale: 1.0, ms: 200 }, window, cx)?;
-    let (hovered, on_hover) = hover(&(id.clone(), "action").into(), window, cx);
-    let _ = hovered;
     let mut body = card(&t)
         .flex()
         .items_center()
@@ -159,25 +200,25 @@ pub fn toast(id: impl Into<ElementId>, shown: bool, text: impl Into<SharedString
         .pr(r(10.))
         .rounded(r(14.))
         .text_size(r(13.5))
+        .line_height(relative(1.4))
         .text_color(t.c.graphite)
         .child(div().child(text.into()));
     if let Some(label) = action {
-        body = body.child(
-            div()
-                .id((id.clone(), "action"))
-                .flex()
-                .items_center()
-                .h(r(28.))
-                .px(r(12.))
-                .rounded_full()
-                .bg(t.c.ink)
-                .text_color(t.c.paper)
-                .text_size(r(13.))
-                .cursor_pointer()
-                .on_hover(on_hover)
-                .child(label),
-        );
+        let action_id: ElementId = (id.clone(), "action").into();
+        let pill = div()
+            .id(action_id.clone())
+            .flex()
+            .flex_none()
+            .items_center()
+            .h(r(28.))
+            .px(r(12.))
+            .rounded_full()
+            .bg(t.c.ink)
+            .text_color(t.c.paper)
+            .text_size(r(13.))
+            .cursor_pointer()
+            .child(label);
+        body = body.child(pressable(&action_id, 0.97, tokens::PRESS, false, pill, window, cx));
     }
-    let _ = motion::tokens::TOAST_LIFETIME_MS;
     Some(body.visual((id, "visual"), v))
 }

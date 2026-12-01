@@ -63,6 +63,9 @@ impl Render for Gallery {
                     .child(switch("sw-off", false, window, cx))
                     .child(toggle("tg-on", true, window, cx))
                     .child(toggle("tg-off", false, window, cx))
+                    .child(solid_button("btn-solid", "Create Mind", false, None, window, cx))
+                    .child(solid_button("btn-disabled", "Save", true, None, window, cx))
+                    .child(close_button("btn-close", None, window, cx))
                     .child(div().flex().gap_2().child(kbd("⌘K", cx)).child(kbd("Ctrl+Shift+N", cx))),
             )
             .child(
@@ -76,10 +79,10 @@ impl Render for Gallery {
                 o[0],
                 vec![
                     MenuEntry::Group("Mind".into()),
-                    MenuEntry::Row { label: "Duragon".into(), kbd: None, selected: true },
-                    MenuEntry::Row { label: "Rename".into(), kbd: Some("F2".into()), selected: false },
+                    MenuEntry::Row { label: "Duragon".into(), kbd: None, checked: true, focused: false },
+                    MenuEntry::Row { label: "Rename".into(), kbd: Some("F2".into()), checked: false, focused: true },
                     MenuEntry::Separator,
-                    MenuEntry::Row { label: "Move to Trash".into(), kbd: Some("⌘⌫".into()), selected: false },
+                    MenuEntry::Row { label: "Move to Trash".into(), kbd: Some("⌘⌫".into()), checked: false, focused: false },
                 ],
                 window,
                 cx,
@@ -92,10 +95,17 @@ impl Render for Gallery {
                 .child(div().text_size(r(15.)).text_color(t.c.ink).child("E = mc²"))
                 .child(div().absolute().top(px(28.)).left(px(0.)).w(px(250.)).children(tooltip("g-tip", o[1], "energy equals mass times the speed of light squared", window, cx)));
         let tip_stage = self.stage(1, cx, body);
+        let me = cx.entity();
         let body = div().absolute().inset_0().child(div().p_4().text_size(r(14.)).text_color(t.c.ink).child("Page content underneath")).children(dialog(
                 "g-dialog",
                 o[2],
-                div().flex().flex_col().gap_3().w(r(300.)).child(div().font_family(t.font.serif).text_size(r(20.)).child("Delete this note?")).child(
+                Some(Box::new(move |_, _, cx| {
+                    me.update(cx, |g, cx| {
+                        g.open[2] = false;
+                        cx.notify();
+                    });
+                })),
+                div().flex().flex_col().gap_3().w(r(300.)).pt(r(22.)).pb(r(20.)).pl(r(22.)).pr(r(56.)).child(div().font_family(t.font.serif).text_size(r(20.)).child("Delete this note?")).child(
                     div().text_size(r(13.)).text_color(t.c.graphite).child("It moves to the trash and stays there for thirty days."),
                 ),
                 window,
@@ -104,7 +114,7 @@ impl Render for Gallery {
         let dialog_stage = self.stage(2, cx, body);
         let body = sheet("g-sheet", o[3], Drawer { side: Side::Right, width: 230., slide: 230. }, div().p_4().text_size(r(14.)).child("Chat panel"), window, cx);
         let sheet_stage = self.stage(3, cx, body);
-        let body = div().absolute().left(px(24.)).bottom(px(20.)).children(toast("g-toast", o[4], "Note moved to Trash", Some("Undo".into()), window, cx));
+        let body = div().absolute().left(px(24.)).bottom(px(20.)).children(toast("g-toast", o[4], "Moved to Trash", Some("Undo".into()), window, cx));
         let toast_stage = self.stage(4, cx, body);
         let body = div()
                 .absolute()
@@ -113,30 +123,29 @@ impl Render for Gallery {
                 .flex()
                 .flex_col()
                 .gap(px(6.))
-                .child(select_trigger("g-select", "Sonnet", o[5], window, cx))
+                .child(select_trigger("g-select", "sonnet", o[5], window, cx))
                 .children(menu(
                     "g-select-list",
                     o[5],
                     vec![
-                        MenuEntry::Row { label: "Sonnet".into(), kbd: Some("✓".into()), selected: true },
-                        MenuEntry::Row { label: "Opus".into(), kbd: None, selected: false },
-                        MenuEntry::Row { label: "Haiku".into(), kbd: None, selected: false },
+                        MenuEntry::Row { label: "sonnet".into(), kbd: None, checked: true, focused: false },
+                        MenuEntry::Row { label: "opus".into(), kbd: None, checked: false, focused: false },
+                        MenuEntry::Row { label: "haiku".into(), kbd: None, checked: false, focused: false },
                     ],
                     window,
                     cx,
                 ));
         let select_stage = self.stage(5, cx, body);
 
-        let palette = card(&t).rounded(r(14.)).w(r(420.)).child(command_list(
+        let palette = card(&t).rounded(r(14.)).overflow_hidden().w(r(560.)).child(command_list(
             "g-cmd",
             "",
             vec![
-                CommandRow { title: "New note".into(), hint: Some("⌘N".into()) },
-                CommandRow { title: "Search notes".into(), hint: Some("⌘F".into()) },
-                CommandRow { title: "Open Customize".into(), hint: Some("⌘,".into()) },
-                CommandRow { title: "Go to Welcome to Duragon".into(), hint: None },
+                CommandRow { title: "Welcome to Duragon".into(), hint: None, icon: CommandIcon::Note },
+                CommandRow { title: "Scratch".into(), hint: None, icon: CommandIcon::Note },
+                CommandRow { title: "New note: Ideas".into(), hint: None, icon: CommandIcon::Create },
             ],
-            1,
+            0,
             window,
             cx,
         ));

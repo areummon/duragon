@@ -1,10 +1,79 @@
-//! Switch, toggle, kbd, slider and the select trigger.
+//! Buttons, switch, toggle, kbd, slider and the select trigger.
 use std::f32::consts::PI;
 
 use gpui_kit::*;
 
-use super::{color, hover, r, theme_of};
+use super::{color, hover, pressable, r, theme_of, ClickHandler};
 use crate::motion::{tokens, transition_visual, Visual};
+
+/// A solid pill button (spec 4.7, `ui.css:33-36`): height 34, padding 0 16, `ink` fill, `paper` text, 13px.
+/// Scales to 0.97 on press (160ms `ease-step`); press scale is disabled when disabled or under reduced motion.
+pub fn solid_button(
+    id: impl Into<ElementId>,
+    label: impl Into<SharedString>,
+    disabled: bool,
+    on_click: Option<ClickHandler>,
+    window: &mut Window,
+    cx: &mut App,
+) -> AnyElement {
+    let id: ElementId = id.into();
+    let t = theme_of(cx);
+    let mut btn = div()
+        .id(id.clone())
+        .flex()
+        .flex_none()
+        .items_center()
+        .justify_center()
+        .h(r(34.))
+        .px(r(16.))
+        .rounded_full()
+        .bg(t.c.ink)
+        .text_color(t.c.paper)
+        .text_size(r(13.))
+        .child(label.into());
+    if disabled {
+        return btn.opacity(0.4).into_any_element();
+    }
+    btn = btn.cursor_pointer();
+    if let Some(cb) = on_click {
+        btn = btn.on_click(move |e, window, cx| cb(e, window, cx));
+    }
+    pressable(&id, 0.97, tokens::PRESS, false, btn, window, cx)
+}
+
+/// Modal close button (spec 4.7, `CloseButton.svelte`): 30x30, 1px `rule`, radius 8, `shelf` fill, `graphite` X 17px.
+/// Hover: `ink`, `riddle-wash`, `close_hover_border` (150ms). Press: scale 0.95 (140ms `ease-step`), none under reduced motion.
+pub fn close_button(
+    id: impl Into<ElementId>,
+    on_click: Option<ClickHandler>,
+    window: &mut Window,
+    cx: &mut App,
+) -> AnyElement {
+    let id: ElementId = id.into();
+    let t = theme_of(cx);
+    let (hovered, on_hover) = hover(&id, window, cx);
+    let bg = color((id.clone(), "bg"), if hovered { t.c.riddle_wash } else { t.c.shelf }, tokens::UI, window, cx);
+    let border = color((id.clone(), "border"), if hovered { t.mix.close_hover_border } else { t.c.rule }, tokens::UI, window, cx);
+    let fg = color((id.clone(), "fg"), if hovered { t.c.ink } else { t.c.graphite }, tokens::UI, window, cx);
+    let mut btn = div()
+        .id(id.clone())
+        .flex()
+        .flex_none()
+        .items_center()
+        .justify_center()
+        .size(r(30.))
+        .rounded(r(8.))
+        .border_1()
+        .border_color(border)
+        .bg(bg)
+        .cursor_pointer()
+        .on_hover(on_hover)
+        .child(svg().path("icons/x.svg").size(r(17.)).text_color(fg));
+    if let Some(cb) = on_click {
+        btn = btn.on_click(move |e, window, cx| cb(e, window, cx));
+    }
+    pressable(&id, 0.95, tokens::PRESS_CLOSE, false, btn, window, cx)
+}
 
 /// Right-aligned shortcut text: 12px `faint`.
 pub fn kbd(text: impl Into<SharedString>, cx: &App) -> Div {
@@ -78,12 +147,24 @@ pub fn slider(id: impl Into<ElementId>, value: f32, width: f32, on_change: impl 
         })
 }
 
-/// A select's closed face: label, and a chevron that turns over in 160ms while the list is open.
+/// A select trigger matching `JobRow.svelte`'s `.select` (`JobRow.svelte:58-71, 175-219`, baselines
+/// `customize-providers` / `customize-providers-model-picker`): 32px height, padding 0 9 0 11, radius 8,
+/// `paper` fill (`shelf` on hover/open), `rule` border (`job_border` hover, `job_border_strong` open),
+/// 13px/1.3 `ink`, and a 13px `faint` (`ink` when open) chevron that rotates 180° in 160ms `ease-ui`.
 pub fn select_trigger(id: impl Into<ElementId>, label: impl Into<SharedString>, open: bool, window: &mut Window, cx: &mut App) -> Stateful<Div> {
     let id: ElementId = id.into();
     let t = theme_of(cx);
     let (hovered, on_hover) = hover(&id, window, cx);
-    let border = color((id.clone(), "border"), if hovered || open { t.mix.close_hover_border } else { t.c.rule }, tokens::UI, window, cx);
+    let bg = color((id.clone(), "bg"), if hovered || open { t.c.shelf } else { t.c.paper }, tokens::UI, window, cx);
+    let border_target = if open {
+        t.mix.job_border_strong
+    } else if hovered {
+        t.mix.job_border
+    } else {
+        t.c.rule
+    };
+    let border = color((id.clone(), "border"), border_target, tokens::UI, window, cx);
+    let chev_color = color((id.clone(), "chev-color"), if open { t.c.ink } else { t.c.faint }, tokens::UI, window, cx);
     let turn = transition_visual((id.clone(), "chevron"), Visual { rotate: if open { PI } else { 0.0 }, ..Visual::SHOWN }, tokens::CHEVRON, window, cx).rotate;
     div()
         .id(id)
@@ -91,17 +172,19 @@ pub fn select_trigger(id: impl Into<ElementId>, label: impl Into<SharedString>, 
         .items_center()
         .justify_between()
         .gap(r(8.))
-        .h(r(34.))
-        .min_w(r(180.))
-        .px(r(12.))
+        .h(r(32.))
+        .min_w(r(172.))
+        .pl(r(11.))
+        .pr(r(9.))
         .rounded(r(8.))
         .border_1()
         .border_color(border)
-        .bg(t.c.shelf)
+        .bg(bg)
         .text_size(r(13.))
+        .line_height(relative(1.3))
         .text_color(t.c.ink)
         .cursor_pointer()
         .on_hover(on_hover)
-        .child(label.into())
-        .child(svg().path("icons/chevron-down.svg").size(r(16.)).text_color(t.c.graphite).with_transformation(Transformation::rotate(radians(turn))))
+        .child(div().flex_1().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().child(label.into()))
+        .child(svg().path("icons/chevron-down.svg").size(r(13.)).flex_none().text_color(chev_color).with_transformation(Transformation::rotate(radians(turn))))
 }
