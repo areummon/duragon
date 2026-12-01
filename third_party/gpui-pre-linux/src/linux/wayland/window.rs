@@ -2056,6 +2056,15 @@ impl PlatformWindow for WaylandWindow {
         renderer.render_to_image(scene)
     }
 
+    fn snapshot_frame(&self, scene: &Scene) -> anyhow::Result<Arc<gpui::RenderImage>> {
+        let mut state = self.borrow_mut();
+        let renderer = state
+            .renderer
+            .as_mut()
+            .ok_or_else(|| anyhow::anyhow!("window has no renderer"))?;
+        renderer.snapshot_frame(scene)
+    }
+
     fn draw(&self, scene: &Scene) {
         let mut state = self.borrow_mut();
         let state = &mut *state;

@@ -22,8 +22,8 @@ pub(crate) struct Cursor {
     shm: WlShm,
     connection: Connection,
     qh: QueueHandle<WaylandClientStatePtr>,
-    /// shm buffers for custom cursors, by (registration serial, variant scale).
-    custom_buffers: HashMap<(u64, u32), WlBuffer>,
+    /// shm buffers for custom cursors, by (cursor id, registration serial, variant scale).
+    custom_buffers: HashMap<(u16, u64, u32), WlBuffer>,
 }
 
 pub(crate) struct LoadedTheme {
@@ -178,7 +178,7 @@ impl Cursor {
             log::warn!("Wayland: custom cursor {id} has no variant whose size is a multiple of its scale");
             return;
         };
-        let key = (custom.serial, variant.scale);
+        let key = (id, custom.serial, variant.scale);
         let (width, height) = variant.image.dimensions();
         if !self.custom_buffers.contains_key(&key) {
             match self.create_custom_buffer(variant) {
@@ -204,6 +204,14 @@ impl Cursor {
         self.surface
             .damage_buffer(0, 0, width as i32, height as i32);
         self.surface.commit();
+        self.custom_buffers.retain(|&(cached_id, serial, _), buffer| {
+            if cached_id == id && serial != custom.serial {
+                buffer.destroy();
+                false
+            } else {
+                true
+            }
+        });
     }
 
     fn create_custom_buffer(&self, variant: &gpui::CursorVariant) -> anyhow::Result<WlBuffer> {

@@ -9,7 +9,7 @@ diff -ruN a/gpui-pre/src/platform.rs b/gpui-pre/src/platform.rs
  use image::RgbaImage;
  use image::codecs::{gif::GifDecoder, webp::WebPDecoder};
  use image::{DynamicImage, Frame, Rgba};
-@@ -1544,7 +1543,6 @@
+@@ -1544,10 +1543,25 @@
      /// Renders the given scene to a texture and returns the pixel data as an RGBA image.
      /// This does not present the frame to screen - useful for visual testing where we want
      /// to capture what would be rendered without displaying it or requiring the window to be visible.
@@ -17,10 +17,29 @@ diff -ruN a/gpui-pre/src/platform.rs b/gpui-pre/src/platform.rs
      fn render_to_image(&self, _scene: &Scene) -> Result<RgbaImage> {
          anyhow::bail!("render_to_image not implemented for this platform")
      }
++
++    /// Renders `scene` into a [`RenderImage`] (BGRA byte order) ready to paint with
++    /// `img(ImageSource::Render(..))`, without presenting.
++    ///
++    /// The default implementation calls [`Self::render_to_image`] and swaps red and blue once.
++    /// Backends whose surface is already BGRA can override this to read back BGRA directly with
++    /// no channel swap.
++    fn snapshot_frame(&self, scene: &Scene) -> Result<Arc<RenderImage>> {
++        let mut image = self.render_to_image(scene)?;
++        for pixel in image.pixels_mut() {
++            pixel.0.swap(0, 2);
++        }
++        Ok(Arc::new(RenderImage::new(SmallVec::from_const([
++            Frame::new(image),
++        ]))))
++    }
+ }
+ 
+ /// A renderer for headless windows that can produce real rendered output.
 diff -ruN a/gpui-pre/src/window.rs b/gpui-pre/src/window.rs
 --- a/gpui-pre/src/window.rs
 +++ b/gpui-pre/src/window.rs
-@@ -3262,10 +3262,18 @@
+@@ -3262,15 +3262,28 @@
          self.platform_window.insets()
      }
  
@@ -28,21 +47,31 @@ diff -ruN a/gpui-pre/src/window.rs b/gpui-pre/src/window.rs
 -    /// This does not present the frame to screen - useful for visual testing where we want
 -    /// to capture what would be rendered without displaying it or requiring the window to be visible.
 -    #[cfg(any(test, feature = "test-support"))]
-+    /// Renders the last drawn frame's scene to an offscreen texture and returns it as an RGBA
-+    /// image, without presenting. Paint the result with `img(ImageSource::Render(..))` to show a
-+    /// frozen copy of the old frame (theme cross-fade). Supported on Linux (wgpu) and, with
-+    /// `test-support`, the test platform; other platforms return an error.
-+    ///
-+    /// Pixel order: [`RenderImage`] expects BGRA. On Linux (wgpu) the returned bytes are already
-+    /// BGRA, so wrap them directly with no swap. Other platforms return true RGBA, which needs
-+    /// one red/blue swap (`px.0.swap(0, 2)`) first.
-+    ///
-+    /// Lifetime: a `RenderImage` that has been painted holds a tile in the sprite atlas that is
-+    /// freed only by [`Window::drop_image`]. Callers must call `drop_image` when the snapshot is
-+    /// no longer shown, or every readback leaks a window-sized image.
++    /// Renders the last drawn frame's scene to an offscreen texture and returns the pixel data as
++    /// a true RGBA image, without presenting. Useful for screenshots and visual testing.
++    /// Supported on Linux (wgpu) and, with `test-support`, the test platform; other platforms
++    /// return an error.
      pub fn render_to_image(&self) -> anyhow::Result<image::RgbaImage> {
          self.platform_window
              .render_to_image(&self.rendered_frame.scene)
+     }
+ 
++    /// Renders the last drawn frame's scene to an offscreen texture and returns it as a
++    /// [`RenderImage`] ready to paint with `img(ImageSource::Render(..))`, without presenting.
++    /// Used to show a frozen copy of the old frame during a theme cross-fade. Supported on Linux
++    /// (wgpu) and, with `test-support`, the test platform; other platforms return an error.
++    ///
++    /// Lifetime: a [`RenderImage`] that has been painted holds a tile in the sprite atlas that is
++    /// freed only by [`Window::drop_image`]. Callers must call `drop_image` when the snapshot is
++    /// no longer shown or is replaced, or every capture leaks a window-sized image.
++    pub fn snapshot_frame(&self) -> anyhow::Result<Arc<RenderImage>> {
++        self.platform_window
++            .snapshot_frame(&self.rendered_frame.scene)
++    }
++
+     /// Borrows the most recently rendered frame's scene, so benchmarks can validate their
+     /// output and report batch counts without cloning it.
+     #[cfg(feature = "bench-support")]
 diff -ruN a/gpui-pre-linux/Cargo.toml b/gpui-pre-linux/Cargo.toml
 --- a/gpui-pre-linux/Cargo.toml
 +++ b/gpui-pre-linux/Cargo.toml
@@ -60,7 +89,7 @@ diff -ruN a/gpui-pre-linux/Cargo.toml b/gpui-pre-linux/Cargo.toml
 diff -ruN a/gpui-pre-linux/src/linux/wayland/window.rs b/gpui-pre-linux/src/linux/wayland/window.rs
 --- a/gpui-pre-linux/src/linux/wayland/window.rs
 +++ b/gpui-pre-linux/src/linux/wayland/window.rs
-@@ -2047,6 +2047,15 @@
+@@ -2047,6 +2047,24 @@
          self.0.callbacks.borrow_mut().button_layout_changed = Some(callback);
      }
  
@@ -73,13 +102,22 @@ diff -ruN a/gpui-pre-linux/src/linux/wayland/window.rs b/gpui-pre-linux/src/linu
 +        renderer.render_to_image(scene)
 +    }
 +
++    fn snapshot_frame(&self, scene: &Scene) -> anyhow::Result<Arc<gpui::RenderImage>> {
++        let mut state = self.borrow_mut();
++        let renderer = state
++            .renderer
++            .as_mut()
++            .ok_or_else(|| anyhow::anyhow!("window has no renderer"))?;
++        renderer.snapshot_frame(scene)
++    }
++
      fn draw(&self, scene: &Scene) {
          let mut state = self.borrow_mut();
          let state = &mut *state;
 diff -ruN a/gpui-pre-linux/src/linux/x11/window.rs b/gpui-pre-linux/src/linux/x11/window.rs
 --- a/gpui-pre-linux/src/linux/x11/window.rs
 +++ b/gpui-pre-linux/src/linux/x11/window.rs
-@@ -1779,6 +1779,12 @@
+@@ -1779,6 +1779,18 @@
          self.0.callbacks.borrow_mut().button_layout_changed = Some(callback);
      }
  
@@ -87,6 +125,12 @@ diff -ruN a/gpui-pre-linux/src/linux/x11/window.rs b/gpui-pre-linux/src/linux/x1
 +        let mut inner = self.0.state.borrow_mut();
 +        let renderer = inner.renderer.as_mut().ok_or_else(|| anyhow::anyhow!("window has no renderer"))?;
 +        renderer.render_to_image(scene)
++    }
++
++    fn snapshot_frame(&self, scene: &Scene) -> anyhow::Result<Arc<gpui::RenderImage>> {
++        let mut inner = self.0.state.borrow_mut();
++        let renderer = inner.renderer.as_mut().ok_or_else(|| anyhow::anyhow!("window has no renderer"))?;
++        renderer.snapshot_frame(scene)
 +    }
 +
      fn draw(&self, scene: &Scene) {
@@ -120,16 +164,40 @@ diff -ruN a/gpui-pre-wgpu/Cargo.toml b/gpui-pre-wgpu/Cargo.toml
 diff -ruN a/gpui-pre-wgpu/src/wgpu_renderer.rs b/gpui-pre-wgpu/src/wgpu_renderer.rs
 --- a/gpui-pre-wgpu/src/wgpu_renderer.rs
 +++ b/gpui-pre-wgpu/src/wgpu_renderer.rs
-@@ -1087,6 +1087,42 @@
+@@ -4,8 +4,8 @@
+ use bytemuck::{Pod, Zeroable};
+ use collections::FxHashMap;
+ use gpui::{
+-    AtlasTextureId, Bounds, DevicePixels, GpuSpecs, PaintedPath, PrimitiveBatch, ScaledPixels,
+-    Scene, Size, get_gamma_correction_ratios, quad_depth, quad_depth_scale,
++    AtlasTextureId, Bounds, DevicePixels, GpuSpecs, PaintedPath, PrimitiveBatch, RenderImage,
++    ScaledPixels, Scene, Size, get_gamma_correction_ratios, quad_depth, quad_depth_scale,
+ };
+ use log::warn;
+ #[cfg(not(target_family = "wasm"))]
+@@ -1087,6 +1087,73 @@
          self.max_texture_size
      }
  
-+    /// Renders `scene` to an offscreen texture the size of the surface and reads it
-+    /// back. Nothing is presented; this is how the app captures its last drawn frame.
-+    ///
-+    /// The bytes come back in BGRA order, the order `gpui::RenderImage` expects, held in an
-+    /// `RgbaImage` container. Wrap them in a `RenderImage` as they are; do not swap again.
-+    pub fn render_to_image(&mut self, scene: &Scene) -> Result<image::RgbaImage> {
++    fn check_gpu_errors(&mut self) -> Result<()> {
++        anyhow::ensure!(
++            !self.device_errors.device_lost(),
++            "GPU device was lost during frame readback"
++        );
++        if let Some(error) = self
++            .device_errors
++            .observe_error(&mut self.observed_error_generation)
++        {
++            anyhow::bail!("GPU error during frame readback: {error}");
++        }
++        Ok(())
++    }
++
++    fn render_scene_readback(
++        &mut self,
++        scene: &Scene,
++        order: PixelOrder,
++    ) -> Result<image::RgbaImage> {
 +        let RendererState::Ready { core, .. } = &mut self.state else {
 +            anyhow::bail!("renderer has no surface to capture");
 +        };
@@ -157,13 +225,31 @@ diff -ruN a/gpui-pre-wgpu/src/wgpu_renderer.rs b/gpui-pre-wgpu/src/wgpu_renderer
 +            height: DevicePixels(height as i32),
 +        };
 +        core.render_frame(scene, &view, size, wgpu::Color::TRANSPARENT)?;
-+        readback_texture(core, &texture, PixelOrder::Bgra)
++        let image = readback_texture(core, &texture, order)?;
++        self.check_gpu_errors()?;
++        Ok(image)
++    }
++
++    /// Renders `scene` to an offscreen texture the size of the surface and reads it
++    /// back as true RGBA, without presenting.
++    pub fn render_to_image(&mut self, scene: &Scene) -> Result<image::RgbaImage> {
++        self.render_scene_readback(scene, PixelOrder::Rgba)
++    }
++
++    /// Renders `scene` to an offscreen texture the size of the surface and reads it
++    /// back into a [`RenderImage`] (BGRA byte order), without presenting. On a BGRA
++    /// surface this performs no channel swap.
++    pub fn snapshot_frame(&mut self, scene: &Scene) -> Result<Arc<RenderImage>> {
++        let bgra = self.render_scene_readback(scene, PixelOrder::Bgra)?;
++        Ok(Arc::new(RenderImage::new(SmallVec::from_const([
++            image::Frame::new(bgra),
++        ]))))
 +    }
 +
      pub fn draw(&mut self, scene: &Scene) -> bool {
          #[cfg(target_family = "wasm")]
          if self.device_lost() {
-@@ -2387,108 +2423,9 @@
+@@ -2387,108 +2454,9 @@
              .render_target
              .as_ref()
              .ok_or_else(|| anyhow::anyhow!("Headless render target was not created"))?;
@@ -274,7 +360,7 @@ diff -ruN a/gpui-pre-wgpu/src/wgpu_renderer.rs b/gpui-pre-wgpu/src/wgpu_renderer
      }
  }
  
-@@ -2515,6 +2452,123 @@
+@@ -2515,6 +2483,123 @@
      }
  }
  

@@ -4,8 +4,8 @@ use anyhow::{Context as _, Result};
 use bytemuck::{Pod, Zeroable};
 use collections::FxHashMap;
 use gpui::{
-    AtlasTextureId, Bounds, DevicePixels, GpuSpecs, PaintedPath, PrimitiveBatch, ScaledPixels,
-    Scene, Size, get_gamma_correction_ratios, quad_depth, quad_depth_scale,
+    AtlasTextureId, Bounds, DevicePixels, GpuSpecs, PaintedPath, PrimitiveBatch, RenderImage,
+    ScaledPixels, Scene, Size, get_gamma_correction_ratios, quad_depth, quad_depth_scale,
 };
 use log::warn;
 #[cfg(not(target_family = "wasm"))]
@@ -1087,12 +1087,25 @@ impl WgpuRenderer {
         self.max_texture_size
     }
 
-    /// Renders `scene` to an offscreen texture the size of the surface and reads it
-    /// back. Nothing is presented; this is how the app captures its last drawn frame.
-    ///
-    /// The bytes come back in BGRA order, the order `gpui::RenderImage` expects, held in an
-    /// `RgbaImage` container. Wrap them in a `RenderImage` as they are; do not swap again.
-    pub fn render_to_image(&mut self, scene: &Scene) -> Result<image::RgbaImage> {
+    fn check_gpu_errors(&mut self) -> Result<()> {
+        anyhow::ensure!(
+            !self.device_errors.device_lost(),
+            "GPU device was lost during frame readback"
+        );
+        if let Some(error) = self
+            .device_errors
+            .observe_error(&mut self.observed_error_generation)
+        {
+            anyhow::bail!("GPU error during frame readback: {error}");
+        }
+        Ok(())
+    }
+
+    fn render_scene_readback(
+        &mut self,
+        scene: &Scene,
+        order: PixelOrder,
+    ) -> Result<image::RgbaImage> {
         let RendererState::Ready { core, .. } = &mut self.state else {
             anyhow::bail!("renderer has no surface to capture");
         };
@@ -1120,7 +1133,25 @@ impl WgpuRenderer {
             height: DevicePixels(height as i32),
         };
         core.render_frame(scene, &view, size, wgpu::Color::TRANSPARENT)?;
-        readback_texture(core, &texture, PixelOrder::Bgra)
+        let image = readback_texture(core, &texture, order)?;
+        self.check_gpu_errors()?;
+        Ok(image)
+    }
+
+    /// Renders `scene` to an offscreen texture the size of the surface and reads it
+    /// back as true RGBA, without presenting.
+    pub fn render_to_image(&mut self, scene: &Scene) -> Result<image::RgbaImage> {
+        self.render_scene_readback(scene, PixelOrder::Rgba)
+    }
+
+    /// Renders `scene` to an offscreen texture the size of the surface and reads it
+    /// back into a [`RenderImage`] (BGRA byte order), without presenting. On a BGRA
+    /// surface this performs no channel swap.
+    pub fn snapshot_frame(&mut self, scene: &Scene) -> Result<Arc<RenderImage>> {
+        let bgra = self.render_scene_readback(scene, PixelOrder::Bgra)?;
+        Ok(Arc::new(RenderImage::new(SmallVec::from_const([
+            image::Frame::new(bgra),
+        ]))))
     }
 
     pub fn draw(&mut self, scene: &Scene) -> bool {

@@ -228,8 +228,9 @@ pub struct X11ClientState {
     pub(crate) cursor_handle: cursor::Handle,
     pub(crate) cursor_styles: HashMap<xproto::Window, CursorStyle>,
     pub(crate) cursor_cache: HashMap<CursorStyle, Option<xproto::Cursor>>,
-    /// Custom cursors by (id, registration serial), so re-registering an id takes effect.
-    pub(crate) custom_cursor_cache: HashMap<(u16, u64), xproto::Cursor>,
+    /// Custom cursors by id -> (registration serial, cursor), so re-registering an id frees
+    /// the old cursor and creation failures are cached per registration.
+    pub(crate) custom_cursor_cache: HashMap<u16, (u64, Option<xproto::Cursor>)>,
     pub(crate) invisible_cursor_cache: Option<xproto::Cursor>,
     pub(crate) cursor_hidden_window: Option<xproto::Window>,
 
@@ -2101,9 +2102,10 @@ impl X11ClientState {
             let Some(custom) = gpui::custom_cursor(id) else {
                 return self.get_cursor_icon(CursorStyle::Arrow);
             };
-            let key = (id, custom.serial);
-            if let Some(cursor) = self.custom_cursor_cache.get(&key) {
-                return Some(*cursor);
+            if let Some(&(serial, cursor)) = self.custom_cursor_cache.get(&id)
+                && serial == custom.serial
+            {
+                return cursor.or_else(|| self.get_cursor_icon(CursorStyle::Arrow));
             }
             let cursor = create_custom_cursor(
                 &self.xcb_connection,
@@ -2111,13 +2113,12 @@ impl X11ClientState {
             )
             .context("X11: error creating custom cursor")
             .log_err();
-            return match cursor {
-                Some(cursor) => {
-                    self.custom_cursor_cache.insert(key, cursor);
-                    Some(cursor)
-                }
-                None => self.get_cursor_icon(CursorStyle::Arrow),
-            };
+            if let Some((_, Some(old_cursor))) =
+                self.custom_cursor_cache.insert(id, (custom.serial, cursor))
+            {
+                self.xcb_connection.free_cursor(old_cursor).log_err();
+            }
+            return cursor.or_else(|| self.get_cursor_icon(CursorStyle::Arrow));
         }
 
         if let Some(cursor) = self.cursor_cache.get(&style) {

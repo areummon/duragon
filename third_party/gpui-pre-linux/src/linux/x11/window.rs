@@ -1785,6 +1785,12 @@ impl PlatformWindow for X11Window {
         renderer.render_to_image(scene)
     }
 
+    fn snapshot_frame(&self, scene: &Scene) -> anyhow::Result<Arc<gpui::RenderImage>> {
+        let mut inner = self.0.state.borrow_mut();
+        let renderer = inner.renderer.as_mut().ok_or_else(|| anyhow::anyhow!("window has no renderer"))?;
+        renderer.snapshot_frame(scene)
+    }
+
     fn draw(&self, scene: &Scene) {
         let mut inner = self.0.state.borrow_mut();
         let inner = &mut *inner;

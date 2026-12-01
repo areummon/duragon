@@ -18,7 +18,7 @@ diff -ruN b/gpui-pre/src/app.rs c/gpui-pre/src/app.rs
 diff -ruN b/gpui-pre/src/platform.rs c/gpui-pre/src/platform.rs
 --- b/gpui-pre/src/platform.rs
 +++ c/gpui-pre/src/platform.rs
-@@ -3192,6 +3192,86 @@
+@@ -3208,6 +3208,86 @@
      /// A cursor indicating that the operation will result in a context menu
      /// corresponds to the CSS cursor value `context-menu`
      ContextualMenu,
@@ -293,8 +293,8 @@ diff -ruN b/gpui-pre-linux/src/linux/wayland/cursor.rs c/gpui-pre-linux/src/linu
      shm: WlShm,
      connection: Connection,
 +    qh: QueueHandle<WaylandClientStatePtr>,
-+    /// shm buffers for custom cursors, by (registration serial, variant scale).
-+    custom_buffers: HashMap<(u64, u32), WlBuffer>,
++    /// shm buffers for custom cursors, by (cursor id, registration serial, variant scale).
++    custom_buffers: HashMap<(u16, u64, u32), WlBuffer>,
  }
  
  pub(crate) struct LoadedTheme {
@@ -317,7 +317,7 @@ diff -ruN b/gpui-pre-linux/src/linux/wayland/cursor.rs c/gpui-pre-linux/src/linu
          };
          this.set_theme_internal(None);
          this
-@@ -150,3 +164,79 @@
+@@ -150,3 +164,87 @@
          self.surface.commit();
      }
  }
@@ -335,7 +335,7 @@ diff -ruN b/gpui-pre-linux/src/linux/wayland/cursor.rs c/gpui-pre-linux/src/linu
 +            log::warn!("Wayland: custom cursor {id} has no variant whose size is a multiple of its scale");
 +            return;
 +        };
-+        let key = (custom.serial, variant.scale);
++        let key = (id, custom.serial, variant.scale);
 +        let (width, height) = variant.image.dimensions();
 +        if !self.custom_buffers.contains_key(&key) {
 +            match self.create_custom_buffer(variant) {
@@ -361,6 +361,14 @@ diff -ruN b/gpui-pre-linux/src/linux/wayland/cursor.rs c/gpui-pre-linux/src/linu
 +        self.surface
 +            .damage_buffer(0, 0, width as i32, height as i32);
 +        self.surface.commit();
++        self.custom_buffers.retain(|&(cached_id, serial, _), buffer| {
++            if cached_id == id && serial != custom.serial {
++                buffer.destroy();
++                false
++            } else {
++                true
++            }
++        });
 +    }
 +
 +    fn create_custom_buffer(&self, variant: &gpui::CursorVariant) -> anyhow::Result<WlBuffer> {
@@ -411,16 +419,17 @@ diff -ruN b/gpui-pre-linux/src/linux/wayland.rs c/gpui-pre-linux/src/linux/wayla
 diff -ruN b/gpui-pre-linux/src/linux/x11/client.rs c/gpui-pre-linux/src/linux/x11/client.rs
 --- b/gpui-pre-linux/src/linux/x11/client.rs
 +++ c/gpui-pre-linux/src/linux/x11/client.rs
-@@ -228,6 +228,8 @@
+@@ -228,6 +228,9 @@
      pub(crate) cursor_handle: cursor::Handle,
      pub(crate) cursor_styles: HashMap<xproto::Window, CursorStyle>,
      pub(crate) cursor_cache: HashMap<CursorStyle, Option<xproto::Cursor>>,
-+    /// Custom cursors by (id, registration serial), so re-registering an id takes effect.
-+    pub(crate) custom_cursor_cache: HashMap<(u16, u64), xproto::Cursor>,
++    /// Custom cursors by id -> (registration serial, cursor), so re-registering an id frees
++    /// the old cursor and creation failures are cached per registration.
++    pub(crate) custom_cursor_cache: HashMap<u16, (u64, Option<xproto::Cursor>)>,
      pub(crate) invisible_cursor_cache: Option<xproto::Cursor>,
      pub(crate) cursor_hidden_window: Option<xproto::Window>,
  
-@@ -544,6 +546,7 @@
+@@ -544,6 +547,7 @@
                  cursor_handle,
                  cursor_styles: HashMap::default(),
                  cursor_cache: HashMap::default(),
@@ -428,7 +437,7 @@ diff -ruN b/gpui-pre-linux/src/linux/x11/client.rs c/gpui-pre-linux/src/linux/x1
                  cursor_hidden_window: None,
                  invisible_cursor_cache: None,
  
-@@ -2094,6 +2097,29 @@
+@@ -2094,6 +2098,29 @@
      }
  
      fn get_cursor_icon(&mut self, style: CursorStyle) -> Option<xproto::Cursor> {
@@ -436,9 +445,10 @@ diff -ruN b/gpui-pre-linux/src/linux/x11/client.rs c/gpui-pre-linux/src/linux/x1
 +            let Some(custom) = gpui::custom_cursor(id) else {
 +                return self.get_cursor_icon(CursorStyle::Arrow);
 +            };
-+            let key = (id, custom.serial);
-+            if let Some(cursor) = self.custom_cursor_cache.get(&key) {
-+                return Some(*cursor);
++            if let Some(&(serial, cursor)) = self.custom_cursor_cache.get(&id)
++                && serial == custom.serial
++            {
++                return cursor.or_else(|| self.get_cursor_icon(CursorStyle::Arrow));
 +            }
 +            let cursor = create_custom_cursor(
 +                &self.xcb_connection,
@@ -446,19 +456,18 @@ diff -ruN b/gpui-pre-linux/src/linux/x11/client.rs c/gpui-pre-linux/src/linux/x1
 +            )
 +            .context("X11: error creating custom cursor")
 +            .log_err();
-+            return match cursor {
-+                Some(cursor) => {
-+                    self.custom_cursor_cache.insert(key, cursor);
-+                    Some(cursor)
-+                }
-+                None => self.get_cursor_icon(CursorStyle::Arrow),
-+            };
++            if let Some((_, Some(old_cursor))) =
++                self.custom_cursor_cache.insert(id, (custom.serial, cursor))
++            {
++                self.xcb_connection.free_cursor(old_cursor).log_err();
++            }
++            return cursor.or_else(|| self.get_cursor_icon(CursorStyle::Arrow));
 +        }
 +
          if let Some(cursor) = self.cursor_cache.get(&style) {
              return *cursor;
          }
-@@ -2599,6 +2625,67 @@
+@@ -2599,6 +2626,67 @@
      }
  }
  

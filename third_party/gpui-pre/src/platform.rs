@@ -1546,6 +1546,22 @@ pub trait PlatformWindow: HasWindowHandle + HasDisplayHandle {
     fn render_to_image(&self, _scene: &Scene) -> Result<RgbaImage> {
         anyhow::bail!("render_to_image not implemented for this platform")
     }
+
+    /// Renders `scene` into a [`RenderImage`] (BGRA byte order) ready to paint with
+    /// `img(ImageSource::Render(..))`, without presenting.
+    ///
+    /// The default implementation calls [`Self::render_to_image`] and swaps red and blue once.
+    /// Backends whose surface is already BGRA can override this to read back BGRA directly with
+    /// no channel swap.
+    fn snapshot_frame(&self, scene: &Scene) -> Result<Arc<RenderImage>> {
+        let mut image = self.render_to_image(scene)?;
+        for pixel in image.pixels_mut() {
+            pixel.0.swap(0, 2);
+        }
+        Ok(Arc::new(RenderImage::new(SmallVec::from_const([
+            Frame::new(image),
+        ]))))
+    }
 }
 
 /// A renderer for headless windows that can produce real rendered output.

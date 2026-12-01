@@ -3262,21 +3262,26 @@ impl Window {
         self.platform_window.insets()
     }
 
-    /// Renders the last drawn frame's scene to an offscreen texture and returns it as an RGBA
-    /// image, without presenting. Paint the result with `img(ImageSource::Render(..))` to show a
-    /// frozen copy of the old frame (theme cross-fade). Supported on Linux (wgpu) and, with
-    /// `test-support`, the test platform; other platforms return an error.
-    ///
-    /// Pixel order: [`RenderImage`] expects BGRA. On Linux (wgpu) the returned bytes are already
-    /// BGRA, so wrap them directly with no swap. Other platforms return true RGBA, which needs
-    /// one red/blue swap (`px.0.swap(0, 2)`) first.
-    ///
-    /// Lifetime: a `RenderImage` that has been painted holds a tile in the sprite atlas that is
-    /// freed only by [`Window::drop_image`]. Callers must call `drop_image` when the snapshot is
-    /// no longer shown, or every readback leaks a window-sized image.
+    /// Renders the last drawn frame's scene to an offscreen texture and returns the pixel data as
+    /// a true RGBA image, without presenting. Useful for screenshots and visual testing.
+    /// Supported on Linux (wgpu) and, with `test-support`, the test platform; other platforms
+    /// return an error.
     pub fn render_to_image(&self) -> anyhow::Result<image::RgbaImage> {
         self.platform_window
             .render_to_image(&self.rendered_frame.scene)
+    }
+
+    /// Renders the last drawn frame's scene to an offscreen texture and returns it as a
+    /// [`RenderImage`] ready to paint with `img(ImageSource::Render(..))`, without presenting.
+    /// Used to show a frozen copy of the old frame during a theme cross-fade. Supported on Linux
+    /// (wgpu) and, with `test-support`, the test platform; other platforms return an error.
+    ///
+    /// Lifetime: a [`RenderImage`] that has been painted holds a tile in the sprite atlas that is
+    /// freed only by [`Window::drop_image`]. Callers must call `drop_image` when the snapshot is
+    /// no longer shown or is replaced, or every capture leaks a window-sized image.
+    pub fn snapshot_frame(&self) -> anyhow::Result<Arc<RenderImage>> {
+        self.platform_window
+            .snapshot_frame(&self.rendered_frame.scene)
     }
 
     /// Borrows the most recently rendered frame's scene, so benchmarks can validate their
