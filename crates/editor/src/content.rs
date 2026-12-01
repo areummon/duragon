@@ -259,8 +259,9 @@ mod tests {
     }
 
     /// `oracle/schema.json` is dumped by `oracle.mjs` from the real schema in `src/lib/editor/create.ts`. This walks
-    /// each node's ContentMatch DFA there and the hand-written one here in lockstep, so a change to create.ts that the
-    /// DFAs do not follow fails the build until `node crates/editor/oracle/oracle.mjs` is rerun and `spec` is updated.
+    /// each node's ContentMatch DFA and allowed marks there and the hand-written ones here in lockstep. The dump only
+    /// changes when `oracle.mjs` is rerun, so CI reruns it and fails on any diff in `crates/editor/oracle`. This test
+    /// then fails until `spec` and `NodeType::allows_marks` follow.
     #[test]
     fn dfas_equal_the_schema_in_create_ts() {
         let dump: Value = serde_json::from_str(include_str!("../oracle/schema.json")).unwrap();
@@ -287,6 +288,15 @@ mod tests {
             let (want, got) = (n["content"].as_str().unwrap(), expression(k));
             if !(want == got || k.is_leaf() && want.is_empty() && got.is_empty()) {
                 problems.push(format!("{name}: content expression is `{want}` in create.ts, `{got}` here"));
+            }
+            // ProseMirror gives a node without inline content an empty mark set; nothing consults it there.
+            if k.is_textblock() {
+                let allowed: Vec<&str> = n["marks"].as_array().unwrap().iter().map(|m| m.as_str().unwrap()).collect();
+                let all = ["bold", "code", "italic", "strike", "underline", "textColor"];
+                let ours_allowed: &[&str] = if k.default_type().is_some_and(|t| t.allows_marks()) { &all } else { &[] };
+                if allowed != ours_allowed {
+                    problems.push(format!("{name}: allowed marks are {allowed:?} in create.ts, {ours_allowed:?} here"));
+                }
             }
             let dfa = n["dfa"].as_array().unwrap();
             let mut seen: Vec<Vec<ContentMatch>> = vec![Vec::new(); dfa.len()];

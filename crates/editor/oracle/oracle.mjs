@@ -249,7 +249,8 @@ function dumpSchema() {
       const m = states[i];
       dfa.push({ validEnd: m.validEnd, edges: m.next.map((e) => [e.type.name, id(e.next)]) });
     }
-    return { name, content: type.spec.content ?? '', inline: type.isInline, textblock: type.isTextblock, leaf: type.isLeaf, dfa };
+    const marks = Object.keys(schema.marks).filter((m) => type.allowsMarkType(schema.marks[m]));
+    return { name, content: type.spec.content ?? '', inline: type.isInline, textblock: type.isTextblock, leaf: type.isLeaf, marks, dfa };
   });
   const marks = Object.entries(schema.marks).map(([name, mt]) => ({ name, rank: mt.rank, inclusive: mt.spec.inclusive ?? true }));
   editor.destroy();
