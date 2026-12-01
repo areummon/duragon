@@ -3228,6 +3228,25 @@ impl CustomCursor {
             .find(|variant| variant.scale as f32 >= scale)
             .unwrap_or_else(|| self.variants.last().expect("custom cursor has a variant"))
     }
+
+    /// Like [`Self::variant_for_scale`], but only among variants a Wayland-style surface can
+    /// show: `set_buffer_scale(variant.scale)` requires both bitmap dimensions to be a
+    /// multiple of `variant.scale`. Falls back to the nearest fitting variant, and is `None`
+    /// when no variant fits.
+    pub fn variant_for_buffer_scale(&self, scale: f32) -> Option<&CursorVariant> {
+        let all: Vec<&CursorVariant> = self
+            .variants
+            .iter()
+            .filter(|variant| {
+                let (width, height) = variant.image.dimensions();
+                variant.scale > 0 && width % variant.scale == 0 && height % variant.scale == 0
+            })
+            .collect();
+        all.iter()
+            .find(|variant| variant.scale as f32 >= scale)
+            .or_else(|| all.last())
+            .copied()
+    }
 }
 
 static CUSTOM_CURSORS: std::sync::Mutex<Option<FxHashMap<u16, Arc<CustomCursor>>>> =

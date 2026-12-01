@@ -2763,9 +2763,6 @@ fn add_mouse_tracking_area(native_view: &NSView) {
     native_view.addTrackingArea(&tracking_area);
 }
 
-/// # Safety
-///
-/// Must be called on the AppKit main thread.
 /// Builds (once per registration) an `NSCursor` from the image registered for `id`: one
 /// `NSImage` holding a bitmap rep per variant, so AppKit picks the 1x or 2x pixels itself.
 /// The cursor is never released; custom cursors live for the whole run.
@@ -2840,6 +2837,9 @@ unsafe fn custom_native_cursor(id: u16) -> *mut AnyObject {
     }
 }
 
+/// # Safety
+///
+/// Must be called on the AppKit main thread.
 pub(crate) unsafe fn native_cursor(style: CursorStyle) -> *mut AnyObject {
     // SAFETY: Each selector is an `NSCursor` class method returning a cursor.
     unsafe {

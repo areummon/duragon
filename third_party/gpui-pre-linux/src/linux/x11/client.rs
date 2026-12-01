@@ -228,6 +228,8 @@ pub struct X11ClientState {
     pub(crate) cursor_handle: cursor::Handle,
     pub(crate) cursor_styles: HashMap<xproto::Window, CursorStyle>,
     pub(crate) cursor_cache: HashMap<CursorStyle, Option<xproto::Cursor>>,
+    /// Custom cursors by (id, registration serial), so re-registering an id takes effect.
+    pub(crate) custom_cursor_cache: HashMap<(u16, u64), xproto::Cursor>,
     pub(crate) invisible_cursor_cache: Option<xproto::Cursor>,
     pub(crate) cursor_hidden_window: Option<xproto::Window>,
 
@@ -544,6 +546,7 @@ impl X11Connection {
                 cursor_handle,
                 cursor_styles: HashMap::default(),
                 cursor_cache: HashMap::default(),
+                custom_cursor_cache: HashMap::default(),
                 cursor_hidden_window: None,
                 invisible_cursor_cache: None,
 
@@ -2094,25 +2097,31 @@ impl X11ClientState {
     }
 
     fn get_cursor_icon(&mut self, style: CursorStyle) -> Option<xproto::Cursor> {
-        if let Some(cursor) = self.cursor_cache.get(&style) {
-            return *cursor;
+        if let CursorStyle::Custom(id) = style {
+            let Some(custom) = gpui::custom_cursor(id) else {
+                return self.get_cursor_icon(CursorStyle::Arrow);
+            };
+            let key = (id, custom.serial);
+            if let Some(cursor) = self.custom_cursor_cache.get(&key) {
+                return Some(*cursor);
+            }
+            let cursor = create_custom_cursor(
+                &self.xcb_connection,
+                custom.variant_for_scale(self.scale_factor),
+            )
+            .context("X11: error creating custom cursor")
+            .log_err();
+            return match cursor {
+                Some(cursor) => {
+                    self.custom_cursor_cache.insert(key, cursor);
+                    Some(cursor)
+                }
+                None => self.get_cursor_icon(CursorStyle::Arrow),
+            };
         }
 
-        if let CursorStyle::Custom(id) = style {
-            let cursor = gpui::custom_cursor(id).and_then(|custom| {
-                create_custom_cursor(
-                    &self.xcb_connection,
-                    custom.variant_for_scale(self.scale_factor),
-                )
-                .context("X11: error creating custom cursor")
-                .log_err()
-            });
-            let cursor = match cursor {
-                Some(cursor) => Some(cursor),
-                None => return self.get_cursor_icon(CursorStyle::Arrow),
-            };
-            self.cursor_cache.insert(style, cursor);
-            return cursor;
+        if let Some(cursor) = self.cursor_cache.get(&style) {
+            return *cursor;
         }
 
         let result = 'outer: {

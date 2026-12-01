@@ -18,7 +18,7 @@ diff -ruN b/gpui-pre/src/app.rs c/gpui-pre/src/app.rs
 diff -ruN b/gpui-pre/src/platform.rs c/gpui-pre/src/platform.rs
 --- b/gpui-pre/src/platform.rs
 +++ c/gpui-pre/src/platform.rs
-@@ -3192,6 +3192,67 @@
+@@ -3192,6 +3192,86 @@
      /// A cursor indicating that the operation will result in a context menu
      /// corresponds to the CSS cursor value `context-menu`
      ContextualMenu,
@@ -57,6 +57,25 @@ diff -ruN b/gpui-pre/src/platform.rs c/gpui-pre/src/platform.rs
 +            .iter()
 +            .find(|variant| variant.scale as f32 >= scale)
 +            .unwrap_or_else(|| self.variants.last().expect("custom cursor has a variant"))
++    }
++
++    /// Like [`Self::variant_for_scale`], but only among variants a Wayland-style surface can
++    /// show: `set_buffer_scale(variant.scale)` requires both bitmap dimensions to be a
++    /// multiple of `variant.scale`. Falls back to the nearest fitting variant, and is `None`
++    /// when no variant fits.
++    pub fn variant_for_buffer_scale(&self, scale: f32) -> Option<&CursorVariant> {
++        let all: Vec<&CursorVariant> = self
++            .variants
++            .iter()
++            .filter(|variant| {
++                let (width, height) = variant.image.dimensions();
++                variant.scale > 0 && width % variant.scale == 0 && height % variant.scale == 0
++            })
++            .collect();
++        all.iter()
++            .find(|variant| variant.scale as f32 >= scale)
++            .or_else(|| all.last())
++            .copied()
 +    }
 +}
 +
@@ -274,8 +293,8 @@ diff -ruN b/gpui-pre-linux/src/linux/wayland/cursor.rs c/gpui-pre-linux/src/linu
      shm: WlShm,
      connection: Connection,
 +    qh: QueueHandle<WaylandClientStatePtr>,
-+    /// shm buffers for custom cursors, by registration serial.
-+    custom_buffers: HashMap<u64, WlBuffer>,
++    /// shm buffers for custom cursors, by (registration serial, variant scale).
++    custom_buffers: HashMap<(u64, u32), WlBuffer>,
  }
  
  pub(crate) struct LoadedTheme {
@@ -298,7 +317,7 @@ diff -ruN b/gpui-pre-linux/src/linux/wayland/cursor.rs c/gpui-pre-linux/src/linu
          };
          this.set_theme_internal(None);
          this
-@@ -150,3 +164,75 @@
+@@ -150,3 +164,79 @@
          self.surface.commit();
      }
  }
@@ -312,12 +331,16 @@ diff -ruN b/gpui-pre-linux/src/linux/wayland/cursor.rs c/gpui-pre-linux/src/linu
 +            log::warn!("Wayland: custom cursor {id} is not registered");
 +            return;
 +        };
-+        let variant = custom.variant_for_scale(scale as f32);
++        let Some(variant) = custom.variant_for_buffer_scale(scale as f32) else {
++            log::warn!("Wayland: custom cursor {id} has no variant whose size is a multiple of its scale");
++            return;
++        };
++        let key = (custom.serial, variant.scale);
 +        let (width, height) = variant.image.dimensions();
-+        if !self.custom_buffers.contains_key(&custom.serial) {
++        if !self.custom_buffers.contains_key(&key) {
 +            match self.create_custom_buffer(variant) {
 +                Ok(buffer) => {
-+                    self.custom_buffers.insert(custom.serial, buffer);
++                    self.custom_buffers.insert(key, buffer);
 +                }
 +                Err(error) => {
 +                    log::warn!("Wayland: failed to create custom cursor buffer: {error:#}");
@@ -325,7 +348,7 @@ diff -ruN b/gpui-pre-linux/src/linux/wayland/cursor.rs c/gpui-pre-linux/src/linu
 +                }
 +            }
 +        }
-+        let buffer = &self.custom_buffers[&custom.serial];
++        let buffer = &self.custom_buffers[&key];
 +        let buffer_scale = variant.scale as i32;
 +        self.surface.set_buffer_scale(buffer_scale);
 +        wl_pointer.set_cursor(
@@ -388,31 +411,54 @@ diff -ruN b/gpui-pre-linux/src/linux/wayland.rs c/gpui-pre-linux/src/linux/wayla
 diff -ruN b/gpui-pre-linux/src/linux/x11/client.rs c/gpui-pre-linux/src/linux/x11/client.rs
 --- b/gpui-pre-linux/src/linux/x11/client.rs
 +++ c/gpui-pre-linux/src/linux/x11/client.rs
-@@ -2098,6 +2098,23 @@
-             return *cursor;
-         }
+@@ -228,6 +228,8 @@
+     pub(crate) cursor_handle: cursor::Handle,
+     pub(crate) cursor_styles: HashMap<xproto::Window, CursorStyle>,
+     pub(crate) cursor_cache: HashMap<CursorStyle, Option<xproto::Cursor>>,
++    /// Custom cursors by (id, registration serial), so re-registering an id takes effect.
++    pub(crate) custom_cursor_cache: HashMap<(u16, u64), xproto::Cursor>,
+     pub(crate) invisible_cursor_cache: Option<xproto::Cursor>,
+     pub(crate) cursor_hidden_window: Option<xproto::Window>,
  
+@@ -544,6 +546,7 @@
+                 cursor_handle,
+                 cursor_styles: HashMap::default(),
+                 cursor_cache: HashMap::default(),
++                custom_cursor_cache: HashMap::default(),
+                 cursor_hidden_window: None,
+                 invisible_cursor_cache: None,
+ 
+@@ -2094,6 +2097,29 @@
+     }
+ 
+     fn get_cursor_icon(&mut self, style: CursorStyle) -> Option<xproto::Cursor> {
 +        if let CursorStyle::Custom(id) = style {
-+            let cursor = gpui::custom_cursor(id).and_then(|custom| {
-+                create_custom_cursor(
-+                    &self.xcb_connection,
-+                    custom.variant_for_scale(self.scale_factor),
-+                )
-+                .context("X11: error creating custom cursor")
-+                .log_err()
-+            });
-+            let cursor = match cursor {
-+                Some(cursor) => Some(cursor),
-+                None => return self.get_cursor_icon(CursorStyle::Arrow),
++            let Some(custom) = gpui::custom_cursor(id) else {
++                return self.get_cursor_icon(CursorStyle::Arrow);
 +            };
-+            self.cursor_cache.insert(style, cursor);
-+            return cursor;
++            let key = (id, custom.serial);
++            if let Some(cursor) = self.custom_cursor_cache.get(&key) {
++                return Some(*cursor);
++            }
++            let cursor = create_custom_cursor(
++                &self.xcb_connection,
++                custom.variant_for_scale(self.scale_factor),
++            )
++            .context("X11: error creating custom cursor")
++            .log_err();
++            return match cursor {
++                Some(cursor) => {
++                    self.custom_cursor_cache.insert(key, cursor);
++                    Some(cursor)
++                }
++                None => self.get_cursor_icon(CursorStyle::Arrow),
++            };
 +        }
 +
-         let result = 'outer: {
-             let mut errors = String::new();
-             let cursor_icon_names = cursor_style_to_icon_names(style);
-@@ -2599,6 +2616,67 @@
+         if let Some(cursor) = self.cursor_cache.get(&style) {
+             return *cursor;
+         }
+@@ -2599,6 +2625,67 @@
      }
  }
  
@@ -483,10 +529,10 @@ diff -ruN b/gpui-pre-linux/src/linux/x11/client.rs c/gpui-pre-linux/src/linux/x1
 diff -ruN b/gpui-pre-macos/src/window.rs c/gpui-pre-macos/src/window.rs
 --- b/gpui-pre-macos/src/window.rs
 +++ c/gpui-pre-macos/src/window.rs
-@@ -2766,6 +2766,80 @@
- /// # Safety
- ///
- /// Must be called on the AppKit main thread.
+@@ -2763,6 +2763,80 @@
+     native_view.addTrackingArea(&tracking_area);
+ }
+ 
 +/// Builds (once per registration) an `NSCursor` from the image registered for `id`: one
 +/// `NSImage` holding a bitmap rep per variant, so AppKit picks the 1x or 2x pixels itself.
 +/// The cursor is never released; custom cursors live for the whole run.
@@ -561,9 +607,9 @@ diff -ruN b/gpui-pre-macos/src/window.rs c/gpui-pre-macos/src/window.rs
 +    }
 +}
 +
- pub(crate) unsafe fn native_cursor(style: CursorStyle) -> *mut AnyObject {
-     // SAFETY: Each selector is an `NSCursor` class method returning a cursor.
-     unsafe {
+ /// # Safety
+ ///
+ /// Must be called on the AppKit main thread.
 @@ -2803,6 +2877,7 @@
              CursorStyle::DragLink => msg_send![class!(NSCursor), dragLinkCursor],
              CursorStyle::DragCopy => msg_send![class!(NSCursor), dragCopyCursor],

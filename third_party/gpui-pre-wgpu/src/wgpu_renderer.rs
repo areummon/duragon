@@ -1089,6 +1089,9 @@ impl WgpuRenderer {
 
     /// Renders `scene` to an offscreen texture the size of the surface and reads it
     /// back. Nothing is presented; this is how the app captures its last drawn frame.
+    ///
+    /// The bytes come back in BGRA order, the order `gpui::RenderImage` expects, held in an
+    /// `RgbaImage` container. Wrap them in a `RenderImage` as they are; do not swap again.
     pub fn render_to_image(&mut self, scene: &Scene) -> Result<image::RgbaImage> {
         let RendererState::Ready { core, .. } = &mut self.state else {
             anyhow::bail!("renderer has no surface to capture");
@@ -1117,7 +1120,7 @@ impl WgpuRenderer {
             height: DevicePixels(height as i32),
         };
         core.render_frame(scene, &view, size, wgpu::Color::TRANSPARENT)?;
-        readback_texture(core, &texture)
+        readback_texture(core, &texture, PixelOrder::Bgra)
     }
 
     pub fn draw(&mut self, scene: &Scene) -> bool {
@@ -2420,7 +2423,7 @@ impl WgpuHeadlessRenderer {
             .render_target
             .as_ref()
             .ok_or_else(|| anyhow::anyhow!("Headless render target was not created"))?;
-        let image = readback_texture(&self.core, &target.texture)?;
+        let image = readback_texture(&self.core, &target.texture, PixelOrder::Rgba)?;
         self.check_gpu_errors()?;
         Ok(image)
     }
@@ -2449,11 +2452,25 @@ impl gpui::PlatformHeadlessRenderer for WgpuHeadlessRenderer {
     }
 }
 
-/// Copies `texture` back to the CPU as an RGBA image, blocking until the GPU is done.
+/// Channel order of the bytes a readback returns.
+#[derive(Clone, Copy, PartialEq)]
+enum PixelOrder {
+    Rgba,
+    Bgra,
+}
+
+/// Copies `texture` back to the CPU, blocking until the GPU is done. The texture must be
+/// Bgra8Unorm or Rgba8Unorm; its channels are swapped only when it differs from `order`.
 fn readback_texture(
     core: &WgpuRendererCore,
     texture: &wgpu::Texture,
+    order: PixelOrder,
 ) -> anyhow::Result<image::RgbaImage> {
+    let native = match texture.format() {
+        wgpu::TextureFormat::Bgra8Unorm => PixelOrder::Bgra,
+        wgpu::TextureFormat::Rgba8Unorm => PixelOrder::Rgba,
+        format => anyhow::bail!("readback does not support texture format {format:?}"),
+    };
     let width = texture.width();
     let height = texture.height();
     let bytes_per_row = width
@@ -2542,7 +2559,7 @@ fn readback_texture(
     drop(mapped_data);
     readback_buffer.unmap();
 
-    if texture.format() == wgpu::TextureFormat::Bgra8Unorm {
+    if native != order {
         for pixel in pixels.chunks_exact_mut(4) {
             pixel.swap(0, 2);
         }

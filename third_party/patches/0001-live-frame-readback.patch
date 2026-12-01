@@ -20,7 +20,7 @@ diff -ruN a/gpui-pre/src/platform.rs b/gpui-pre/src/platform.rs
 diff -ruN a/gpui-pre/src/window.rs b/gpui-pre/src/window.rs
 --- a/gpui-pre/src/window.rs
 +++ b/gpui-pre/src/window.rs
-@@ -3262,10 +3262,10 @@
+@@ -3262,10 +3262,18 @@
          self.platform_window.insets()
      }
  
@@ -32,6 +32,14 @@ diff -ruN a/gpui-pre/src/window.rs b/gpui-pre/src/window.rs
 +    /// image, without presenting. Paint the result with `img(ImageSource::Render(..))` to show a
 +    /// frozen copy of the old frame (theme cross-fade). Supported on Linux (wgpu) and, with
 +    /// `test-support`, the test platform; other platforms return an error.
++    ///
++    /// Pixel order: [`RenderImage`] expects BGRA. On Linux (wgpu) the returned bytes are already
++    /// BGRA, so wrap them directly with no swap. Other platforms return true RGBA, which needs
++    /// one red/blue swap (`px.0.swap(0, 2)`) first.
++    ///
++    /// Lifetime: a `RenderImage` that has been painted holds a tile in the sprite atlas that is
++    /// freed only by [`Window::drop_image`]. Callers must call `drop_image` when the snapshot is
++    /// no longer shown, or every readback leaks a window-sized image.
      pub fn render_to_image(&self) -> anyhow::Result<image::RgbaImage> {
          self.platform_window
              .render_to_image(&self.rendered_frame.scene)
@@ -112,12 +120,15 @@ diff -ruN a/gpui-pre-wgpu/Cargo.toml b/gpui-pre-wgpu/Cargo.toml
 diff -ruN a/gpui-pre-wgpu/src/wgpu_renderer.rs b/gpui-pre-wgpu/src/wgpu_renderer.rs
 --- a/gpui-pre-wgpu/src/wgpu_renderer.rs
 +++ b/gpui-pre-wgpu/src/wgpu_renderer.rs
-@@ -1087,6 +1087,39 @@
+@@ -1087,6 +1087,42 @@
          self.max_texture_size
      }
  
 +    /// Renders `scene` to an offscreen texture the size of the surface and reads it
 +    /// back. Nothing is presented; this is how the app captures its last drawn frame.
++    ///
++    /// The bytes come back in BGRA order, the order `gpui::RenderImage` expects, held in an
++    /// `RgbaImage` container. Wrap them in a `RenderImage` as they are; do not swap again.
 +    pub fn render_to_image(&mut self, scene: &Scene) -> Result<image::RgbaImage> {
 +        let RendererState::Ready { core, .. } = &mut self.state else {
 +            anyhow::bail!("renderer has no surface to capture");
@@ -146,13 +157,13 @@ diff -ruN a/gpui-pre-wgpu/src/wgpu_renderer.rs b/gpui-pre-wgpu/src/wgpu_renderer
 +            height: DevicePixels(height as i32),
 +        };
 +        core.render_frame(scene, &view, size, wgpu::Color::TRANSPARENT)?;
-+        readback_texture(core, &texture)
++        readback_texture(core, &texture, PixelOrder::Bgra)
 +    }
 +
      pub fn draw(&mut self, scene: &Scene) -> bool {
          #[cfg(target_family = "wasm")]
          if self.device_lost() {
-@@ -2387,108 +2420,9 @@
+@@ -2387,108 +2423,9 @@
              .render_target
              .as_ref()
              .ok_or_else(|| anyhow::anyhow!("Headless render target was not created"))?;
@@ -235,7 +246,7 @@ diff -ruN a/gpui-pre-wgpu/src/wgpu_renderer.rs b/gpui-pre-wgpu/src/wgpu_renderer
 -            .recv_timeout(std::time::Duration::from_secs(30))
 -            .map_err(|error| anyhow::anyhow!("Failed to receive headless mapping result: {error}"))?
 -            .map_err(|error| anyhow::anyhow!("Failed to map headless readback buffer: {error}"))?;
-+        let image = readback_texture(&self.core, &target.texture)?;
++        let image = readback_texture(&self.core, &target.texture, PixelOrder::Rgba)?;
          self.check_gpu_errors()?;
 -
 -        let mapped_data = readback_buffer.slice(..).get_mapped_range()?;
@@ -263,15 +274,29 @@ diff -ruN a/gpui-pre-wgpu/src/wgpu_renderer.rs b/gpui-pre-wgpu/src/wgpu_renderer
      }
  }
  
-@@ -2515,6 +2449,109 @@
+@@ -2515,6 +2452,123 @@
      }
  }
  
-+/// Copies `texture` back to the CPU as an RGBA image, blocking until the GPU is done.
++/// Channel order of the bytes a readback returns.
++#[derive(Clone, Copy, PartialEq)]
++enum PixelOrder {
++    Rgba,
++    Bgra,
++}
++
++/// Copies `texture` back to the CPU, blocking until the GPU is done. The texture must be
++/// Bgra8Unorm or Rgba8Unorm; its channels are swapped only when it differs from `order`.
 +fn readback_texture(
 +    core: &WgpuRendererCore,
 +    texture: &wgpu::Texture,
++    order: PixelOrder,
 +) -> anyhow::Result<image::RgbaImage> {
++    let native = match texture.format() {
++        wgpu::TextureFormat::Bgra8Unorm => PixelOrder::Bgra,
++        wgpu::TextureFormat::Rgba8Unorm => PixelOrder::Rgba,
++        format => anyhow::bail!("readback does not support texture format {format:?}"),
++    };
 +    let width = texture.width();
 +    let height = texture.height();
 +    let bytes_per_row = width
@@ -360,7 +385,7 @@ diff -ruN a/gpui-pre-wgpu/src/wgpu_renderer.rs b/gpui-pre-wgpu/src/wgpu_renderer
 +    drop(mapped_data);
 +    readback_buffer.unmap();
 +
-+    if texture.format() == wgpu::TextureFormat::Bgra8Unorm {
++    if native != order {
 +        for pixel in pixels.chunks_exact_mut(4) {
 +            pixel.swap(0, 2);
 +        }

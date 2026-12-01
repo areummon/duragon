@@ -3266,6 +3266,14 @@ impl Window {
     /// image, without presenting. Paint the result with `img(ImageSource::Render(..))` to show a
     /// frozen copy of the old frame (theme cross-fade). Supported on Linux (wgpu) and, with
     /// `test-support`, the test platform; other platforms return an error.
+    ///
+    /// Pixel order: [`RenderImage`] expects BGRA. On Linux (wgpu) the returned bytes are already
+    /// BGRA, so wrap them directly with no swap. Other platforms return true RGBA, which needs
+    /// one red/blue swap (`px.0.swap(0, 2)`) first.
+    ///
+    /// Lifetime: a `RenderImage` that has been painted holds a tile in the sprite atlas that is
+    /// freed only by [`Window::drop_image`]. Callers must call `drop_image` when the snapshot is
+    /// no longer shown, or every readback leaks a window-sized image.
     pub fn render_to_image(&self) -> anyhow::Result<image::RgbaImage> {
         self.platform_window
             .render_to_image(&self.rendered_frame.scene)

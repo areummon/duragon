@@ -22,8 +22,8 @@ pub(crate) struct Cursor {
     shm: WlShm,
     connection: Connection,
     qh: QueueHandle<WaylandClientStatePtr>,
-    /// shm buffers for custom cursors, by registration serial.
-    custom_buffers: HashMap<u64, WlBuffer>,
+    /// shm buffers for custom cursors, by (registration serial, variant scale).
+    custom_buffers: HashMap<(u64, u32), WlBuffer>,
 }
 
 pub(crate) struct LoadedTheme {
@@ -174,12 +174,16 @@ impl Cursor {
             log::warn!("Wayland: custom cursor {id} is not registered");
             return;
         };
-        let variant = custom.variant_for_scale(scale as f32);
+        let Some(variant) = custom.variant_for_buffer_scale(scale as f32) else {
+            log::warn!("Wayland: custom cursor {id} has no variant whose size is a multiple of its scale");
+            return;
+        };
+        let key = (custom.serial, variant.scale);
         let (width, height) = variant.image.dimensions();
-        if !self.custom_buffers.contains_key(&custom.serial) {
+        if !self.custom_buffers.contains_key(&key) {
             match self.create_custom_buffer(variant) {
                 Ok(buffer) => {
-                    self.custom_buffers.insert(custom.serial, buffer);
+                    self.custom_buffers.insert(key, buffer);
                 }
                 Err(error) => {
                     log::warn!("Wayland: failed to create custom cursor buffer: {error:#}");
@@ -187,7 +191,7 @@ impl Cursor {
                 }
             }
         }
-        let buffer = &self.custom_buffers[&custom.serial];
+        let buffer = &self.custom_buffers[&key];
         let buffer_scale = variant.scale as i32;
         self.surface.set_buffer_scale(buffer_scale);
         wl_pointer.set_cursor(
