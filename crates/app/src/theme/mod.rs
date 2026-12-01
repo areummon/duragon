@@ -1,0 +1,439 @@
+//! The theme as typed data every view reads: the palette (spec 1.2), the roles (1.3) and the colours derived from
+//! them (1.4), light and dark. `Theme::resolve` is pure. `theme(cx)` is the one accessor.
+//!
+//! The theme-switch cross-fade (spec 1.1) lands with G1 and P3. The seam for it is `ThemeState::fading_from`: the
+//! theme a switch came from, kept until the fade ends.
+mod color;
+pub mod kit;
+mod palette;
+
+use std::sync::Arc;
+
+use duragon_core::model::{Appearance, InkColour, Lettering, TextSize};
+use gpui_kit::{App, Global, Pixels, Rgba, px};
+
+pub use color::{channels, mix, over, to_hex, with_alpha};
+use color::{fade, TRANSPARENT};
+use palette::*;
+
+use crate::fonts;
+
+/// The seven text colours of the editor's colour mark and of the ink choice.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum TextColor {
+    Gray,
+    Brown,
+    Red,
+    Orange,
+    Green,
+    Blue,
+    Purple,
+}
+
+impl TextColor {
+    pub const ALL: [TextColor; 7] = [Self::Gray, Self::Brown, Self::Red, Self::Orange, Self::Green, Self::Blue, Self::Purple];
+}
+
+/// Syntax highlight roles (spec 1.3). Comments, quotes and deletions use `faint`, italic.
+#[derive(Clone, PartialEq, Debug)]
+pub struct Syntax {
+    pub keyword: Rgba,
+    pub string: Rgba,
+    pub number: Rgba,
+    pub title: Rgba,
+    pub ty: Rgba,
+    pub attr: Rgba,
+}
+
+#[derive(Clone, PartialEq, Debug)]
+pub struct Colors {
+    pub paper: Rgba,
+    pub shelf: Rgba,
+    pub code: Rgba,
+    pub ink: Rgba,
+    pub graphite: Rgba,
+    pub faint: Rgba,
+    pub rule: Rgba,
+    pub riddle: Rgba,
+    pub riddle_wash: Rgba,
+    pub riddle_line: Rgba,
+    pub bulb: Rgba,
+    pub veil: Rgba,
+    pub veil_soft: Rgba,
+    text: [Rgba; 7],
+    pub syntax: Syntax,
+}
+
+impl Colors {
+    pub fn text(&self, c: TextColor) -> Rgba {
+        self.text[c as usize]
+    }
+}
+
+/// Spec 1.4. Each is a formula over the roles. Semi-transparent ones keep their alpha: paint them over `paper`.
+#[derive(Clone, PartialEq, Debug)]
+pub struct Derived {
+    pub selection: Rgba,
+    pub quote_highlight_end: Rgba,
+    pub resolved_anchor_active: Rgba,
+    pub resolved_anchor_underline: Rgba,
+    pub close_hover_border: Rgba,
+    pub find_focus_border: Rgba,
+    pub job_border: Rgba,
+    pub job_border_strong: Rgba,
+    pub history_bubble: Rgba,
+    pub bulb_highlight: Rgba,
+    pub icon_hover: Rgba,
+    pub frosted: Rgba,
+    pub voice_panel: Rgba,
+    pub placeholder: Rgba,
+    /// Stops of the thread reply rule, left to right: riddle at 0%, 55% of it (oklab) at 62%, transparent at 100%.
+    pub reply_rule: [(Rgba, f32); 3],
+    pub ink_word_start: Rgba,
+}
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct ShadowSpec {
+    pub color: Rgba,
+    pub x: f32,
+    pub y: f32,
+    pub blur: f32,
+    pub spread: f32,
+}
+
+#[derive(Clone, PartialEq, Debug)]
+pub struct Shadows {
+    /// `lift`: cards, popovers, toasts.
+    pub lift: Vec<ShadowSpec>,
+    /// The sidebar drag ghost.
+    pub drag_ghost: Vec<ShadowSpec>,
+}
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct Fonts {
+    pub sans: &'static str,
+    pub serif: &'static str,
+    /// The assistant's voice: serif, or sans when the lettering is the notes'.
+    pub voice: &'static str,
+    pub mono: &'static str,
+}
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct Sizes {
+    /// 15 / 16 / 18.
+    pub note: Pixels,
+    pub page_default: Pixels,
+    pub page_min: Pixels,
+    pub page_max: Pixels,
+    pub top_bar: Pixels,
+    pub sidebar: Pixels,
+}
+
+#[derive(Clone, PartialEq, Debug)]
+pub struct Theme {
+    pub dark: bool,
+    pub c: Colors,
+    pub mix: Derived,
+    pub font: Fonts,
+    pub size: Sizes,
+    pub shadow: Shadows,
+    pub reduced_motion: bool,
+    /// True while a theme switch repaints, so motion helpers snap (spec 1.1). Set by the cross-fade.
+    pub switching: bool,
+}
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct ThemeInputs {
+    pub appearance: Appearance,
+    pub system_dark: bool,
+    pub ink: InkColour,
+    pub lettering: Lettering,
+    pub text_size: TextSize,
+}
+
+impl Default for ThemeInputs {
+    fn default() -> Self {
+        Self {
+            appearance: Appearance::System,
+            system_dark: false,
+            ink: InkColour::Ink,
+            lettering: Lettering::Own,
+            text_size: TextSize::Default,
+        }
+    }
+}
+
+impl ThemeInputs {
+    pub fn dark(&self) -> bool {
+        match self.appearance {
+            Appearance::Dark => true,
+            Appearance::Light => false,
+            Appearance::System => self.system_dark,
+        }
+    }
+}
+
+impl Theme {
+    pub fn resolve(i: &ThemeInputs, reduced_motion: bool) -> Theme {
+        let dark = i.dark();
+        let pick = |light: Rgba, dk: Rgba| if dark { dk } else { light };
+        let text = [
+            pick(SAND_650, INK_700),
+            pick(BROWN_600, BROWN_400),
+            pick(RED_600, RED_400),
+            pick(ORANGE_600, ORANGE_400),
+            pick(GREEN_600, GREEN_400),
+            pick(BLUE_600, BLUE_400),
+            pick(PURPLE_600, PURPLE_400),
+        ];
+        let base_riddle = pick(SAND_900, INK_1000);
+        // The ink choice replaces `riddle` (and `riddle-ink`) with the matching text role.
+        let riddle = match i.ink {
+            InkColour::Ink => base_riddle,
+            InkColour::Blue => text[TextColor::Blue as usize],
+            InkColour::Green => text[TextColor::Green as usize],
+            InkColour::Red => text[TextColor::Red as usize],
+            InkColour::Purple => text[TextColor::Purple as usize],
+            InkColour::Brown => text[TextColor::Brown as usize],
+            InkColour::Orange => text[TextColor::Orange as usize],
+        };
+        let c = Colors {
+            paper: pick(SAND_50, INK_100),
+            shelf: pick(SAND_100, INK_50),
+            code: pick(SAND_200, INK_50),
+            ink: pick(SAND_1000, INK_900),
+            graphite: pick(SAND_800, INK_800),
+            faint: pick(SAND_600, INK_600),
+            rule: pick(SAND_300, INK_300),
+            riddle,
+            riddle_wash: pick(SAND_1000_A14, INK_900_A20),
+            riddle_line: pick(SAND_1000_A82, INK_900_A87),
+            bulb: pick(GOLD_600, GOLD_400),
+            veil: pick(SAND_1000_A51, BLACK_A115),
+            veil_soft: pick(SAND_1000_A31, BLACK_A77),
+            text,
+            syntax: Syntax {
+                keyword: pick(ROSE_700, ROSE_300),
+                string: pick(MOSS_700, MOSS_300),
+                number: pick(AMBER_700, AMBER_300),
+                title: pick(NAVY_700, NAVY_300),
+                ty: pick(OLIVE_700, OLIVE_300),
+                attr: pick(VIOLET_700, VIOLET_300),
+            },
+        };
+        let mix = Derived::of(&c);
+        let shadow = if dark {
+            Shadows {
+                lift: vec![
+                    ShadowSpec { color: WHITE_A18, x: 0.0, y: 0.0, blur: 0.0, spread: 1.0 },
+                    ShadowSpec { color: BLACK_A153, x: 0.0, y: 8.0, blur: 20.0, spread: -8.0 },
+                ],
+                drag_ghost: drag_ghost(c.rule),
+            }
+        } else {
+            Shadows {
+                lift: vec![
+                    ShadowSpec { color: SAND_1000_A18, x: 0.0, y: 0.0, blur: 0.0, spread: 1.0 },
+                    ShadowSpec { color: SAND_1000_A10, x: 0.0, y: 1.0, blur: 1.0, spread: 0.0 },
+                    ShadowSpec { color: SAND_1000_A41, x: 0.0, y: 6.0, blur: 16.0, spread: -8.0 },
+                ],
+                drag_ghost: drag_ghost(c.rule),
+            }
+        };
+        Theme {
+            dark,
+            c,
+            mix,
+            font: Fonts {
+                sans: fonts::SANS,
+                serif: fonts::SERIF,
+                voice: if i.lettering == Lettering::Notes { fonts::SANS } else { fonts::SERIF },
+                mono: fonts::MONO,
+            },
+            size: Sizes {
+                note: px(match i.text_size {
+                    TextSize::Small => 15.0,
+                    TextSize::Default => 16.0,
+                    TextSize::Large => 18.0,
+                }),
+                page_default: px(690.0),
+                page_min: px(520.0),
+                page_max: px(1100.0),
+                top_bar: px(72.0),
+                sidebar: px(288.0),
+            },
+            shadow,
+            reduced_motion,
+            switching: false,
+        }
+    }
+}
+
+fn drag_ghost(rule: Rgba) -> Vec<ShadowSpec> {
+    vec![
+        ShadowSpec { color: rule, x: 0.0, y: 0.0, blur: 0.0, spread: 1.0 },
+        ShadowSpec { color: with_alpha(hex(0x000000), 0.12), x: 0.0, y: 6.0, blur: 18.0, spread: 0.0 },
+    ]
+}
+
+impl Derived {
+    fn of(c: &Colors) -> Derived {
+        Derived {
+            selection: fade(c.ink, 0.14),
+            quote_highlight_end: fade(c.ink, 0.08),
+            resolved_anchor_active: fade(c.ink, 0.05),
+            resolved_anchor_underline: fade(c.riddle_line, 0.5),
+            close_hover_border: mix(c.ink, 0.20, c.rule),
+            find_focus_border: mix(c.ink, 0.22, c.rule),
+            job_border: mix(c.ink, 0.18, c.rule),
+            job_border_strong: mix(c.ink, 0.26, c.rule),
+            history_bubble: mix(c.ink, 0.86, c.paper),
+            bulb_highlight: fade(c.bulb, 0.35),
+            icon_hover: fade(c.rule, 0.5),
+            frosted: fade(c.paper, 0.55),
+            voice_panel: fade(c.shelf, 0.55),
+            placeholder: fade(c.faint, 0.7),
+            reply_rule: [(c.riddle, 0.0), (fade(c.riddle, 0.55), 0.62), (TRANSPARENT, 1.0)],
+            ink_word_start: mix(c.riddle, 0.45, INK_SEPIA),
+        }
+    }
+}
+
+/// The window's colour before its first paint, so there is no black first frame (spec 1.1).
+pub fn window_paper(dark: bool) -> Rgba {
+    if dark { INK_100 } else { SAND_50 }
+}
+
+/// The current theme, and the one a switch came from while it fades.
+pub struct ThemeState {
+    pub current: Arc<Theme>,
+    /// Set by a switch, cleared when the cross-fade ends. Nothing fades yet: G1 and P3 own the fade.
+    pub fading_from: Option<Arc<Theme>>,
+    pub inputs: ThemeInputs,
+    reduced_motion: bool,
+}
+
+impl Global for ThemeState {}
+
+/// The one accessor.
+pub fn theme(cx: &App) -> Arc<Theme> {
+    cx.global::<ThemeState>().current.clone()
+}
+
+pub fn install(cx: &mut App) {
+    let reduced_motion = std::env::var_os("DURAGON_REDUCED_MOTION").is_some_and(|v| v != "0");
+    let inputs = ThemeInputs { system_dark: system_dark(cx), ..ThemeInputs::default() };
+    cx.set_global(ThemeState {
+        current: Arc::new(Theme::resolve(&inputs, reduced_motion)),
+        fading_from: None,
+        inputs,
+        reduced_motion,
+    });
+    kit::project(cx);
+}
+
+pub fn system_dark(cx: &App) -> bool {
+    use gpui_kit::WindowAppearance::*;
+    matches!(cx.window_appearance(), Dark | VibrantDark)
+}
+
+/// Resolves the theme for `change(inputs)` and installs it if it differs.
+pub fn update_inputs(cx: &mut App, change: impl FnOnce(&mut ThemeInputs)) {
+    let state = cx.global::<ThemeState>();
+    let mut inputs = state.inputs;
+    change(&mut inputs);
+    if inputs == state.inputs {
+        return;
+    }
+    let next = Arc::new(Theme::resolve(&inputs, state.reduced_motion));
+    let state = cx.global_mut::<ThemeState>();
+    if *next != *state.current {
+        state.fading_from = Some(std::mem::replace(&mut state.current, next));
+    }
+    state.inputs = inputs;
+    kit::project(cx);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn resolve(dark: bool) -> Theme {
+        Theme::resolve(&ThemeInputs { appearance: if dark { Appearance::Dark } else { Appearance::Light }, ..Default::default() }, false)
+    }
+
+    /// `over paper`, as the spec table resolves them.
+    fn on_paper(t: &Theme, c: Rgba) -> String {
+        to_hex(over(c, t.c.paper))
+    }
+
+    /// Spec 1.4: `(light, dark)` for every row that gives resolved values. "≈" rows allow one step of rounding.
+    #[test]
+    fn derived_colours_match_the_spec_table() {
+        let (l, d) = (resolve(false), resolve(true));
+        let exact = |name: &str, f: &dyn Fn(&Theme) -> Rgba, light: &str, dark: &str| {
+            assert_eq!(to_hex(f(&l)), light, "{name} light");
+            assert_eq!(to_hex(f(&d)), dark, "{name} dark");
+        };
+        exact("close hover border", &|t| t.mix.close_hover_border, "#b7b5af", "#575653");
+        exact("find focus border", &|t| t.mix.find_focus_border, "#b4b1ab", "#5b5a56");
+        exact("job border strong", &|t| t.mix.job_border_strong, "#aca9a4", "#62615e");
+        exact("history bubble", &|t| t.mix.history_bubble, "#3c3b39", "#cccac6");
+
+        let near = |name: &str, f: &dyn Fn(&Theme) -> Rgba, light: &str, dark: &str| {
+            for (t, want) in [(&l, light), (&d, dark)] {
+                let got = channels(over(f(t), t.c.paper));
+                let want = channels(hex(u32::from_str_radix(&want[1..], 16).unwrap()));
+                for (g, w) in got.iter().zip(want) {
+                    assert!(g.abs_diff(w) <= 1, "{name} {} got {} want #{:02x}{:02x}{:02x}", t.dark, on_paper(t, f(t)), want[0], want[1], want[2]);
+                }
+            }
+        };
+        near("selection", &|t| t.mix.selection, "#d9d8d5", "#373735");
+        near("quote highlight end", &|t| t.mix.quote_highlight_end, "#e6e5e3", "#2b2a29");
+        near("resolved anchor active", &|t| t.mix.resolved_anchor_active, "#edece9", "#242423");
+        near("bulb highlight", &|t| t.mix.bulb_highlight, "#edd6a9", "#66512b");
+        near("icon hover", &|t| t.mix.icon_hover, "#ebe9e4", "#272624");
+        near("riddle wash", &|t| t.c.riddle_wash, "#ecebe8", "#2a2a29");
+    }
+
+    #[test]
+    fn roles_match_the_spec_table() {
+        let (l, d) = (resolve(false), resolve(true));
+        for (name, role, light, dark) in [
+            ("paper", (&l.c.paper, &d.c.paper), "#f8f7f4", "#1a1a19"),
+            ("shelf", (&l.c.shelf, &d.c.shelf), "#f1f0ec", "#151514"),
+            ("code", (&l.c.code, &d.c.code), "#ebe9e3", "#151514"),
+            ("ink", (&l.c.ink, &d.c.ink), "#1d1c1a", "#e9e7e2"),
+            ("graphite", (&l.c.graphite, &d.c.graphite), "#5c5953", "#a9a69e"),
+            ("faint", (&l.c.faint, &d.c.faint), "#8e8a83", "#7a776f"),
+            ("rule", (&l.c.rule, &d.c.rule), "#dedbd4", "#33322f"),
+            ("riddle", (&l.c.riddle, &d.c.riddle), "#2a2824", "#ebe8e2"),
+            ("bulb", (&l.c.bulb, &d.c.bulb), "#d99a1e", "#f2b84b"),
+            ("code-keyword", (&l.c.syntax.keyword, &d.c.syntax.keyword), "#8a3a5e", "#e0a2c0"),
+        ] {
+            assert_eq!((to_hex(*role.0), to_hex(*role.1)), (light.to_string(), dark.to_string()), "{name}");
+        }
+        assert_eq!(to_hex(l.c.text(TextColor::Gray)), "#858179");
+        assert_eq!(to_hex(d.c.text(TextColor::Purple)), "#bc98e4");
+        // Alpha roles.
+        assert_eq!(l.c.riddle_line, hexa(0x1d1c1a52));
+        assert_eq!(d.c.veil, hexa(0x00000073));
+    }
+
+    #[test]
+    fn the_ink_choice_replaces_the_riddle_colour() {
+        let inputs = ThemeInputs { appearance: Appearance::Dark, ink: InkColour::Blue, ..Default::default() };
+        let t = Theme::resolve(&inputs, false);
+        assert_eq!(to_hex(t.c.riddle), "#84afe3");
+        assert_eq!(to_hex(t.c.ink), "#e9e7e2");
+    }
+
+    #[test]
+    fn appearance_follows_the_system_only_when_asked() {
+        let mut i = ThemeInputs { system_dark: true, ..Default::default() };
+        assert!(Theme::resolve(&i, false).dark);
+        i.appearance = Appearance::Light;
+        assert!(!Theme::resolve(&i, false).dark);
+    }
+}
