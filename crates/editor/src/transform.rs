@@ -6,7 +6,7 @@ use crate::mapping::Assoc;
 use crate::node::{BlockKey, Fragment, Node};
 use crate::pos::{Pos, ResolvedPos};
 use crate::schema::{Kind, Mark, MarkSet, NodeType};
-use crate::slice::{err, Slice, StepError};
+use crate::slice::{err, Need, Slice, StepError};
 use crate::state::{self, Selection};
 use crate::step::{push_mark_step, Step};
 use crate::structure::insert_point;
@@ -50,20 +50,20 @@ fn covered_depths(from: &ResolvedPos, to: &ResolvedPos) -> Vec<u32> {
     result
 }
 
-fn close_fragment(fragment: &Fragment, depth: u32, old_open: u32, new_open: u32, parent: Option<&Node>) -> Fragment {
+fn close_fragment(fragment: &Fragment, depth: u32, old_open: u32, new_open: u32, parent: Option<&Node>) -> Result<Fragment, StepError> {
     let mut fragment = fragment.clone();
     if depth < old_open {
-        let first = fragment.first_child().expect("open slice has a first child").clone();
-        let inner = close_fragment(first.content(), depth + 1, old_open, new_open, Some(&first));
+        let first = fragment.first_child().need("open slice has a first child")?.clone();
+        let inner = close_fragment(first.content(), depth + 1, old_open, new_open, Some(&first))?;
         fragment = fragment.replace_child(0, first.copy(inner));
     }
     if depth > new_open {
-        let m = parent.expect("closing needs a parent").ty().content_match();
-        let start = m.fill_before(&fragment, false, 0).expect("start fills").append(&fragment);
-        let matched = m.match_fragment(&start, 0, start.len()).expect("filled start matches");
-        fragment = start.append(&matched.fill_before(&Fragment::empty(), true, 0).expect("end fills"));
+        let m = parent.need("closing needs a parent")?.ty().content_match();
+        let start = m.fill_before(&fragment, false, 0).need("start fills")?.append(&fragment);
+        let matched = m.match_fragment(&start, 0, start.len()).need("filled start matches")?;
+        fragment = start.append(&matched.fill_before(&Fragment::empty(), true, 0).need("end fills")?);
     }
-    fragment
+    Ok(fragment)
 }
 
 /// `\r\n`, `\n` or `\r` runs in `s` as (byte index, byte length).
@@ -126,7 +126,7 @@ impl Transaction {
             let mut content = slice.content.clone();
             let mut i = 0;
             loop {
-                let node = content.first_child().expect("open slice has a first child").clone();
+                let node = content.first_child().need("open slice has a first child")?.clone();
                 left_nodes.push(node.clone());
                 if i == slice.open_start {
                     break;
@@ -158,7 +158,7 @@ impl Transaction {
                 let parent = rf.node(td - 1);
                 let index = rf.index(td - 1);
                 if parent.can_replace_with(index, index, insert.ty(), Some(insert.marks())) {
-                    let content = close_fragment(&slice.content, 0, slice.open_start, open_depth, None);
+                    let content = close_fragment(&slice.content, 0, slice.open_start, open_depth, None)?;
                     return self.replace(
                         Pos::new(rf.before(td)),
                         if expand { Pos::new(rt.after(td)) } else { to },
@@ -374,7 +374,7 @@ impl Transaction {
         if before_type.inline_content() {
             // The doc may have changed by the line above; positions after it are still the ones asked for.
             let at = Pos::new(pos.get() + depth - 1);
-            let m = before.parent().content_match_at(before.index(before.depth()));
+            let m = before.parent().content_match_at(before.index(before.depth())).need("content match before the cut")?;
             self.clear_incompatible(at, &before_type, Some(m), convert.is_none())?;
         }
         let mapping = self.mapping().slice_from(map_from);
@@ -466,7 +466,7 @@ impl Transaction {
         }
         let (from, to) = (sel.from(&doc), sel.to(&doc));
         let marks = match sel {
-            Selection::Text { .. } if empty_given => doc.resolve(from).ok().and_then(|f| f.marks_across(&doc.resolve(to).ok()?)),
+            Selection::Text { .. } if empty_given => doc.resolve(from).ok().and_then(|f| f.marks_across()),
             _ => None,
         };
         let mut last_node = content.content.last_child().cloned();
@@ -523,7 +523,7 @@ impl Transaction {
                 if sel.is_empty(&doc) {
                     from.map(|r| r.marks()).unwrap_or_default()
                 } else {
-                    from.and_then(|f| f.marks_across(&doc.resolve(sel.to(&doc)).ok()?)).unwrap_or_default()
+                    from.and_then(|f| f.marks_across()).unwrap_or_default()
                 }
             });
             node = node.with_marks(marks);
@@ -551,7 +551,7 @@ impl Transaction {
                         if to == from {
                             rf.marks()
                         } else {
-                            rf.marks_across(&self.doc().resolve(to).map_err(|e| StepError(e.to_string()))?).unwrap_or_default()
+                            rf.marks_across().unwrap_or_default()
                         }
                     }
                 };

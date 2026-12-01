@@ -56,7 +56,7 @@ fn delete_selection_cmd(tr: &mut Transaction) -> bool {
     }
     let (from, to) = (sel.from(tr.doc()), sel.to(tr.doc()));
     let marks = match sel {
-        Selection::Text { .. } => tr.doc().resolve(from).ok().and_then(|f| f.marks_across(&tr.doc().resolve(to).ok()?)),
+        Selection::Text { .. } => tr.doc().resolve(from).ok().and_then(|f| f.marks_across()),
         _ => None,
     };
     // Tiptap widens the range at inline-text parents, which this schema has none of (a textblock is not inline).
@@ -270,7 +270,7 @@ fn can_set_mark(tr: &Transaction, new: &Mark) -> bool {
             return false;
         }
         if node.is_inline() {
-            let parent_allows = parent.map_or(true, |p| p.ty().allows_marks());
+            let parent_allows = parent.is_none_or(|p| p.ty().allows_marks());
             let marks_allow = node.marks().contains(new) || !node.marks().iter().any(|m| m.excludes(new));
             supports = parent_allows && marks_allow;
         }
@@ -410,7 +410,7 @@ fn clear_nodes(tr: &mut Transaction) -> bool {
             let Some(node_range) = ra.block_range(&rb, None) else { continue };
             let lift = lift_target(&node_range);
             if node.is_textblock() {
-                let default = ra.parent().content_match_at(ra.index(ra.depth())).default_type();
+                let default = ra.parent().content_match_at(ra.index(ra.depth())).and_then(|m| m.default_type());
                 let target = tr.doc().node_at(Pos::new(node_range.start()));
                 if let (Some(d), Some(t)) = (default, target) {
                     if !t.has_markup(&d, None) && d.valid_content(t.content()) {
@@ -441,12 +441,27 @@ fn set_node_cmd(tr: &mut Transaction, ty: &NodeType) -> bool {
     set_block_type_cmd(tr, ty, true)
 }
 
-pub fn set_block_type(state: &EditorState, ty: NodeType, time_ms: u64) -> Cmd {
-    run(state, Origin::Command, time_ms, |tr| set_node_cmd(tr, &ty))
+/// Tiptap's `setNode` spreads the attrs of the parent that anchor and head share under the ones it was given. Of
+/// this schema's textblocks only a code block has an attr of its own that a retype can keep: `language`.
+fn with_parent_attrs(tr: &Transaction, ty: NodeType) -> NodeType {
+    let doc = tr.doc();
+    let sel = tr.selection();
+    match (doc.resolve(sel.anchor()), doc.resolve(sel.head(doc))) {
+        (Ok(a), Ok(h)) if a.same_parent(&h) && a.parent().ty().kind() == ty.kind() => a.parent().ty().clone(),
+        _ => ty,
+    }
+}
+
+/// `setCodeBlock`: a code block that keeps the language of the block the selection is in.
+pub fn set_code_block(state: &EditorState, time_ms: u64) -> Cmd {
+    run(state, Origin::Command, time_ms, |tr| {
+        let ty = with_parent_attrs(tr, NodeType::CodeBlock { language: None });
+        set_node_cmd(tr, &ty)
+    })
 }
 
 pub fn set_paragraph(state: &EditorState, time_ms: u64) -> Cmd {
-    set_block_type(state, NodeType::Paragraph, time_ms)
+    run(state, Origin::Command, time_ms, |tr| set_node_cmd(tr, &NodeType::Paragraph))
 }
 
 /// Tiptap's `toggleHeading` (through `toggleNode`): back to a paragraph when the selection is already that heading.
@@ -511,7 +526,7 @@ pub fn split_block(state: &EditorState, time_ms: u64) -> Cmd {
             return false;
         }
         let at_end = to.parent_offset == to.parent().content_size();
-        let deflt = if from.depth() == 0 { None } else { default_block_at(from.node(from.depth() - 1).content_match_at(from.index_after(from.depth() - 1))) };
+        let deflt = if from.depth() == 0 { None } else { from.node(from.depth() - 1).content_match_at(from.index_after(from.depth() - 1)).and_then(default_block_at) };
         let mut types: Option<Vec<Option<NodeType>>> = if at_end { deflt.clone().map(|d| vec![Some(d)]) } else { None };
         let will_delete = matches!(sel, Selection::Text { .. }) && !sel.is_empty(&doc);
         let (split_doc, split_pos) = if will_delete {
@@ -615,7 +630,7 @@ fn split_list_item_cmd(tr: &mut Transaction) -> bool {
         }
         return true;
     }
-    let next_type = if to.pos.get() == from.end(d) { grand.content_match_at(0).default_type() } else { None };
+    let next_type = if to.pos.get() == from.end(d) { grand.content_match_at(0).and_then(|m| m.default_type()) } else { None };
     let splits_at_start = from.parent_offset == 0 && from.index(d - 1) == 0;
     let item_start = from.before(d - 1);
     if tr.delete(from.pos, to.pos).is_err() {
@@ -685,9 +700,8 @@ fn join_list_backwards(tr: &mut Transaction, list_ty: &NodeType) {
 }
 
 fn join_list_forwards(tr: &mut Transaction, list_ty: &NodeType) {
-    let Some((pos, depth, node)) = find_parent(tr, |n| n.ty().kind() == list_ty.kind()) else { return };
+    let Some((pos, _, node)) = find_parent(tr, |n| n.ty().kind() == list_ty.kind()) else { return };
     let after = pos + node.size();
-    let _ = depth;
     let Some(node_after) = tr.doc().node_at(Pos::new(after)) else { return };
     if node.ty().kind() == node_after.ty().kind() && can_join(tr.doc(), Pos::new(after)) && list_types_compatible(node.ty(), node_after.ty()) {
         let _ = tr.join(Pos::new(after), 1);

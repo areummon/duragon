@@ -226,7 +226,7 @@ impl Transaction {
 
     /// `Transform.replace`: the fitted step, or nothing when there is nothing to do or the slice cannot fit.
     pub fn replace(&mut self, from: Pos, to: Pos, slice: Slice) -> Result<&mut Self, StepError> {
-        if let Some(step) = replace_step(&self.doc, from, to, &slice) {
+        if let Some(step) = replace_step(&self.doc, from, to, &slice)? {
             self.step(step)?;
         }
         Ok(self)

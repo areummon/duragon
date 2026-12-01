@@ -94,9 +94,10 @@ impl Branch {
                     let mut map = None;
                     if let Some(mapped) = step.map(&remap.slice_from(map_from)) {
                         if transform.step(mapped).is_ok() {
-                            let m = transform.last_map().cloned().expect("a step made a map");
-                            add_after.push(Item { map: m.clone(), step: None, selection: None, mirror_offset: Some(add_after.len() + add_before.len()) });
-                            map = Some(m);
+                            if let Some(m) = transform.last_map().cloned() {
+                                add_after.push(Item { map: m.clone(), step: None, selection: None, mirror_offset: Some(add_after.len() + add_before.len()) });
+                                map = Some(m);
+                            }
                         }
                     }
                     map_from -= 1;
@@ -282,7 +283,7 @@ impl History {
                 History { undone: history.undone.add_transform(tr, None), prev_ranges: None, ..history }
             };
         }
-        if tr.add_to_history() && appended.map_or(true, |r| r.recorded) {
+        if tr.add_to_history() && appended.is_none_or(|r| r.recorded) {
             let composition = tr.composition();
             let new_group = history.prev_time == 0
                 || (appended.is_none()

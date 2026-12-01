@@ -98,7 +98,7 @@ fn delete_barrier(tr: &mut Transaction, cut: &ResolvedPos, dir: i32) -> bool {
     let index = cut.index(cut.depth());
     let can_del_after = !isolated && cut.parent().can_delete(index, index + 1);
     if can_del_after {
-        let m = before.content_match_at(before.child_count());
+        let Some(m) = before.content_match_at(before.child_count()) else { return false };
         if let Some(conn) = m.find_wrapping(after.ty().kind()) {
             let first = conn.first().copied().unwrap_or_else(|| after.ty().kind());
             if m.match_kind(first).is_some_and(|n| n.valid_end()) {
@@ -151,12 +151,14 @@ fn delete_barrier(tr: &mut Transaction, cut: &ResolvedPos, dir: i32) -> bool {
             if at.is_textblock() {
                 break;
             }
-            at = at.last_child().expect("non-textblock wrapper has a last child").clone();
+            let Some(last) = at.last_child() else { return false };
+            at = last.clone();
         }
         let mut after_text = after.clone();
         let mut after_depth = 1u32;
         while !after_text.is_textblock() {
-            after_text = after_text.first_child().expect("single-child chain").clone();
+            let Some(first) = after_text.first_child() else { return false };
+            after_text = first.clone();
             after_depth += 1;
         }
         if at.can_replace_all(at.child_count(), at.child_count(), after_text.content()) {
@@ -181,7 +183,7 @@ fn delete_barrier(tr: &mut Transaction, cut: &ResolvedPos, dir: i32) -> bool {
 
 /// A step that deletes `[from, to)` only if it leaves less than it took (`replaceStep` guard used by the joins).
 fn deleting_step(tr: &Transaction, from: u32, to: u32) -> Option<Step> {
-    let step = crate::fit::replace_step(tr.doc(), Pos::new(from), Pos::new(to), &Slice::empty())?;
+    let step = crate::fit::replace_step(tr.doc(), Pos::new(from), Pos::new(to), &Slice::empty()).ok()??;
     match &step {
         Step::Replace { from, to, slice, .. } if slice.size() < to.get() - from.get() => Some(step),
         _ => None,
@@ -277,11 +279,10 @@ pub(crate) fn select_node_backward(tr: &mut Transaction) -> bool {
         }
         cut = find_cut_before(&head);
     }
-    let Some(node) = cut.as_ref().and_then(|c| c.node_before()) else { return false };
+    let Some((cut, node)) = cut.and_then(|c| c.node_before().map(|n| (c, n))) else { return false };
     if !node.ty().is_selectable() {
         return false;
     }
-    let cut = cut.expect("a node before implies a cut");
     tr.set_selection(Selection::Node { pos: Pos::new(cut.pos.get() - node.size()) });
     true
 }
@@ -300,11 +301,11 @@ pub(crate) fn select_node_forward(tr: &mut Transaction) -> bool {
         }
         cut = find_cut_after(&head);
     }
-    let Some(node) = cut.as_ref().and_then(|c| c.node_after()) else { return false };
+    let Some((cut, node)) = cut.and_then(|c| c.node_after().map(|n| (c, n))) else { return false };
     if !node.ty().is_selectable() {
         return false;
     }
-    tr.set_selection(Selection::Node { pos: cut.expect("a node after implies a cut").pos });
+    tr.set_selection(Selection::Node { pos: cut.pos });
     true
 }
 

@@ -67,6 +67,9 @@ fn main() -> ExitCode {
             println!("MISMATCH round-trip {} ({:?})", r.id, r.title);
             d.iter().for_each(|l| println!("    {l}"));
         }
+        if let Some(e) = &r.schema_invalid {
+            println!("NOTE schema-invalid, loads as in Tiptap {} ({:?}): {e}", r.id, r.title);
+        }
         if let Err(d) = &r.text {
             println!("MISMATCH text {} ({:?})", r.id, r.title);
             d.iter().for_each(|l| println!("    {l}"));
@@ -75,5 +78,6 @@ fn main() -> ExitCode {
     println!("round-trip {}/{}", report.round_trip_ok(), report.total());
     println!("block_texts {}/{}", report.text_ok(), report.total());
     println!("opaque nodes or marks: {}", report.opaque());
+    println!("schema-invalid docs (loaded as Tiptap loads them): {}", report.schema_invalid());
     if report.all_ok() { ExitCode::SUCCESS } else { ExitCode::FAILURE }
 }

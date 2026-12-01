@@ -6,13 +6,12 @@ use std::sync::Arc;
 use serde_json::{json, Map, Value};
 
 use crate::node::{Fragment, Node};
-use crate::schema::{HeadingLevel, Mark, MarkSet, NodeType, SchemaError, TextColor};
+use crate::schema::{HeadingLevel, Mark, MarkSet, NodeType, TextColor};
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum ParseError {
     NotADoc,
     Malformed(String),
-    Schema(SchemaError),
 }
 
 impl std::fmt::Display for ParseError {
@@ -20,7 +19,6 @@ impl std::fmt::Display for ParseError {
         match self {
             Self::NotADoc => f.write_str("not a doc node"),
             Self::Malformed(m) => write!(f, "malformed: {m}"),
-            Self::Schema(e) => write!(f, "schema: {e}"),
         }
     }
 }
@@ -35,7 +33,7 @@ fn str_attr(attrs: &Map<String, Value>, key: &str) -> Option<Option<Arc<str>>> {
 }
 
 /// Attrs that exactly match the known set, or `None` so the node falls back to `Opaque`.
-fn known_attrs<'a>(obj: &'a Map<String, Value>, allowed: &[&str]) -> Option<Map<String, Value>> {
+fn known_attrs(obj: &Map<String, Value>, allowed: &[&str]) -> Option<Map<String, Value>> {
     match obj.get("attrs") {
         None => Some(Map::new()),
         Some(Value::Object(a)) if a.keys().all(|k| allowed.contains(&k.as_str())) => Some(a.clone()),
@@ -141,7 +139,9 @@ fn is_empty_line(n: &Node) -> bool {
 }
 
 /// Reads a stored doc. Re-adds the title (from the note's title) and the trailing empty line when missing, as
-/// `normalizeDoc` does on load.
+/// `normalizeDoc` does on load. It does not validate content: Tiptap loads through `Node.fromJSON`, which only checks
+/// node and mark names, so any doc the Svelte app saved must open here too (ProseMirror's own paste can leave an
+/// empty `listItem`, for one). `Node::check` is for tests and property walks.
 pub fn parse_doc(json: &Value, note_title: &str) -> Result<Node, ParseError> {
     let obj = json.as_object().filter(|o| o.get("type").and_then(Value::as_str) == Some("doc")).ok_or(ParseError::NotADoc)?;
     let mut kids = match obj.get("content") {
@@ -156,9 +156,7 @@ pub fn parse_doc(json: &Value, note_title: &str) -> Result<Node, ParseError> {
     if !kids.last().is_some_and(is_empty_line) {
         kids.push(Node::leaf(NodeType::Paragraph));
     }
-    let doc = Node::branch(NodeType::Doc, kids);
-    doc.check().map_err(ParseError::Schema)?;
-    Ok(doc)
+    Ok(Node::branch(NodeType::Doc, kids))
 }
 
 fn mark_json(m: &Mark) -> Value {

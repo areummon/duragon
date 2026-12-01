@@ -18,6 +18,17 @@ pub(crate) fn err<T>(m: impl Into<String>) -> Result<T, StepError> {
     Err(StepError(m.into()))
 }
 
+/// Turns a missing value ProseMirror would have thrown on into a `StepError` the caller can refuse.
+pub(crate) trait Need<T> {
+    fn need(self, what: &str) -> Result<T, StepError>;
+}
+
+impl<T> Need<T> for Option<T> {
+    fn need(self, what: &str) -> Result<T, StepError> {
+        self.ok_or_else(|| StepError(format!("ProseMirror would throw here: {what}")))
+    }
+}
+
 #[derive(Clone, PartialEq, Debug, Default)]
 pub struct Slice {
     pub content: Fragment,
@@ -135,7 +146,7 @@ fn add_node(child: Node, target: &mut Vec<Node>) {
 }
 
 fn add_range(start: Option<&ResolvedPos>, end: Option<&ResolvedPos>, depth: u32, target: &mut Vec<Node>) {
-    let node = end.or(start).expect("one end").node(depth).clone();
+    let Some(node) = end.or(start).map(|r| r.node(depth).clone()) else { return };
     let mut start_index = 0;
     let end_index = end.map_or(node.child_count(), |e| e.index(depth));
     if let Some(s) = start {
@@ -143,7 +154,9 @@ fn add_range(start: Option<&ResolvedPos>, end: Option<&ResolvedPos>, depth: u32,
         if s.depth() > depth {
             start_index += 1;
         } else if s.text_offset() > 0 {
-            add_node(s.node_after().expect("text"), target);
+            if let Some(n) = s.node_after() {
+                add_node(n, target);
+            }
             start_index += 1;
         }
     }
@@ -152,7 +165,9 @@ fn add_range(start: Option<&ResolvedPos>, end: Option<&ResolvedPos>, depth: u32,
     }
     if let Some(e) = end {
         if e.depth() == depth && e.text_offset() > 0 {
-            add_node(e.node_before().expect("text"), target);
+            if let Some(n) = e.node_before() {
+                add_node(n, target);
+            }
         }
     }
 }

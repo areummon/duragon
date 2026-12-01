@@ -13,6 +13,9 @@ pub struct NoteResult {
     pub round_trip: Result<(), Vec<String>>,
     pub text: Result<(), Vec<String>>,
     pub opaque: usize,
+    /// Set when the doc loads but breaks the schema's content rules. Tiptap loads such a doc too, so this is a report,
+    /// not a failure.
+    pub schema_invalid: Option<String>,
 }
 
 /// Where two JSON values first differ, as readable lines (at most `limit`).
@@ -56,7 +59,7 @@ fn count_opaque(n: &Node) -> usize {
 }
 
 fn is_empty_line(v: &Value) -> bool {
-    v.get("type").and_then(Value::as_str) == Some("paragraph") && v.get("content").and_then(Value::as_array).map_or(true, |c| c.is_empty())
+    v.get("type").and_then(Value::as_str) == Some("paragraph") && v.get("content").and_then(Value::as_array).is_none_or(|c| c.is_empty())
 }
 
 /// `normalizeDoc` of `plain.ts` on raw JSON: a title first and an empty line last.
@@ -104,7 +107,7 @@ fn raw_block_texts(doc: &Value) -> Vec<String> {
 }
 
 pub fn check_note(id: &str, title: &str, stored: &Value) -> NoteResult {
-    let mut result = NoteResult { id: id.into(), title: title.into(), round_trip: Ok(()), text: Ok(()), opaque: 0 };
+    let mut result = NoteResult { id: id.into(), title: title.into(), round_trip: Ok(()), text: Ok(()), opaque: 0, schema_invalid: None };
     let parsed: Node = match parse_doc(stored, title) {
         Ok(n) => n,
         Err(e) => {
@@ -114,6 +117,7 @@ pub fn check_note(id: &str, title: &str, stored: &Value) -> NoteResult {
         }
     };
     result.opaque = count_opaque(&parsed);
+    result.schema_invalid = parsed.check().err().map(|e| e.to_string());
     let saved = to_saved_json(&parsed);
     // The app saves without a trailing empty line (`withoutLastLine`), so a stored doc that has one is not a fixed point of
     // its own save; compare against what saving the stored doc would give.
@@ -168,6 +172,9 @@ impl Report {
     }
     pub fn opaque(&self) -> usize {
         self.results.iter().map(|r| r.opaque).sum()
+    }
+    pub fn schema_invalid(&self) -> usize {
+        self.results.iter().filter(|r| r.schema_invalid.is_some()).count()
     }
     pub fn all_ok(&self) -> bool {
         self.round_trip_ok() == self.total() && self.text_ok() == self.total()

@@ -33,7 +33,7 @@ fn map_fragment(frag: &Fragment, f: &dyn Fn(&Node, &Node) -> Node, parent: &Node
 }
 
 fn marked(doc: &Node, from: Pos, to: Pos, f: &dyn Fn(&Node, &Node) -> Node) -> Result<Node, StepError> {
-    let old = doc.slice(from, to);
+    let old = doc.slice(from, to).map_err(|e| StepError(e.to_string()))?;
     let r = doc.resolve(from).map_err(|e| StepError(e.to_string()))?;
     let parent = r.node(r.shared_depth(to)).clone();
     let slice = Slice::new(map_fragment(&old.content, f, &parent), old.open_start, old.open_end);
@@ -83,16 +83,19 @@ pub(crate) fn push_mark_step(is_add: bool, from: Pos, to: Pos, mark: &Mark, targ
     });
 }
 
-fn mark_steps(steps: Vec<Step>) -> Step {
-    if steps.len() == 1 {
-        steps.into_iter().next().expect("one step")
-    } else {
-        Step::MarkSet(steps)
+fn mark_steps(mut steps: Vec<Step>) -> Step {
+    match (steps.len(), steps.pop()) {
+        (1, Some(only)) => only,
+        (_, Some(last)) => {
+            steps.push(last);
+            Step::MarkSet(steps)
+        }
+        (_, None) => Step::MarkSet(steps),
     }
 }
 
 impl Step {
-    pub fn replace(from: Pos, to: Pos, slice: Slice) -> Step {
+    pub(crate) fn replace(from: Pos, to: Pos, slice: Slice) -> Step {
         Step::Replace { from, to, slice, structure: false }
     }
 
@@ -108,7 +111,7 @@ impl Step {
                 if *structure && (content_between(doc, *from, *gap_from) || content_between(doc, *gap_to, *to)) {
                     return err("Structure gap-replace would overwrite content");
                 }
-                let gap = doc.slice(*gap_from, *gap_to);
+                let gap = doc.slice(*gap_from, *gap_to).map_err(|e| StepError(e.to_string()))?;
                 if gap.open_start > 0 || gap.open_end > 0 {
                     return err("Gap is not a flat range");
                 }
@@ -140,11 +143,12 @@ impl Step {
     /// The step that undoes this one, given the doc it was applied to.
     pub fn invert(&self, doc: &Node) -> Step {
         match self {
-            Step::Replace { from, to, slice, .. } => Step::replace(*from, Pos::new(from.get() + slice.size()), doc.slice(*from, *to)),
+            Step::Replace { from, to, slice, .. } => Step::replace(*from, Pos::new(from.get() + slice.size()), doc.slice(*from, *to).expect("an applied Replace resolved both ends")),
             Step::ReplaceAround { from, to, gap_from, gap_to, slice, insert, structure } => {
                 let gap = gap_to.get() - gap_from.get();
                 let removed = doc
                     .slice(*from, *to)
+                    .expect("an applied ReplaceAround resolved both ends")
                     .remove_between(gap_from.get() - from.get(), gap_to.get() - from.get())
                     .expect("a ReplaceAroundStep that applied has a flat gap");
                 Step::ReplaceAround {
@@ -227,7 +231,7 @@ impl Step {
     }
 
     /// Joins this step with `other` (applied right after it) when they form one step, for history's item merging.
-    pub fn merge(&self, other: &Step) -> Option<Step> {
+    pub(crate) fn merge(&self, other: &Step) -> Option<Step> {
         match (self, other) {
             (Step::Replace { from, to, slice, structure: false }, Step::Replace { from: of, to: ot, slice: os, structure: false }) => {
                 if from.get() + slice.size() == of.get() && slice.open_end == 0 && os.open_start == 0 {

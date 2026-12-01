@@ -197,6 +197,9 @@ function run(scenario) {
       case 'setParagraph':
         applied = editor.commands.setParagraph();
         break;
+      case 'setCodeBlock':
+        applied = editor.commands.setCodeBlock();
+        break;
       case 'toggleBulletList':
         applied = editor.commands.toggleBulletList();
         break;
@@ -221,8 +224,39 @@ function run(scenario) {
   }
   editor.destroy();
   element.remove();
-  return { name: scenario.name, divergent: scenario.divergent ?? null, doc: start, steps, expect };
+  return { name: scenario.name, divergent: scenario.divergent ?? null, ...(scenario.invalidDoc ? { invalidDoc: true } : {}), doc: start, steps, expect };
 }
+
+/** The real schema from create.ts: each node's content expression and its ContentMatch DFA, and the marks in rank order. */
+function dumpSchema() {
+  const element = document.createElement('div');
+  document.body.append(element);
+  const editor = createEditor({ element, content: normalizeDoc({ type: 'doc', content: [] }, ''), autofocus: false, onUpdate: () => {} });
+  const { schema } = editor;
+  const nodes = Object.entries(schema.nodes).map(([name, type]) => {
+    const states = [];
+    const ids = new Map();
+    const id = (m) => {
+      if (!ids.has(m)) {
+        ids.set(m, states.length);
+        states.push(m);
+      }
+      return ids.get(m);
+    };
+    id(type.contentMatch);
+    const dfa = [];
+    for (let i = 0; i < states.length; i++) {
+      const m = states[i];
+      dfa.push({ validEnd: m.validEnd, edges: m.next.map((e) => [e.type.name, id(e.next)]) });
+    }
+    return { name, content: type.spec.content ?? '', inline: type.isInline, textblock: type.isTextblock, leaf: type.isLeaf, dfa };
+  });
+  const marks = Object.entries(schema.marks).map(([name, mt]) => ({ name, rank: mt.rank, inclusive: mt.spec.inclusive ?? true }));
+  editor.destroy();
+  element.remove();
+  return { nodes, marks };
+}
+writeFileSync(join(here, 'schema.json'), JSON.stringify(dumpSchema(), null, 1) + '\n');
 
 const out = join(here, 'fixtures');
 rmSync(out, { recursive: true, force: true });

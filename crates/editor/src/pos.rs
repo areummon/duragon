@@ -168,11 +168,11 @@ impl ResolvedPos {
         }
         main.map(|m| m.marks().clone()).unwrap_or_default()
     }
-    /// ProseMirror's `marksAcross`: the marks a replacement of `self..end` inherits, or `None` when the range does
-    /// not start before an inline node.
-    pub fn marks_across(&self, end: &ResolvedPos) -> Option<crate::schema::MarkSet> {
+    /// ProseMirror's `marksAcross`: the marks a replacement starting here inherits, or `None` when the position is
+    /// not before an inline node. ProseMirror drops each non-inclusive mark that the node after the range end lacks;
+    /// every mark in this schema is inclusive, so the range end plays no part.
+    pub fn marks_across(&self) -> Option<crate::schema::MarkSet> {
         let after = self.parent().maybe_child(self.index(self.depth()))?;
-        let _ = end;
         after.is_inline().then(|| after.marks().clone())
     }
     /// ProseMirror's `blockRange`: the range of siblings around both positions at the deepest depth that holds
@@ -184,7 +184,7 @@ impl ResolvedPos {
         let mut d = self.depth() as i64 - i64::from(self.parent().ty().inline_content() || self.pos == other.pos);
         while d >= 0 {
             let du = d as u32;
-            if other.pos.get() <= self.end(du) && pred.map_or(true, |p| p(self.node(du))) {
+            if other.pos.get() <= self.end(du) && pred.is_none_or(|p| p(self.node(du))) {
                 return Some(NodeRange { from: self.clone(), to: other.clone(), depth: du });
             }
             d -= 1;
