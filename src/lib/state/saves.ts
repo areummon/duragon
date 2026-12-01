@@ -10,19 +10,54 @@ const waiting = new Map<string, unknown>();
 /** The saves on their way, at most one per note, so an older one never lands on a newer one. */
 const storing = new Map<string, Promise<void>>();
 const retries = new Map<string, number>();
+const suppressed = new Set<string>();
+const exclusiveQueue = new Map<string, Promise<void>>();
 /** Told once, until a save works again. */
 let told = false;
 
-export function keepWords(id: string, doc: unknown) {
+export function keepWords(id: string, doc: unknown): boolean {
+  if (suppressed.has(id)) return false;
   waiting.set(id, doc);
+  return true;
 }
 
 /** Stores what waits for a note. Rejects when it can't be stored, and then keeps trying. */
 export async function storeNote(id: string): Promise<void> {
-  if (!waiting.has(id)) return;
+  if (suppressed.has(id)) return;
   let run = storing.get(id);
-  if (!run) storing.set(id, (run = store(id)));
+  if (!run) {
+    if (!waiting.has(id)) return;
+    storing.set(id, (run = store(id)));
+  }
   await run;
+}
+
+export async function waitHold(id: string): Promise<void> {
+  while (exclusiveQueue.has(id)) {
+    await exclusiveQueue.get(id);
+  }
+}
+
+export async function holdNote<T>(id: string, work: () => Promise<T>): Promise<T> {
+  const prev = exclusiveQueue.get(id);
+  let release!: () => void;
+  const mine = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  const tail = prev ? prev.then(() => mine) : mine;
+  exclusiveQueue.set(id, tail);
+  if (prev) await prev;
+  try {
+    while (waiting.has(id) || storing.has(id)) {
+      await storeNote(id);
+    }
+    suppressed.add(id);
+    return await work();
+  } finally {
+    suppressed.delete(id);
+    release();
+    if (exclusiveQueue.get(id) === tail) exclusiveQueue.delete(id);
+  }
 }
 
 async function store(id: string) {

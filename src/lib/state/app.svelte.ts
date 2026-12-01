@@ -5,7 +5,7 @@ import type { DeleteMode, ExportFormat, Note, NoteMetaPatch } from '../api/types
 import { exposeDebug } from '../debug';
 import { markdownish } from '../editor/plain';
 import { notes, refreshNotes, removeMeta, upsertMeta } from './notes.svelte';
-import { storeNote } from './saves';
+import { holdNote, storeNote, waitHold } from './saves';
 import { loadSettings, settings, updateSettings } from './settings.svelte';
 import { showToast } from './toast.svelte';
 import { loadTrash } from './trash.svelte';
@@ -41,6 +41,12 @@ export function registerFlush(fn: (() => Promise<void>) | null) {
   flushSave = fn;
 }
 
+async function flushCurrent() {
+  const from = app.note?.id;
+  if (from) await waitHold(from);
+  await flushSave?.();
+}
+
 export async function initApp() {
   await Promise.all([loadSettings(), refreshNotes()]);
   app.sidebar = settings.value.sidebarOpen ? 'pinned' : 'closed';
@@ -52,6 +58,7 @@ export async function initApp() {
 
 /** Notes in the order they were last open, the one open now last. */
 const visited: string[] = [];
+const deleting = new Set<string>();
 let openSeq = 0;
 
 function show(note: Note) {
@@ -64,19 +71,26 @@ function show(note: Note) {
 }
 
 export async function openNote(id: string) {
-  if (app.note?.id === id) return;
+  if (app.note?.id === id || deleting.has(id)) return;
   const seq = ++openSeq;
+  const from = app.note?.id;
+  if (from) {
+    await waitHold(from);
+    if (seq !== openSeq || deleting.has(id)) return;
+  }
   await flushSave?.();
-  if (seq !== openSeq) return;
+  if (seq !== openSeq || deleting.has(id)) return;
+  await waitHold(id);
+  if (seq !== openSeq || deleting.has(id)) return;
   await storeNote(id);
-  if (seq !== openSeq) return;
+  if (seq !== openSeq || deleting.has(id)) return;
   const note = await (await getBackend()).getNote(id);
-  if (seq !== openSeq) return;
+  if (seq !== openSeq || deleting.has(id)) return;
   show(note);
 }
 
 export async function newNote(title = '') {
-  await flushSave?.();
+  await flushCurrent();
   const note = await (await getBackend()).createNote(title);
   upsertMeta(note);
   show(note);
@@ -87,6 +101,7 @@ export async function newNote(title = '') {
 async function leaveNote(id: string) {
   const left = new Set(notes.list.map((n) => n.id));
   left.delete(id);
+  for (const d of deleting) left.delete(d);
   const next = visited.filter((v) => left.has(v)).at(-1) ?? [...left][0];
   if (next) await openNote(next);
   else await newNote();
@@ -94,27 +109,34 @@ async function leaveNote(id: string) {
 
 /** `mode` is what the menu offered, so a setting that changes meanwhile never turns a trip to the trash into a loss. */
 export async function deleteNote(id: string, mode: DeleteMode) {
+  if (deleting.has(id)) return;
+  deleting.add(id);
+  openSeq++;
   const wasOpen = app.note?.id === id;
   let movedTo: string | undefined;
   let went: DeleteMode;
+  let failed = false;
   try {
-    // What was typed in the note is stored first, which would fail once it is gone.
-    if (wasOpen) {
+    while (app.note?.id === id) {
       await leaveNote(id);
       movedTo = app.note?.id;
-      // Its editor is gone a tick later, and hands over what was typed while the next note loaded.
       await tick();
     }
-    await storeNote(id);
-    went = await (await getBackend()).deleteNote(id, mode);
+    if (!wasOpen) await tick();
+    went = await holdNote(id, async () => (await getBackend()).deleteNote(id, mode));
   } catch {
+    failed = true;
+    went = mode === 'permanent' ? mode : 'duragon';
+  } finally {
+    deleting.delete(id);
+  }
+  if (failed) {
     await refreshNotes().catch(() => {});
     if (app.note?.id === id || notes.list.some((n) => n.id === id)) {
       showToast('That note couldn’t be deleted.');
       if (wasOpen) await openNote(id).catch(() => {});
       return;
     }
-    went = mode === 'permanent' ? mode : 'duragon';
   }
   removeMeta(id);
   const undo = { label: 'Undo', run: () => void undoDelete(id, movedTo) };
@@ -143,16 +165,23 @@ export async function restoreNote(id: string): Promise<boolean> {
 }
 
 export async function restoreNoteRevision(revisionId: string) {
-  if (!app.note) return;
+  if (!app.note || deleting.has(app.note.id)) return;
   const noteId = app.note.id;
+  const seq = ++openSeq;
   try {
+    await waitHold(noteId);
+    if (seq !== openSeq || deleting.has(noteId)) return;
     await flushSave?.();
-    await storeNote(noteId);
-    const note = await (await getBackend()).restoreRevision(noteId, revisionId);
-    show(note);
-    upsertMeta(note);
-    app.historyOpen = false;
-    showToast('Restored earlier draft');
+    if (seq !== openSeq || deleting.has(noteId)) return;
+    await holdNote(noteId, async () => {
+      if (seq !== openSeq || deleting.has(noteId)) return;
+      const note = await (await getBackend()).restoreRevision(noteId, revisionId);
+      upsertMeta(note);
+      if (app.note?.id === noteId) show(note);
+      await tick();
+      app.historyOpen = false;
+      showToast('Restored earlier draft');
+    });
   } catch {
     showToast('That draft couldn’t be restored.');
   }
@@ -201,7 +230,8 @@ export const noteTitle = () => notes.list.find((n) => n.id === app.note?.id)?.ti
 
 export async function copyNote() {
   if (!app.note) return;
-  await flushSave?.();
+  await flushCurrent();
+  if (!app.note) return;
   const note = await (await getBackend()).getNote(app.note.id);
   await navigator.clipboard?.writeText(markdownish(note.doc));
 }
@@ -211,7 +241,7 @@ const EXT: Record<ExportFormat, string> = { md: 'md', docx: 'docx' };
 export async function exportNote(format: ExportFormat) {
   if (!app.note) return;
   const noteId = app.note.id;
-  await flushSave?.();
+  await flushCurrent();
   const path = await pickSavePath({
     defaultPath: `${noteTitle()}.${EXT[format]}`,
     filters: [{ name: format === 'md' ? 'Markdown' : 'Word', extensions: [EXT[format]] }],
@@ -220,7 +250,7 @@ export async function exportNote(format: ExportFormat) {
 }
 
 export async function importMarkdownNote(folderId: string | null = null) {
-  await flushSave?.();
+  await flushCurrent();
   const path = await pickOpenPath({
     filters: [{ name: 'Markdown', extensions: ['md', 'markdown', 'txt'] }],
     mockFallback: 'Imported note.md',
@@ -237,7 +267,7 @@ export async function importMarkdownNote(folderId: string | null = null) {
 }
 
 export async function exportAllMarkdown(folderId: string | null = null) {
-  await flushSave?.();
+  await flushCurrent();
   const dir = await pickOpenPath({
     directory: true,
     mockFallback: '/mock/export',
