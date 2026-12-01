@@ -1,6 +1,7 @@
 //! Wires the app together: the kit, fonts, theme, the core's services, the event pump and the models.
 use gpui_kit::{
-    px, size, AnyWindowHandle, App, AppContext, Bounds, Entity, TitlebarOptions, WindowBackgroundAppearance, WindowBounds, WindowOptions,
+    px, size, AnyWindowHandle, App, AppContext, Bounds, Context, Entity, Pixels, Render, Size, TitlebarOptions, WindowBackgroundAppearance, WindowBounds,
+    WindowOptions,
 };
 
 use crate::dirs::DataDirs;
@@ -15,26 +16,40 @@ use crate::view::Home;
 pub fn start(cx: &mut App, dirs: &DataDirs, rt: tokio::runtime::Handle) -> anyhow::Result<()> {
     gpui_kit::init(cx);
     fonts::register(cx)?;
-    theme::install(cx);
     let (core_events, rx) = events::channel();
-    cx.set_global(Services::open(dirs, core_events, rt)?);
+    let services = Services::open(dirs, core_events, rt)?;
+    // The stored settings are read here, before the first frame, so the theme on frame one is the saved one.
+    let saved = services.db.get_settings()?;
+    theme::install(cx, theme::ThemeInputs::from_settings(&saved, theme::system_dark(cx)));
+    cx.set_global(services);
     Models::load(cx);
     events::pump(rx, cx);
     Ok(())
 }
 
-pub fn window_options(cx: &App) -> WindowOptions {
+pub fn window_options(cx: &App, window_size: Size<Pixels>) -> WindowOptions {
     WindowOptions {
         titlebar: Some(TitlebarOptions { title: Some("Duragon".into()), ..Default::default() }),
-        window_bounds: Some(WindowBounds::Windowed(Bounds::centered(None, size(px(1000.), px(720.)), cx))),
+        window_bounds: Some(WindowBounds::Windowed(Bounds::centered(None, window_size, cx))),
         // gpui has no window background colour: the root view paints `paper` on its first frame.
         window_background: WindowBackgroundAppearance::Opaque,
         ..Default::default()
     }
 }
 
+pub const MAIN_SIZE: (f32, f32) = (1000., 720.);
+
 pub fn open_main_window(cx: &mut App) -> anyhow::Result<(AnyWindowHandle, Entity<Home>)> {
-    let options = window_options(cx);
+    open_view(cx, size(px(MAIN_SIZE.0), px(MAIN_SIZE.1)), Home::new)
+}
+
+/// Opens a window on `build`'s view, with the appearance observer every window needs.
+pub fn open_view<V: Render>(
+    cx: &mut App,
+    window_size: Size<Pixels>,
+    build: impl FnOnce(&mut Context<V>) -> V,
+) -> anyhow::Result<(AnyWindowHandle, Entity<V>)> {
+    let options = window_options(cx, window_size);
     gpui_kit::open_window(options, cx, |window, cx| {
         window
             .observe_window_appearance(|window, cx| {
@@ -45,6 +60,6 @@ pub fn open_main_window(cx: &mut App) -> anyhow::Result<(AnyWindowHandle, Entity
                 theme::update_inputs(cx, |i| i.system_dark = dark);
             })
             .detach();
-        cx.new(Home::new)
+        cx.new(build)
     })
 }

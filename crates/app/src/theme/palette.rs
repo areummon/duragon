@@ -65,6 +65,7 @@ pub const VIOLET_300: Rgba = hex(0xc9b0e8);
 pub const BLACK_A115: Rgba = hexa(0x00000073);
 pub const BLACK_A153: Rgba = hexa(0x00000099);
 pub const WHITE_A18: Rgba = hexa(0xffffff12);
+pub const BLACK_A31: Rgba = hexa(0x0000001f);
 pub const BLACK_A77: Rgba = hexa(0x0000004d);
 pub const INK_900_A20: Rgba = hexa(0xe9e7e214);
 pub const INK_900_A87: Rgba = hexa(0xe9e7e257);

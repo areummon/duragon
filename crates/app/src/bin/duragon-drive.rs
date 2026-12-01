@@ -19,7 +19,10 @@ fn main() {
         fail("set DURAGON_DRIVER or pass --socket <path>");
     };
     let cmd = match command(&args) {
-        Ok(cmd) => cmd,
+        Ok(cmd) => {
+            debug_assert_eq!(args[0], word(&cmd));
+            cmd
+        }
         Err(e) => fail(&e),
     };
     #[cfg(unix)]
@@ -39,6 +42,21 @@ fn main() {
     {
         let _ = (socket, cmd, BufReader::new(std::io::empty()).lines());
         fail("the driver needs unix sockets");
+    }
+}
+
+/// The word that spells each command. A new `DriveCommand` variant fails the build here until it has one, and `command`
+/// must then parse it, unless the live app cannot run it (`Advance` needs the harness clock).
+fn word(cmd: &DriveCommand) -> &'static str {
+    match cmd {
+        DriveCommand::Snapshot => "snapshot",
+        DriveCommand::Keys(_) => "keys",
+        DriveCommand::Type(_) => "type",
+        DriveCommand::Click(_) => "click",
+        DriveCommand::Hover(_) => "hover",
+        DriveCommand::Wait { .. } => "wait",
+        DriveCommand::Action { .. } => "action",
+        DriveCommand::Advance { .. } => "advance",
     }
 }
 

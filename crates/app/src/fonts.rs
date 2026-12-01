@@ -11,11 +11,13 @@ pub const MONO: &str = "monospace";
 
 macro_rules! fonts {
     ($($file:literal),+ $(,)?) => {
-        &[$(include_bytes!(concat!("../assets/fonts/static/", $file, ".ttf")).as_slice()),+]
+        /// The file stems in `assets/fonts/static`, as `make_fonts.py` names them.
+        pub const NAMES: &[&str] = &[$($file),+];
+        pub const FILES: &[&[u8]] = &[$(include_bytes!(concat!("../assets/fonts/static/", $file, ".ttf")).as_slice()),+];
     };
 }
 
-pub const FILES: &[&[u8]] = fonts![
+fonts![
     "instrument-sans-400-normal", "instrument-sans-400-italic",
     "instrument-sans-420-normal", "instrument-sans-420-italic",
     "instrument-sans-500-normal", "instrument-sans-500-italic",
@@ -28,4 +30,22 @@ pub const FILES: &[&[u8]] = fonts![
 
 pub fn register(cx: &App) -> anyhow::Result<()> {
     cx.text_system().add_fonts(FILES.iter().map(|f| Cow::Borrowed(*f)).collect())
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeSet;
+
+    /// `make_fonts.py` writes the directory and `NAMES` embeds it: a font added to one and not the other fails here.
+    #[test]
+    fn the_embedded_files_are_the_files_the_script_wrote() {
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("assets/fonts/static");
+        let on_disk: BTreeSet<String> = std::fs::read_dir(dir)
+            .expect("static fonts")
+            .map(|e| e.expect("entry").path().file_stem().expect("stem").to_string_lossy().into_owned())
+            .collect();
+        let embedded: BTreeSet<String> = super::NAMES.iter().map(|n| n.to_string()).collect();
+        assert_eq!(on_disk, embedded);
+        assert_eq!(super::FILES.len(), super::NAMES.len());
+    }
 }

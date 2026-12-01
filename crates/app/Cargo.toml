@@ -15,15 +15,25 @@ path = "src/main.rs"
 name = "duragon-drive"
 path = "src/bin/duragon-drive.rs"
 
+[[bin]]
+name = "parity"
+path = "src/bin/parity.rs"
+required-features = ["test-support"]
+
+[[bin]]
+name = "gallery"
+path = "src/bin/gallery.rs"
+
 [features]
 # The debug-only socket driver (`DURAGON_DRIVER=<socket>`), spoken by `duragon-drive`.
 driver = []
 # The headless harness: real fonts, the wgpu headless renderer and a test clock.
-test-support = ["dep:tempfile", "dep:gpui-pre", "dep:gpui-pre-platform", "dep:gpui-pre-wgpu", "gpui-pre/test-support", "gpui-pre-platform/test-support"]
+test-support = ["dep:image", "dep:tempfile", "dep:gpui-pre", "dep:gpui-pre-platform", "dep:gpui-pre-wgpu", "gpui-pre/test-support", "gpui-pre-platform/test-support"]
 
 [dependencies]
 anyhow = "1"
 duragon-core = { path = "../core" }
+duragon-editor = { path = "../editor" }
 futures = "0.3"
 gpui-kit = "0.12"
 serde = { version = "1", features = ["derive"] }
@@ -33,6 +43,7 @@ gpui-pre = { version = "=0.3.15", optional = true }
 gpui-pre-platform = { version = "=0.3.15", optional = true }
 gpui-pre-wgpu = { version = "=0.3.15", optional = true }
 tempfile = { version = "3", optional = true }
+image = { version = "0.25", default-features = false, features = ["png"], optional = true }
 
 [dev-dependencies]
 duragon-app = { path = ".", features = ["test-support"] }
