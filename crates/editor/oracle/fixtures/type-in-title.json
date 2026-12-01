@@ -1,0 +1,141 @@
+{
+ "name": "type-in-title",
+ "doc": {
+  "type": "doc",
+  "content": [
+   {
+    "type": "title",
+    "content": [
+     {
+      "type": "text",
+      "text": "Hello"
+     }
+    ]
+   },
+   {
+    "type": "paragraph",
+    "content": [
+     {
+      "type": "text",
+      "text": "alpha beta"
+     }
+    ]
+   },
+   {
+    "type": "paragraph",
+    "content": [
+     {
+      "type": "text",
+      "text": "gamma"
+     }
+    ]
+   },
+   {
+    "type": "paragraph"
+   }
+  ]
+ },
+ "steps": [
+  {
+   "op": "select",
+   "at": [
+    0,
+    5
+   ],
+   "time": 1002100,
+   "anchor": 6,
+   "head": 6
+  },
+  {
+   "op": "insertText",
+   "text": "!",
+   "time": 1002150
+  }
+ ],
+ "expect": [
+  {
+   "applied": true,
+   "doc": {
+    "type": "doc",
+    "content": [
+     {
+      "type": "title",
+      "content": [
+       {
+        "type": "text",
+        "text": "Hello"
+       }
+      ]
+     },
+     {
+      "type": "paragraph",
+      "content": [
+       {
+        "type": "text",
+        "text": "alpha beta"
+       }
+      ]
+     },
+     {
+      "type": "paragraph",
+      "content": [
+       {
+        "type": "text",
+        "text": "gamma"
+       }
+      ]
+     },
+     {
+      "type": "paragraph"
+     }
+    ]
+   },
+   "selection": [
+    6,
+    6
+   ]
+  },
+  {
+   "applied": true,
+   "doc": {
+    "type": "doc",
+    "content": [
+     {
+      "type": "title",
+      "content": [
+       {
+        "type": "text",
+        "text": "Hello!"
+       }
+      ]
+     },
+     {
+      "type": "paragraph",
+      "content": [
+       {
+        "type": "text",
+        "text": "alpha beta"
+       }
+      ]
+     },
+     {
+      "type": "paragraph",
+      "content": [
+       {
+        "type": "text",
+        "text": "gamma"
+       }
+      ]
+     },
+     {
+      "type": "paragraph"
+     }
+    ]
+   },
+   "selection": [
+    7,
+    7
+   ]
+  }
+ ]
+}

@@ -1,0 +1,152 @@
+{
+ "name": "split-heading-at-end",
+ "doc": {
+  "type": "doc",
+  "content": [
+   {
+    "type": "title",
+    "content": [
+     {
+      "type": "text",
+      "text": "H"
+     }
+    ]
+   },
+   {
+    "type": "heading",
+    "attrs": {
+     "level": 2
+    },
+    "content": [
+     {
+      "type": "text",
+      "text": "Head"
+     }
+    ]
+   },
+   {
+    "type": "paragraph",
+    "content": [
+     {
+      "type": "text",
+      "text": "x"
+     }
+    ]
+   },
+   {
+    "type": "paragraph"
+   }
+  ]
+ },
+ "steps": [
+  {
+   "op": "select",
+   "at": [
+    1,
+    4
+   ],
+   "time": 1002800,
+   "anchor": 8,
+   "head": 8
+  },
+  {
+   "op": "splitBlock",
+   "time": 1002850
+  }
+ ],
+ "expect": [
+  {
+   "applied": true,
+   "doc": {
+    "type": "doc",
+    "content": [
+     {
+      "type": "title",
+      "content": [
+       {
+        "type": "text",
+        "text": "H"
+       }
+      ]
+     },
+     {
+      "type": "heading",
+      "attrs": {
+       "level": 2
+      },
+      "content": [
+       {
+        "type": "text",
+        "text": "Head"
+       }
+      ]
+     },
+     {
+      "type": "paragraph",
+      "content": [
+       {
+        "type": "text",
+        "text": "x"
+       }
+      ]
+     },
+     {
+      "type": "paragraph"
+     }
+    ]
+   },
+   "selection": [
+    8,
+    8
+   ]
+  },
+  {
+   "applied": true,
+   "doc": {
+    "type": "doc",
+    "content": [
+     {
+      "type": "title",
+      "content": [
+       {
+        "type": "text",
+        "text": "H"
+       }
+      ]
+     },
+     {
+      "type": "heading",
+      "attrs": {
+       "level": 2
+      },
+      "content": [
+       {
+        "type": "text",
+        "text": "Head"
+       }
+      ]
+     },
+     {
+      "type": "paragraph"
+     },
+     {
+      "type": "paragraph",
+      "content": [
+       {
+        "type": "text",
+        "text": "x"
+       }
+      ]
+     },
+     {
+      "type": "paragraph"
+     }
+    ]
+   },
+   "selection": [
+    10,
+    10
+   ]
+  }
+ ]
+}

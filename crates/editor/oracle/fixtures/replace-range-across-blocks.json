@@ -1,0 +1,136 @@
+{
+ "name": "replace-range-across-blocks",
+ "doc": {
+  "type": "doc",
+  "content": [
+   {
+    "type": "title",
+    "content": [
+     {
+      "type": "text",
+      "text": "Hello"
+     }
+    ]
+   },
+   {
+    "type": "paragraph",
+    "content": [
+     {
+      "type": "text",
+      "text": "alpha beta"
+     }
+    ]
+   },
+   {
+    "type": "paragraph",
+    "content": [
+     {
+      "type": "text",
+      "text": "gamma"
+     }
+    ]
+   },
+   {
+    "type": "paragraph"
+   }
+  ]
+ },
+ "steps": [
+  {
+   "op": "select",
+   "at": [
+    1,
+    6
+   ],
+   "to": [
+    2,
+    2
+   ],
+   "time": 1002300,
+   "anchor": 14,
+   "head": 22
+  },
+  {
+   "op": "insertText",
+   "text": "Z",
+   "time": 1002350
+  }
+ ],
+ "expect": [
+  {
+   "applied": true,
+   "doc": {
+    "type": "doc",
+    "content": [
+     {
+      "type": "title",
+      "content": [
+       {
+        "type": "text",
+        "text": "Hello"
+       }
+      ]
+     },
+     {
+      "type": "paragraph",
+      "content": [
+       {
+        "type": "text",
+        "text": "alpha beta"
+       }
+      ]
+     },
+     {
+      "type": "paragraph",
+      "content": [
+       {
+        "type": "text",
+        "text": "gamma"
+       }
+      ]
+     },
+     {
+      "type": "paragraph"
+     }
+    ]
+   },
+   "selection": [
+    14,
+    22
+   ]
+  },
+  {
+   "applied": true,
+   "doc": {
+    "type": "doc",
+    "content": [
+     {
+      "type": "title",
+      "content": [
+       {
+        "type": "text",
+        "text": "Hello"
+       }
+      ]
+     },
+     {
+      "type": "paragraph",
+      "content": [
+       {
+        "type": "text",
+        "text": "alpha Zmma"
+       }
+      ]
+     },
+     {
+      "type": "paragraph"
+     }
+    ]
+   },
+   "selection": [
+    15,
+    15
+   ]
+  }
+ ]
+}

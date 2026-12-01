@@ -1,0 +1,134 @@
+{
+ "name": "split-code-block",
+ "doc": {
+  "type": "doc",
+  "content": [
+   {
+    "type": "title",
+    "content": [
+     {
+      "type": "text",
+      "text": "C"
+     }
+    ]
+   },
+   {
+    "type": "codeBlock",
+    "attrs": {
+     "language": "rust"
+    },
+    "content": [
+     {
+      "type": "text",
+      "text": "fn main"
+     }
+    ]
+   },
+   {
+    "type": "paragraph"
+   }
+  ]
+ },
+ "steps": [
+  {
+   "op": "select",
+   "at": [
+    1,
+    2
+   ],
+   "time": 1003250,
+   "anchor": 6,
+   "head": 6
+  },
+  {
+   "op": "splitBlock",
+   "time": 1003300
+  }
+ ],
+ "expect": [
+  {
+   "applied": true,
+   "doc": {
+    "type": "doc",
+    "content": [
+     {
+      "type": "title",
+      "content": [
+       {
+        "type": "text",
+        "text": "C"
+       }
+      ]
+     },
+     {
+      "type": "codeBlock",
+      "attrs": {
+       "language": "rust"
+      },
+      "content": [
+       {
+        "type": "text",
+        "text": "fn main"
+       }
+      ]
+     },
+     {
+      "type": "paragraph"
+     }
+    ]
+   },
+   "selection": [
+    6,
+    6
+   ]
+  },
+  {
+   "applied": true,
+   "doc": {
+    "type": "doc",
+    "content": [
+     {
+      "type": "title",
+      "content": [
+       {
+        "type": "text",
+        "text": "C"
+       }
+      ]
+     },
+     {
+      "type": "codeBlock",
+      "attrs": {
+       "language": "rust"
+      },
+      "content": [
+       {
+        "type": "text",
+        "text": "fn"
+       }
+      ]
+     },
+     {
+      "type": "codeBlock",
+      "attrs": {
+       "language": "rust"
+      },
+      "content": [
+       {
+        "type": "text",
+        "text": " main"
+       }
+      ]
+     },
+     {
+      "type": "paragraph"
+     }
+    ]
+   },
+   "selection": [
+    8,
+    8
+   ]
+  }
+ ]
+}

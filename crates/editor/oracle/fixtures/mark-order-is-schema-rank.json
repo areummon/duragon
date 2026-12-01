@@ -1,0 +1,340 @@
+{
+ "name": "mark-order-is-schema-rank",
+ "doc": {
+  "type": "doc",
+  "content": [
+   {
+    "type": "title",
+    "content": [
+     {
+      "type": "text",
+      "text": "Hello"
+     }
+    ]
+   },
+   {
+    "type": "paragraph",
+    "content": [
+     {
+      "type": "text",
+      "text": "alpha beta"
+     }
+    ]
+   },
+   {
+    "type": "paragraph",
+    "content": [
+     {
+      "type": "text",
+      "text": "gamma"
+     }
+    ]
+   },
+   {
+    "type": "paragraph"
+   }
+  ]
+ },
+ "steps": [
+  {
+   "op": "select",
+   "at": [
+    1,
+    0
+   ],
+   "to": [
+    1,
+    5
+   ],
+   "time": 1005150,
+   "anchor": 8,
+   "head": 13
+  },
+  {
+   "op": "toggleMark",
+   "mark": "underline",
+   "time": 1005200
+  },
+  {
+   "op": "toggleMark",
+   "mark": "italic",
+   "time": 1005250
+  },
+  {
+   "op": "toggleMark",
+   "mark": "bold",
+   "time": 1005300
+  },
+  {
+   "op": "toggleMark",
+   "mark": "strike",
+   "time": 1005350
+  }
+ ],
+ "expect": [
+  {
+   "applied": true,
+   "doc": {
+    "type": "doc",
+    "content": [
+     {
+      "type": "title",
+      "content": [
+       {
+        "type": "text",
+        "text": "Hello"
+       }
+      ]
+     },
+     {
+      "type": "paragraph",
+      "content": [
+       {
+        "type": "text",
+        "text": "alpha beta"
+       }
+      ]
+     },
+     {
+      "type": "paragraph",
+      "content": [
+       {
+        "type": "text",
+        "text": "gamma"
+       }
+      ]
+     },
+     {
+      "type": "paragraph"
+     }
+    ]
+   },
+   "selection": [
+    8,
+    13
+   ]
+  },
+  {
+   "applied": true,
+   "doc": {
+    "type": "doc",
+    "content": [
+     {
+      "type": "title",
+      "content": [
+       {
+        "type": "text",
+        "text": "Hello"
+       }
+      ]
+     },
+     {
+      "type": "paragraph",
+      "content": [
+       {
+        "type": "text",
+        "marks": [
+         {
+          "type": "underline"
+         }
+        ],
+        "text": "alpha"
+       },
+       {
+        "type": "text",
+        "text": " beta"
+       }
+      ]
+     },
+     {
+      "type": "paragraph",
+      "content": [
+       {
+        "type": "text",
+        "text": "gamma"
+       }
+      ]
+     },
+     {
+      "type": "paragraph"
+     }
+    ]
+   },
+   "selection": [
+    8,
+    13
+   ]
+  },
+  {
+   "applied": true,
+   "doc": {
+    "type": "doc",
+    "content": [
+     {
+      "type": "title",
+      "content": [
+       {
+        "type": "text",
+        "text": "Hello"
+       }
+      ]
+     },
+     {
+      "type": "paragraph",
+      "content": [
+       {
+        "type": "text",
+        "marks": [
+         {
+          "type": "italic"
+         },
+         {
+          "type": "underline"
+         }
+        ],
+        "text": "alpha"
+       },
+       {
+        "type": "text",
+        "text": " beta"
+       }
+      ]
+     },
+     {
+      "type": "paragraph",
+      "content": [
+       {
+        "type": "text",
+        "text": "gamma"
+       }
+      ]
+     },
+     {
+      "type": "paragraph"
+     }
+    ]
+   },
+   "selection": [
+    8,
+    13
+   ]
+  },
+  {
+   "applied": true,
+   "doc": {
+    "type": "doc",
+    "content": [
+     {
+      "type": "title",
+      "content": [
+       {
+        "type": "text",
+        "text": "Hello"
+       }
+      ]
+     },
+     {
+      "type": "paragraph",
+      "content": [
+       {
+        "type": "text",
+        "marks": [
+         {
+          "type": "bold"
+         },
+         {
+          "type": "italic"
+         },
+         {
+          "type": "underline"
+         }
+        ],
+        "text": "alpha"
+       },
+       {
+        "type": "text",
+        "text": " beta"
+       }
+      ]
+     },
+     {
+      "type": "paragraph",
+      "content": [
+       {
+        "type": "text",
+        "text": "gamma"
+       }
+      ]
+     },
+     {
+      "type": "paragraph"
+     }
+    ]
+   },
+   "selection": [
+    8,
+    13
+   ]
+  },
+  {
+   "applied": true,
+   "doc": {
+    "type": "doc",
+    "content": [
+     {
+      "type": "title",
+      "content": [
+       {
+        "type": "text",
+        "text": "Hello"
+       }
+      ]
+     },
+     {
+      "type": "paragraph",
+      "content": [
+       {
+        "type": "text",
+        "marks": [
+         {
+          "type": "bold"
+         },
+         {
+          "type": "italic"
+         },
+         {
+          "type": "strike"
+         },
+         {
+          "type": "underline"
+         }
+        ],
+        "text": "alpha"
+       },
+       {
+        "type": "text",
+        "text": " beta"
+       }
+      ]
+     },
+     {
+      "type": "paragraph",
+      "content": [
+       {
+        "type": "text",
+        "text": "gamma"
+       }
+      ]
+     },
+     {
+      "type": "paragraph"
+     }
+    ]
+   },
+   "selection": [
+    8,
+    13
+   ]
+  }
+ ]
+}

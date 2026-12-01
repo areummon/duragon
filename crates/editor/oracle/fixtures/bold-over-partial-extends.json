@@ -1,0 +1,145 @@
+{
+ "name": "bold-over-partial-extends",
+ "doc": {
+  "type": "doc",
+  "content": [
+   {
+    "type": "title",
+    "content": [
+     {
+      "type": "text",
+      "text": "B"
+     }
+    ]
+   },
+   {
+    "type": "paragraph",
+    "content": [
+     {
+      "type": "text",
+      "marks": [
+       {
+        "type": "bold"
+       }
+      ],
+      "text": "bold"
+     },
+     {
+      "type": "text",
+      "text": " plain"
+     }
+    ]
+   },
+   {
+    "type": "paragraph"
+   }
+  ]
+ },
+ "steps": [
+  {
+   "op": "select",
+   "at": [
+    1,
+    0
+   ],
+   "to": [
+    1,
+    8
+   ],
+   "time": 1005050,
+   "anchor": 4,
+   "head": 12
+  },
+  {
+   "op": "toggleMark",
+   "mark": "bold",
+   "time": 1005100
+  }
+ ],
+ "expect": [
+  {
+   "applied": true,
+   "doc": {
+    "type": "doc",
+    "content": [
+     {
+      "type": "title",
+      "content": [
+       {
+        "type": "text",
+        "text": "B"
+       }
+      ]
+     },
+     {
+      "type": "paragraph",
+      "content": [
+       {
+        "type": "text",
+        "marks": [
+         {
+          "type": "bold"
+         }
+        ],
+        "text": "bold"
+       },
+       {
+        "type": "text",
+        "text": " plain"
+       }
+      ]
+     },
+     {
+      "type": "paragraph"
+     }
+    ]
+   },
+   "selection": [
+    4,
+    12
+   ]
+  },
+  {
+   "applied": true,
+   "doc": {
+    "type": "doc",
+    "content": [
+     {
+      "type": "title",
+      "content": [
+       {
+        "type": "text",
+        "text": "B"
+       }
+      ]
+     },
+     {
+      "type": "paragraph",
+      "content": [
+       {
+        "type": "text",
+        "marks": [
+         {
+          "type": "bold"
+         }
+        ],
+        "text": "bold pla"
+       },
+       {
+        "type": "text",
+        "text": "in"
+       }
+      ]
+     },
+     {
+      "type": "paragraph"
+     }
+    ]
+   },
+   "selection": [
+    4,
+    12
+   ]
+  }
+ ]
+}

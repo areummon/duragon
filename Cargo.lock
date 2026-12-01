@@ -2047,6 +2047,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "duragon-editor"
+version = "0.3.0"
+dependencies = [
+ "anyhow",
+ "duragon-core",
+ "serde_json",
+]
+
+[[package]]
 name = "duragon-voice"
 version = "0.3.0"
 dependencies = [
