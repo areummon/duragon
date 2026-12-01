@@ -1,5 +1,6 @@
 {
  "name": "backspace-at-body-start-is-title-guard",
+ "divergent": null,
  "doc": {
   "type": "doc",
   "content": [
@@ -42,18 +43,18 @@
     1,
     0
    ],
-   "time": 1004350,
-   "anchor": 8,
-   "head": 8
+   "time": 1004350
   },
   {
-   "op": "backspace",
+   "op": "key",
+   "key": "Backspace",
    "time": 1004400
   }
  ],
  "expect": [
   {
    "applied": true,
+   "note": "",
    "doc": {
     "type": "doc",
     "content": [
@@ -90,12 +91,19 @@
     ]
    },
    "selection": [
-    8,
-    8
+    [
+     1,
+     0
+    ],
+    [
+     1,
+     0
+    ]
    ]
   },
   {
-   "applied": false,
+   "applied": true,
+   "note": "keymap",
    "doc": {
     "type": "doc",
     "content": [
@@ -132,8 +140,14 @@
     ]
    },
    "selection": [
-    8,
-    8
+    [
+     1,
+     0
+    ],
+    [
+     1,
+     0
+    ]
    ]
   }
  ]

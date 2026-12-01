@@ -1,5 +1,6 @@
 {
  "name": "split-with-range",
+ "divergent": null,
  "doc": {
   "type": "doc",
   "content": [
@@ -46,9 +47,7 @@
     1,
     7
    ],
-   "time": 1002700,
-   "anchor": 10,
-   "head": 15
+   "time": 1002700
   },
   {
    "op": "splitBlock",
@@ -58,6 +57,7 @@
  "expect": [
   {
    "applied": true,
+   "note": "",
    "doc": {
     "type": "doc",
     "content": [
@@ -94,12 +94,19 @@
     ]
    },
    "selection": [
-    10,
-    15
+    [
+     1,
+     2
+    ],
+    [
+     1,
+     7
+    ]
    ]
   },
   {
    "applied": true,
+   "note": "",
    "doc": {
     "type": "doc",
     "content": [
@@ -145,8 +152,14 @@
     ]
    },
    "selection": [
-    12,
-    12
+    [
+     2,
+     0
+    ],
+    [
+     2,
+     0
+    ]
    ]
   }
  ]

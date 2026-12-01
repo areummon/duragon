@@ -145,10 +145,7 @@ pub fn check_note(id: &str, title: &str, stored: &Value) -> NoteResult {
         problems.push("plain text differs from core::doc::plain_text".into());
     }
     let (mine_top, raw_top) = (text::block_texts(&parsed), raw_block_texts(&norm));
-    if mine_top != raw_top {
-        let i = mine_top.iter().zip(&raw_top).position(|(a, b)| a != b).unwrap_or(0);
-        problems.push(format!("block_texts differ at {i}: editor {:?}, plain.ts port {:?}", mine_top.get(i), raw_top.get(i)));
-    }
+    problems.extend(compare_block_texts(&mine_top, &raw_top));
     if !problems.is_empty() {
         result.text = Err(problems);
     }
@@ -184,4 +181,13 @@ pub fn check_db(db: &duragon_core::db::Db) -> anyhow::Result<Report> {
         results.push(check_note(&meta.id, &meta.title, &note.doc));
     }
     Ok(Report { results })
+}
+
+/// Where the editor's per-block text first differs from the `plain.ts` port, if it does.
+pub fn compare_block_texts(mine: &[String], theirs: &[String]) -> Option<String> {
+    if mine == theirs {
+        return None;
+    }
+    let i = mine.iter().zip(theirs).position(|(a, b)| a != b).unwrap_or(mine.len().min(theirs.len()));
+    Some(format!("block_texts differ at {i}: editor {:?}, plain.ts port {:?}", mine.get(i), theirs.get(i)))
 }

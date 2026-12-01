@@ -1,5 +1,6 @@
 {
  "name": "full-session",
+ "divergent": null,
  "doc": {
   "type": "doc",
   "content": [
@@ -42,9 +43,7 @@
     1,
     10
    ],
-   "time": 1009800,
-   "anchor": 18,
-   "head": 18
+   "time": 1009800
   },
   {
    "op": "splitBlock",
@@ -71,24 +70,25 @@
   },
   {
    "op": "toggleBulletList",
-   "time": 1010700
+   "time": 1010100
   },
   {
    "op": "undo",
-   "time": 1010750
+   "time": 1010150
   },
   {
    "op": "undo",
-   "time": 1010800
+   "time": 1010200
   },
   {
    "op": "redo",
-   "time": 1010850
+   "time": 1010250
   }
  ],
  "expect": [
   {
    "applied": true,
+   "note": "",
    "doc": {
     "type": "doc",
     "content": [
@@ -125,12 +125,19 @@
     ]
    },
    "selection": [
-    18,
-    18
+    [
+     1,
+     10
+    ],
+    [
+     1,
+     10
+    ]
    ]
   },
   {
    "applied": true,
+   "note": "",
    "doc": {
     "type": "doc",
     "content": [
@@ -170,12 +177,19 @@
     ]
    },
    "selection": [
-    20,
-    20
+    [
+     2,
+     0
+    ],
+    [
+     2,
+     0
+    ]
    ]
   },
   {
    "applied": true,
+   "note": "",
    "doc": {
     "type": "doc",
     "content": [
@@ -221,12 +235,19 @@
     ]
    },
    "selection": [
-    28,
-    28
+    [
+     2,
+     8
+    ],
+    [
+     2,
+     8
+    ]
    ]
   },
   {
    "applied": true,
+   "note": "",
    "doc": {
     "type": "doc",
     "content": [
@@ -275,12 +296,19 @@
     ]
    },
    "selection": [
-    28,
-    28
+    [
+     2,
+     8
+    ],
+    [
+     2,
+     8
+    ]
    ]
   },
   {
    "applied": true,
+   "note": "",
    "doc": {
     "type": "doc",
     "content": [
@@ -332,12 +360,19 @@
     ]
    },
    "selection": [
-    30,
-    30
+    [
+     3,
+     0
+    ],
+    [
+     3,
+     0
+    ]
    ]
   },
   {
    "applied": true,
+   "note": "",
    "doc": {
     "type": "doc",
     "content": [
@@ -395,12 +430,19 @@
     ]
    },
    "selection": [
-    34,
-    34
+    [
+     3,
+     4
+    ],
+    [
+     3,
+     4
+    ]
    ]
   },
   {
    "applied": true,
+   "note": "",
    "doc": {
     "type": "doc",
     "content": [
@@ -468,12 +510,19 @@
     ]
    },
    "selection": [
-    36,
-    36
+    [
+     3,
+     4
+    ],
+    [
+     3,
+     4
+    ]
    ]
   },
   {
    "applied": true,
+   "note": "",
    "doc": {
     "type": "doc",
     "content": [
@@ -531,12 +580,19 @@
     ]
    },
    "selection": [
-    34,
-    34
+    [
+     3,
+     4
+    ],
+    [
+     3,
+     4
+    ]
    ]
   },
   {
    "applied": true,
+   "note": "",
    "doc": {
     "type": "doc",
     "content": [
@@ -573,12 +629,19 @@
     ]
    },
    "selection": [
-    18,
-    18
+    [
+     1,
+     10
+    ],
+    [
+     1,
+     10
+    ]
    ]
   },
   {
    "applied": true,
+   "note": "",
    "doc": {
     "type": "doc",
     "content": [
@@ -636,8 +699,14 @@
     ]
    },
    "selection": [
-    34,
-    34
+    [
+     3,
+     4
+    ],
+    [
+     3,
+     4
+    ]
    ]
   }
  ]

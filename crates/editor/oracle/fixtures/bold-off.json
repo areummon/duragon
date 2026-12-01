@@ -1,5 +1,6 @@
 {
  "name": "bold-off",
+ "divergent": null,
  "doc": {
   "type": "doc",
   "content": [
@@ -46,9 +47,7 @@
     1,
     4
    ],
-   "time": 1004950,
-   "anchor": 4,
-   "head": 8
+   "time": 1004950
   },
   {
    "op": "toggleMark",
@@ -59,6 +58,7 @@
  "expect": [
   {
    "applied": true,
+   "note": "",
    "doc": {
     "type": "doc",
     "content": [
@@ -95,12 +95,19 @@
     ]
    },
    "selection": [
-    4,
-    8
+    [
+     1,
+     0
+    ],
+    [
+     1,
+     4
+    ]
    ]
   },
   {
    "applied": true,
+   "note": "",
    "doc": {
     "type": "doc",
     "content": [
@@ -128,8 +135,14 @@
     ]
    },
    "selection": [
-    4,
-    8
+    [
+     1,
+     0
+    ],
+    [
+     1,
+     4
+    ]
    ]
   }
  ]

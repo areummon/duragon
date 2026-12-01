@@ -1,5 +1,6 @@
 {
  "name": "delete-whole-last-block",
+ "divergent": null,
  "doc": {
   "type": "doc",
   "content": [
@@ -46,18 +47,18 @@
     3,
     0
    ],
-   "time": 1004750,
-   "anchor": 20,
-   "head": 27
+   "time": 1004750
   },
   {
-   "op": "backspace",
+   "op": "key",
+   "key": "Backspace",
    "time": 1004800
   }
  ],
  "expect": [
   {
    "applied": true,
+   "note": "",
    "doc": {
     "type": "doc",
     "content": [
@@ -94,12 +95,19 @@
     ]
    },
    "selection": [
-    20,
-    27
+    [
+     2,
+     0
+    ],
+    [
+     3,
+     0
+    ]
    ]
   },
   {
    "applied": true,
+   "note": "keymap",
    "doc": {
     "type": "doc",
     "content": [
@@ -127,8 +135,14 @@
     ]
    },
    "selection": [
-    20,
-    20
+    [
+     2,
+     0
+    ],
+    [
+     2,
+     0
+    ]
    ]
   }
  ]

@@ -1,5 +1,6 @@
 {
  "name": "backspace-in-text",
+ "divergent": null,
  "doc": {
   "type": "doc",
   "content": [
@@ -42,18 +43,18 @@
     1,
     5
    ],
-   "time": 1003350,
-   "anchor": 13,
-   "head": 13
+   "time": 1003350
   },
   {
-   "op": "backspace",
+   "op": "key",
+   "key": "Backspace",
    "time": 1003400
   }
  ],
  "expect": [
   {
    "applied": true,
+   "note": "",
    "doc": {
     "type": "doc",
     "content": [
@@ -90,12 +91,19 @@
     ]
    },
    "selection": [
-    13,
-    13
+    [
+     1,
+     5
+    ],
+    [
+     1,
+     5
+    ]
    ]
   },
   {
    "applied": true,
+   "note": "native",
    "doc": {
     "type": "doc",
     "content": [
@@ -132,8 +140,14 @@
     ]
    },
    "selection": [
-    12,
-    12
+    [
+     1,
+     4
+    ],
+    [
+     1,
+     4
+    ]
    ]
   }
  ]

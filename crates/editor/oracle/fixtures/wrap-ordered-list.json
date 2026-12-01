@@ -1,5 +1,6 @@
 {
  "name": "wrap-ordered-list",
+ "divergent": null,
  "doc": {
   "type": "doc",
   "content": [
@@ -42,9 +43,7 @@
     1,
     3
    ],
-   "time": 1007400,
-   "anchor": 11,
-   "head": 11
+   "time": 1007400
   },
   {
    "op": "toggleOrderedList",
@@ -54,6 +53,7 @@
  "expect": [
   {
    "applied": true,
+   "note": "",
    "doc": {
     "type": "doc",
     "content": [
@@ -90,12 +90,19 @@
     ]
    },
    "selection": [
-    11,
-    11
+    [
+     1,
+     3
+    ],
+    [
+     1,
+     3
+    ]
    ]
   },
   {
    "applied": true,
+   "note": "",
    "doc": {
     "type": "doc",
     "content": [
@@ -146,8 +153,14 @@
     ]
    },
    "selection": [
-    13,
-    13
+    [
+     1,
+     3
+    ],
+    [
+     1,
+     3
+    ]
    ]
   }
  ]

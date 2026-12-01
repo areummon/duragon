@@ -1,5 +1,6 @@
 {
  "name": "lift-last-item",
+ "divergent": null,
  "doc": {
   "type": "doc",
   "content": [
@@ -89,9 +90,7 @@
     4,
     1
    ],
-   "time": 1008500,
-   "anchor": 32,
-   "head": 32
+   "time": 1008500
   },
   {
    "op": "liftListItem",
@@ -101,6 +100,7 @@
  "expect": [
   {
    "applied": true,
+   "note": "",
    "doc": {
     "type": "doc",
     "content": [
@@ -184,12 +184,19 @@
     ]
    },
    "selection": [
-    32,
-    32
+    [
+     4,
+     1
+    ],
+    [
+     4,
+     1
+    ]
    ]
   },
   {
    "applied": true,
+   "note": "",
    "doc": {
     "type": "doc",
     "content": [
@@ -268,8 +275,14 @@
     ]
    },
    "selection": [
-    32,
-    32
+    [
+     4,
+     1
+    ],
+    [
+     4,
+     1
+    ]
    ]
   }
  ]

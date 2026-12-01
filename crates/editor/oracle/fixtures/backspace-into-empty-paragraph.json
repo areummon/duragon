@@ -1,5 +1,6 @@
 {
  "name": "backspace-into-empty-paragraph",
+ "divergent": null,
  "doc": {
   "type": "doc",
   "content": [
@@ -45,18 +46,18 @@
     3,
     0
    ],
-   "time": 1003750,
-   "anchor": 11,
-   "head": 11
+   "time": 1003750
   },
   {
-   "op": "backspace",
+   "op": "key",
+   "key": "Backspace",
    "time": 1003800
   }
  ],
  "expect": [
   {
    "applied": true,
+   "note": "",
    "doc": {
     "type": "doc",
     "content": [
@@ -96,12 +97,19 @@
     ]
    },
    "selection": [
-    11,
-    11
+    [
+     3,
+     0
+    ],
+    [
+     3,
+     0
+    ]
    ]
   },
   {
    "applied": true,
+   "note": "keymap",
    "doc": {
     "type": "doc",
     "content": [
@@ -138,8 +146,14 @@
     ]
    },
    "selection": [
-    9,
-    9
+    [
+     2,
+     0
+    ],
+    [
+     2,
+     0
+    ]
    ]
   }
  ]

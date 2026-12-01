@@ -1,5 +1,6 @@
 {
  "name": "backspace-joins-paragraphs",
+ "divergent": null,
  "doc": {
   "type": "doc",
   "content": [
@@ -42,18 +43,18 @@
     2,
     0
    ],
-   "time": 1003450,
-   "anchor": 20,
-   "head": 20
+   "time": 1003450
   },
   {
-   "op": "backspace",
+   "op": "key",
+   "key": "Backspace",
    "time": 1003500
   }
  ],
  "expect": [
   {
    "applied": true,
+   "note": "",
    "doc": {
     "type": "doc",
     "content": [
@@ -90,12 +91,19 @@
     ]
    },
    "selection": [
-    20,
-    20
+    [
+     2,
+     0
+    ],
+    [
+     2,
+     0
+    ]
    ]
   },
   {
    "applied": true,
+   "note": "keymap",
    "doc": {
     "type": "doc",
     "content": [
@@ -123,8 +131,14 @@
     ]
    },
    "selection": [
-    18,
-    18
+    [
+     1,
+     10
+    ],
+    [
+     1,
+     10
+    ]
    ]
   }
  ]

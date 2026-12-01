@@ -1,5 +1,6 @@
 {
  "name": "backspace-empty-line-joins-up",
+ "divergent": null,
  "doc": {
   "type": "doc",
   "content": [
@@ -45,18 +46,18 @@
     2,
     0
    ],
-   "time": 1003850,
-   "anchor": 9,
-   "head": 9
+   "time": 1003850
   },
   {
-   "op": "backspace",
+   "op": "key",
+   "key": "Backspace",
    "time": 1003900
   }
  ],
  "expect": [
   {
    "applied": true,
+   "note": "",
    "doc": {
     "type": "doc",
     "content": [
@@ -96,12 +97,19 @@
     ]
    },
    "selection": [
-    9,
-    9
+    [
+     2,
+     0
+    ],
+    [
+     2,
+     0
+    ]
    ]
   },
   {
    "applied": true,
+   "note": "keymap",
    "doc": {
     "type": "doc",
     "content": [
@@ -138,8 +146,14 @@
     ]
    },
    "selection": [
-    7,
-    7
+    [
+     1,
+     3
+    ],
+    [
+     1,
+     3
+    ]
    ]
   }
  ]

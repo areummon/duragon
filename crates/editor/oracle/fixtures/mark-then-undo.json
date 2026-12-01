@@ -1,5 +1,6 @@
 {
  "name": "mark-then-undo",
+ "divergent": null,
  "doc": {
   "type": "doc",
   "content": [
@@ -46,9 +47,7 @@
     1,
     5
    ],
-   "time": 1006000,
-   "anchor": 8,
-   "head": 13
+   "time": 1006000
   },
   {
    "op": "toggleMark",
@@ -67,6 +66,7 @@
  "expect": [
   {
    "applied": true,
+   "note": "",
    "doc": {
     "type": "doc",
     "content": [
@@ -103,12 +103,19 @@
     ]
    },
    "selection": [
-    8,
-    13
+    [
+     1,
+     0
+    ],
+    [
+     1,
+     5
+    ]
    ]
   },
   {
    "applied": true,
+   "note": "",
    "doc": {
     "type": "doc",
     "content": [
@@ -154,12 +161,19 @@
     ]
    },
    "selection": [
-    8,
-    13
+    [
+     1,
+     0
+    ],
+    [
+     1,
+     5
+    ]
    ]
   },
   {
    "applied": true,
+   "note": "",
    "doc": {
     "type": "doc",
     "content": [
@@ -196,12 +210,19 @@
     ]
    },
    "selection": [
-    8,
-    13
+    [
+     1,
+     0
+    ],
+    [
+     1,
+     5
+    ]
    ]
   },
   {
    "applied": true,
+   "note": "",
    "doc": {
     "type": "doc",
     "content": [
@@ -247,8 +268,14 @@
     ]
    },
    "selection": [
-    13,
-    13
+    [
+     1,
+     5
+    ],
+    [
+     1,
+     5
+    ]
    ]
   }
  ]

@@ -1,5 +1,6 @@
 {
  "name": "wrap-other-type-no-join",
+ "divergent": null,
  "doc": {
   "type": "doc",
   "content": [
@@ -89,9 +90,7 @@
     5,
     2
    ],
-   "time": 1008100,
-   "anchor": 42,
-   "head": 42
+   "time": 1008100
   },
   {
    "op": "toggleOrderedList",
@@ -101,6 +100,7 @@
  "expect": [
   {
    "applied": true,
+   "note": "",
    "doc": {
     "type": "doc",
     "content": [
@@ -184,12 +184,19 @@
     ]
    },
    "selection": [
-    42,
-    42
+    [
+     5,
+     2
+    ],
+    [
+     5,
+     2
+    ]
    ]
   },
   {
    "applied": true,
+   "note": "",
    "doc": {
     "type": "doc",
     "content": [
@@ -287,8 +294,14 @@
     ]
    },
    "selection": [
-    44,
-    44
+    [
+     5,
+     2
+    ],
+    [
+     5,
+     2
+    ]
    ]
   }
  ]

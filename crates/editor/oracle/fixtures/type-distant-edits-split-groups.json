@@ -1,5 +1,6 @@
 {
  "name": "type-distant-edits-split-groups",
+ "divergent": null,
  "doc": {
   "type": "doc",
   "content": [
@@ -42,9 +43,7 @@
     1,
     0
    ],
-   "time": 1001800,
-   "anchor": 8,
-   "head": 8
+   "time": 1001800
   },
   {
    "op": "insertText",
@@ -57,9 +56,7 @@
     2,
     5
    ],
-   "time": 1001900,
-   "anchor": 26,
-   "head": 26
+   "time": 1001900
   },
   {
    "op": "insertText",
@@ -78,6 +75,7 @@
  "expect": [
   {
    "applied": true,
+   "note": "",
    "doc": {
     "type": "doc",
     "content": [
@@ -114,12 +112,19 @@
     ]
    },
    "selection": [
-    8,
-    8
+    [
+     1,
+     0
+    ],
+    [
+     1,
+     0
+    ]
    ]
   },
   {
    "applied": true,
+   "note": "",
    "doc": {
     "type": "doc",
     "content": [
@@ -156,12 +161,19 @@
     ]
    },
    "selection": [
-    9,
-    9
+    [
+     1,
+     1
+    ],
+    [
+     1,
+     1
+    ]
    ]
   },
   {
    "applied": true,
+   "note": "",
    "doc": {
     "type": "doc",
     "content": [
@@ -198,12 +210,19 @@
     ]
    },
    "selection": [
-    26,
-    26
+    [
+     2,
+     5
+    ],
+    [
+     2,
+     5
+    ]
    ]
   },
   {
    "applied": true,
+   "note": "",
    "doc": {
     "type": "doc",
     "content": [
@@ -240,12 +259,19 @@
     ]
    },
    "selection": [
-    27,
-    27
+    [
+     2,
+     6
+    ],
+    [
+     2,
+     6
+    ]
    ]
   },
   {
    "applied": true,
+   "note": "",
    "doc": {
     "type": "doc",
     "content": [
@@ -282,12 +308,19 @@
     ]
    },
    "selection": [
-    26,
-    26
+    [
+     2,
+     5
+    ],
+    [
+     2,
+     5
+    ]
    ]
   },
   {
    "applied": true,
+   "note": "",
    "doc": {
     "type": "doc",
     "content": [
@@ -324,8 +357,14 @@
     ]
    },
    "selection": [
-    8,
-    8
+    [
+     1,
+     0
+    ],
+    [
+     1,
+     0
+    ]
    ]
   }
  ]

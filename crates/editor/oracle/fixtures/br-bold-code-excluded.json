@@ -1,0 +1,190 @@
+{
+ "name": "br-bold-code-excluded",
+ "divergent": null,
+ "doc": {
+  "type": "doc",
+  "content": [
+   {
+    "type": "title",
+    "content": [
+     {
+      "type": "text",
+      "text": "B"
+     }
+    ]
+   },
+   {
+    "type": "paragraph",
+    "content": [
+     {
+      "type": "text",
+      "marks": [
+       {
+        "type": "bold"
+       }
+      ],
+      "text": "ab"
+     },
+     {
+      "type": "text",
+      "marks": [
+       {
+        "type": "code"
+       }
+      ],
+      "text": "cd"
+     },
+     {
+      "type": "text",
+      "marks": [
+       {
+        "type": "bold"
+       }
+      ],
+      "text": "ef"
+     }
+    ]
+   },
+   {
+    "type": "paragraph"
+   }
+  ]
+ },
+ "steps": [
+  {
+   "op": "select",
+   "at": [
+    1,
+    0
+   ],
+   "to": [
+    1,
+    6
+   ],
+   "time": 1017950
+  },
+  {
+   "op": "toggleMark",
+   "mark": "bold",
+   "time": 1018000
+  }
+ ],
+ "expect": [
+  {
+   "applied": true,
+   "note": "",
+   "doc": {
+    "type": "doc",
+    "content": [
+     {
+      "type": "title",
+      "content": [
+       {
+        "type": "text",
+        "text": "B"
+       }
+      ]
+     },
+     {
+      "type": "paragraph",
+      "content": [
+       {
+        "type": "text",
+        "marks": [
+         {
+          "type": "bold"
+         }
+        ],
+        "text": "ab"
+       },
+       {
+        "type": "text",
+        "marks": [
+         {
+          "type": "code"
+         }
+        ],
+        "text": "cd"
+       },
+       {
+        "type": "text",
+        "marks": [
+         {
+          "type": "bold"
+         }
+        ],
+        "text": "ef"
+       }
+      ]
+     },
+     {
+      "type": "paragraph"
+     }
+    ]
+   },
+   "selection": [
+    [
+     1,
+     0
+    ],
+    [
+     1,
+     6
+    ]
+   ]
+  },
+  {
+   "applied": true,
+   "note": "",
+   "doc": {
+    "type": "doc",
+    "content": [
+     {
+      "type": "title",
+      "content": [
+       {
+        "type": "text",
+        "text": "B"
+       }
+      ]
+     },
+     {
+      "type": "paragraph",
+      "content": [
+       {
+        "type": "text",
+        "text": "ab"
+       },
+       {
+        "type": "text",
+        "marks": [
+         {
+          "type": "code"
+         }
+        ],
+        "text": "cd"
+       },
+       {
+        "type": "text",
+        "text": "ef"
+       }
+      ]
+     },
+     {
+      "type": "paragraph"
+     }
+    ]
+   },
+   "selection": [
+    [
+     1,
+     0
+    ],
+    [
+     1,
+     6
+    ]
+   ]
+  }
+ ]
+}

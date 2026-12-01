@@ -1,5 +1,6 @@
 {
  "name": "type-inherits-mark",
+ "divergent": null,
  "doc": {
   "type": "doc",
   "content": [
@@ -38,9 +39,7 @@
     1,
     4
    ],
-   "time": 1006350,
-   "anchor": 8,
-   "head": 8
+   "time": 1006350
   },
   {
    "op": "insertText",
@@ -51,6 +50,7 @@
  "expect": [
   {
    "applied": true,
+   "note": "",
    "doc": {
     "type": "doc",
     "content": [
@@ -83,12 +83,19 @@
     ]
    },
    "selection": [
-    8,
-    8
+    [
+     1,
+     4
+    ],
+    [
+     1,
+     4
+    ]
    ]
   },
   {
    "applied": true,
+   "note": "",
    "doc": {
     "type": "doc",
     "content": [
@@ -121,8 +128,14 @@
     ]
    },
    "selection": [
-    10,
-    10
+    [
+     1,
+     6
+    ],
+    [
+     1,
+     6
+    ]
    ]
   }
  ]

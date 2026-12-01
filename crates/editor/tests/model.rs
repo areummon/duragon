@@ -2,7 +2,7 @@ use duragon_editor::commands;
 use duragon_editor::corpus;
 use duragon_editor::schema::Mark;
 use duragon_editor::text;
-use duragon_editor::{parse_doc, to_json, to_saved_json, EditorState, Node, Pos, Selection};
+use duragon_editor::{parse_doc, to_json, to_saved_json, EditorState, Node, Origin, Pos, Selection};
 use serde_json::{json, Value};
 
 fn sample() -> Value {
@@ -153,18 +153,23 @@ fn random_selection(rng: &mut Rng, doc: &Node) -> Selection {
 }
 
 fn random_step(rng: &mut Rng, state: &EditorState, time: u64) -> Option<duragon_editor::Transaction> {
-    match rng.below(14) {
+    random_cmd(rng, state, time).tr
+}
+
+fn random_cmd(rng: &mut Rng, state: &EditorState, time: u64) -> commands::Cmd {
+    match rng.below(16) {
         0..=3 => commands::insert_text(state, ["a", "bc", "\u{e9}", "\u{1f600}", " "][rng.below(5)], time),
         4 => commands::split_block(state, time),
-        5 => commands::delete_backward(state, time),
-        6 => commands::delete_forward(state, time),
+        5 => commands::key(state, commands::Key::Backspace, time),
+        6 => commands::key(state, commands::Key::Delete, time),
         7 => commands::toggle_mark(state, [Mark::Bold, Mark::Italic, Mark::Code, Mark::Underline, Mark::Strike][rng.below(5)].clone(), time),
         8 => commands::toggle_heading(state, 1 + rng.below(4) as u8, time),
         9 => commands::toggle_list(state, rng.below(2) == 0, time),
         10 => commands::lift_list_item(state, time),
         11 => commands::split_list_item(state, time),
         12 => commands::set_paragraph(state, time),
-        _ => commands::delete_selection(state, time),
+        13 => commands::delete_selection(state, time),
+        _ => quiet_or_cmd(rng, state, time),
     }
 }
 
@@ -184,7 +189,7 @@ fn random_edit_sequences_keep_check_green_and_undo_all_restores_the_start() {
             }
             let before = state.clone();
             let Some(tr) = random_step(&mut rng, &state, time) else { continue };
-            state = state.apply(tr);
+            state = state.apply(tr).state;
             applied_total += 1;
             if let Err(e) = state.doc.check() {
                 panic!("seed {seed} step {step}: check failed: {e}\nbefore: {:?}\nafter: {:?}", before.doc, state.doc);
@@ -198,19 +203,95 @@ fn random_edit_sequences_keep_check_green_and_undo_all_restores_the_start() {
         }
         // Undo everything: the doc is the start doc again.
         let mut guard = 0;
-        while let Some(tr) = commands::undo(&state, time + 10_000) {
-            state = state.apply(tr);
+        while let Some(tr) = commands::undo(&state, time + 10_000).tr {
+            state = state.apply(tr).state;
             state.doc.check().unwrap_or_else(|e| panic!("seed {seed}: check after undo: {e}"));
             guard += 1;
             assert!(guard < 1000);
         }
-        assert!(!state.history.can_undo(), "seed {seed}: undo stopped with history left");
-        assert_eq!(to_json(&state.doc), to_json(&start), "seed {seed}: undo-all did not restore the start");
+        assert!(!state.can_undo(), "seed {seed}: undo stopped with history left");
+        // Quiet edits stay; everything else is gone.
+        assert_eq!(text::plain(&state.doc).replace("QQ", "").trim_end(), text::plain(&start).trim_end(), "seed {seed}: undo-all did not restore the start");
         // And redo everything: back to where the edits ended, then undo again to the start.
-        while let Some(tr) = commands::redo(&state, time + 20_000) {
-            state = state.apply(tr);
+        while let Some(tr) = commands::redo(&state, time + 20_000).tr {
+            state = state.apply(tr).state;
             state.doc.check().unwrap();
         }
     }
     assert!(applied_total > 2000, "the random walk applied only {applied_total} edits");
+}
+
+/// An edit that is not recorded in history (Tiptap's `addToHistory: false`), at a random spot.
+fn quiet_or_cmd(rng: &mut Rng, state: &EditorState, time: u64) -> commands::Cmd {
+    let at = random_selection(rng, &state.doc).anchor();
+    let mut tr = state.tr(Origin::Quiet, time);
+    tr.insert_text("QQ", Some((at, at))).unwrap();
+    commands::Cmd { handled: true, tr: Some(tr) }
+}
+
+fn plain(text: &str) -> EditorState {
+    let j = json!({"type": "doc", "content": [
+        {"type": "title", "content": [{"type": "text", "text": "Hello"}]},
+        {"type": "paragraph", "content": [{"type": "text", "text": text}]}]});
+    EditorState::new(parse_doc(&j, "").unwrap())
+}
+
+fn quiet_at(state: &EditorState, at: u32, text: &str, time: u64) -> EditorState {
+    let mut q = state.tr(Origin::Quiet, time);
+    q.insert_text(text, Some((Pos::new(at), Pos::new(at)))).unwrap();
+    state.apply(q).state
+}
+
+#[test]
+fn undo_after_a_quiet_edit_between_steps_of_one_event_keeps_the_quiet_text() {
+    // One event of two steps: "XY" at the end of the line, then "Z" at its start.
+    let s = plain("alpha beta");
+    let mut tr = s.tr(Origin::Input, 1000);
+    tr.insert_text("XY", Some((Pos::new(18), Pos::new(18)))).unwrap();
+    tr.insert_text("Z", Some((Pos::new(8), Pos::new(8)))).unwrap();
+    let s = s.apply(tr).state;
+    assert_eq!(s.doc.child(1).text_content(), "Zalpha betaXY");
+    let s = quiet_at(&s, 19, "QQQ", 5000);
+    assert_eq!(s.doc.child(1).text_content(), "Zalpha betaQQQXY");
+    let s = s.apply(commands::undo(&s, 6000).tr.expect("undo")).state;
+    assert_eq!(s.doc.child(1).text_content(), "alpha betaQQQ");
+}
+
+#[test]
+fn undo_after_a_quiet_edit_between_two_typed_runs() {
+    let mut s = plain("alpha beta");
+    s.selection = Selection::cursor(Pos::new(18));
+    for (i, ch) in ["a", "b"].iter().enumerate() {
+        s = s.apply(commands::insert_text(&s, ch, 1000 + i as u64 * 50).tr.unwrap()).state;
+    }
+    let s = quiet_at(&s, 18, "QQ", 1200);
+    let s = s.apply(commands::undo(&s, 1300).tr.unwrap()).state;
+    assert_eq!(s.doc.child(1).text_content(), "alpha betaQQ");
+}
+
+#[test]
+fn block_texts_check_can_fail() {
+    let doc = parse_doc(&sample(), "Welcome").unwrap();
+    let mine = text::block_texts(&doc);
+    assert_eq!(corpus::compare_block_texts(&mine, &mine), None);
+    let mut seeded = mine.clone();
+    seeded[2].push('!');
+    let found = corpus::compare_block_texts(&mine, &seeded).expect("a seeded difference must be reported");
+    assert!(found.contains("differ at 2"), "{found}");
+    seeded.pop();
+    assert!(corpus::compare_block_texts(&mine, &seeded).is_some(), "a missing block must be reported");
+}
+
+#[test]
+fn unknown_text_color_replaces_a_real_one() {
+    let stored = json!({"type": "doc", "content": [
+        {"type": "title"},
+        {"type": "paragraph", "content": [{"type": "text", "marks": [{"type": "textColor", "attrs": {"color": "magenta"}}], "text": "odd"}]}]});
+    let doc = parse_doc(&stored, "").unwrap();
+    let s = EditorState::new(doc);
+    let mut s = s;
+    s.selection = Selection::new(Pos::new(3), Pos::new(6));
+    let tr = commands::set_mark(&s, Mark::TextColor(duragon_editor::TextColor::Red), 1).tr.unwrap();
+    let marks = to_json(&s.apply(tr).state.doc);
+    assert_eq!(marks["content"][1]["content"][0]["marks"], json!([{"type": "textColor", "attrs": {"color": "red"}}]));
 }

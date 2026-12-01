@@ -1,76 +1,240 @@
-//! Editor state: doc, selection, stored marks and history, and the application of transactions.
+//! Editor state: doc, selection, stored marks and history, and the application of transactions. Selections are
+//! ProseMirror's three kinds, with `near`, `findFrom` and bookmarks ported from prosemirror-state.
 use crate::history::History;
 use crate::mapping::{Assoc, Mapping};
 use crate::node::Node;
-use crate::pos::Pos;
+use crate::pos::{Pos, ResolvedPos};
 use crate::schema::{MarkSet, NodeType};
-use crate::step::{Slice, Step};
+use crate::step::Mappable;
 use crate::tx::{Origin, Transaction};
 
-/// A text selection. A cursor has `anchor == head`.
+/// `Text`: a cursor when `anchor == head`. `Node`: the node whose opening token is at `pos`. `All`: the whole doc.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub struct Selection {
-    pub anchor: Pos,
-    pub head: Pos,
+pub enum Selection {
+    Text { anchor: Pos, head: Pos },
+    Node { pos: Pos },
+    All,
 }
 
 impl Selection {
     pub fn cursor(p: Pos) -> Self {
-        Self { anchor: p, head: p }
+        Self::Text { anchor: p, head: p }
     }
     pub fn new(anchor: Pos, head: Pos) -> Self {
-        Self { anchor, head }
+        Self::Text { anchor, head }
     }
-    pub fn from(&self) -> Pos {
-        self.anchor.min(self.head)
+    pub fn anchor(&self) -> Pos {
+        match *self {
+            Self::Text { anchor, .. } => anchor,
+            Self::Node { pos } => pos,
+            Self::All => Pos::new(0),
+        }
     }
-    pub fn to(&self) -> Pos {
-        self.anchor.max(self.head)
+    pub fn head(&self, doc: &Node) -> Pos {
+        match *self {
+            Self::Text { head, .. } => head,
+            Self::Node { pos } => Pos::new(pos.get() + doc.node_at(pos).map_or(0, |n| n.size())),
+            Self::All => Pos::new(doc.content_size()),
+        }
     }
-    pub fn is_empty(&self) -> bool {
-        self.anchor == self.head
+    pub fn from(&self, doc: &Node) -> Pos {
+        self.anchor().min(self.head(doc))
     }
-    pub fn map(&self, m: &Mapping, doc: &Node) -> Selection {
-        let head = near(doc, m.map(self.head, Assoc::After), 1);
-        let anchor = if self.is_empty() { head } else { near(doc, m.map(self.anchor, Assoc::After), 1) };
-        Selection { anchor, head }
+    pub fn to(&self, doc: &Node) -> Pos {
+        self.anchor().max(self.head(doc))
+    }
+    pub fn is_empty(&self, doc: &Node) -> bool {
+        self.anchor() == self.head(doc)
+    }
+    /// `[anchor, head]` as ProseMirror reports them.
+    pub fn ends(&self, doc: &Node) -> (Pos, Pos) {
+        (self.anchor(), self.head(doc))
+    }
+    /// The caret of an empty text selection (`$cursor`).
+    pub fn cursor_pos(&self) -> Option<Pos> {
+        match *self {
+            Self::Text { anchor, head } if anchor == head => Some(head),
+            _ => None,
+        }
+    }
+    pub fn is_node_selection_of_block(&self, doc: &Node) -> bool {
+        matches!(self, Self::Node { pos } if doc.node_at(*pos).is_some_and(|n| !n.is_inline()))
+    }
+
+    /// ProseMirror's `Selection.map`.
+    pub fn map(&self, doc: &Node, mapping: &impl Mappable) -> Selection {
+        match *self {
+            Self::Text { anchor, head } => {
+                let h = doc.resolve(mapping.map(head, Assoc::After)).expect("mapped head in doc");
+                if !h.parent().ty().inline_content() {
+                    return near(&h, 1);
+                }
+                let a = doc.resolve(mapping.map(anchor, Assoc::After)).expect("mapped anchor in doc");
+                Self::Text { anchor: if a.parent().ty().inline_content() { a.pos } else { h.pos }, head: h.pos }
+            }
+            Self::Node { pos } => {
+                let r = mapping.map_result(pos, Assoc::After);
+                let p = doc.resolve(r.pos).expect("mapped node selection in doc");
+                if r.deleted() {
+                    near(&p, 1)
+                } else {
+                    Self::Node { pos: r.pos }
+                }
+            }
+            Self::All => Self::All,
+        }
+    }
+
+    pub fn bookmark(&self) -> Bookmark {
+        match *self {
+            Self::Text { anchor, head } => Bookmark::Text { anchor, head },
+            Self::Node { pos } => Bookmark::Node { anchor: pos },
+            Self::All => Bookmark::All,
+        }
     }
 }
 
-/// The closest position inside a textblock, looking in `dir` first (ProseMirror's `Selection.near`).
-pub fn near(doc: &Node, pos: Pos, dir: i32) -> Pos {
-    let pos = Pos::new(pos.get().min(doc.content_size()));
-    if let Ok(r) = doc.resolve(pos) {
-        if r.parent().ty().is_textblock() {
-            return pos;
+/// A selection that can be mapped through changes and resolved later (history stores one per event).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Bookmark {
+    Text { anchor: Pos, head: Pos },
+    Node { anchor: Pos },
+    All,
+}
+
+impl Bookmark {
+    pub fn map(&self, mapping: &impl Mappable) -> Bookmark {
+        match *self {
+            Self::Text { anchor, head } => Self::Text { anchor: mapping.map(anchor, Assoc::After), head: mapping.map(head, Assoc::After) },
+            Self::Node { anchor } => {
+                let r = mapping.map_result(anchor, Assoc::After);
+                if r.deleted() {
+                    Self::Text { anchor: r.pos, head: r.pos }
+                } else {
+                    Self::Node { anchor: r.pos }
+                }
+            }
+            Self::All => Self::All,
         }
     }
-    let find = |from: Pos, dir: i32| -> Option<Pos> {
-        let mut best = None;
-        walk_textblocks(doc, 0, &mut |start, size| {
-            let (s, e) = (start + 1, start + size - 1);
-            if dir > 0 && s >= from.get() && best.is_none() {
-                best = Some(Pos::new(s));
+    pub fn resolve(&self, doc: &Node) -> Selection {
+        match *self {
+            Self::Text { anchor, head } => text_between(&doc.resolve(anchor).expect("bookmark in doc"), &doc.resolve(head).expect("bookmark in doc"), None),
+            Self::Node { anchor } => {
+                let r = doc.resolve(anchor).expect("bookmark in doc");
+                match r.node_after() {
+                    Some(n) if n.ty().is_selectable() => Selection::Node { pos: anchor },
+                    _ => near(&r, 1),
+                }
             }
-            if dir < 0 && e <= from.get() {
-                best = Some(Pos::new(e));
-            }
-        });
-        best
+            Self::All => Selection::All,
+        }
+    }
+}
+
+/// ProseMirror's `TextSelection.between`.
+pub fn text_between(anchor: &ResolvedPos, head: &ResolvedPos, bias: Option<i32>) -> Selection {
+    let d_pos = i64::from(anchor.pos.get()) - i64::from(head.pos.get());
+    let bias = match bias {
+        Some(b) if d_pos == 0 => b,
+        _ => if d_pos >= 0 { 1 } else { -1 },
     };
-    find(pos, dir).or_else(|| find(pos, -dir)).unwrap_or(pos)
+    let mut head = head.clone();
+    if !head.parent().ty().inline_content() {
+        match find_from(&head, bias, true).or_else(|| find_from(&head, -bias, true)) {
+            Some(Selection::Text { head: h, .. }) => head = anchor.doc().resolve(h).expect("found head"),
+            _ => return near(&head, bias),
+        }
+    }
+    let mut anchor = anchor.clone();
+    if !anchor.parent().ty().inline_content() {
+        if d_pos == 0 {
+            anchor = head.clone();
+        } else {
+            let found = find_from(&anchor, -bias, true).or_else(|| find_from(&anchor, bias, true));
+            if let Some(Selection::Text { anchor: a, .. }) = found {
+                anchor = head.doc().resolve(a).expect("found anchor");
+            }
+            if (anchor.pos < head.pos) != (d_pos < 0) {
+                anchor = head.clone();
+            }
+        }
+    }
+    Selection::Text { anchor: anchor.pos, head: head.pos }
 }
 
-fn walk_textblocks(n: &Node, base: u32, f: &mut dyn FnMut(u32, u32)) {
-    let mut off = base;
-    for c in n.children() {
-        if c.ty().is_textblock() {
-            f(off, c.size());
-        } else if !c.is_text() && !c.ty().is_leaf() {
-            walk_textblocks(c, off + 1, f);
-        }
-        off += c.size();
+fn find_selection_in(doc: &Node, node: &Node, pos: i64, index: usize, dir: i32, text: bool) -> Option<Selection> {
+    if node.ty().inline_content() {
+        return Some(Selection::cursor(Pos::new(pos as u32)));
     }
+    let mut pos = pos;
+    let mut i = index as i64 - if dir > 0 { 0 } else { 1 };
+    while if dir > 0 { i < node.child_count() as i64 } else { i >= 0 } {
+        let child = node.child(i as usize);
+        if !child.ty().is_atom() {
+            let inner_index = if dir < 0 { child.child_count() } else { 0 };
+            if let Some(inner) = find_selection_in(doc, child, pos + i64::from(dir), inner_index, dir, text) {
+                return Some(inner);
+            }
+        } else if !text && child.ty().is_selectable() {
+            return Some(Selection::Node { pos: Pos::new((pos - if dir < 0 { i64::from(child.size()) } else { 0 }) as u32) });
+        }
+        pos += i64::from(child.size()) * i64::from(dir);
+        i += i64::from(dir);
+    }
+    None
+}
+
+/// ProseMirror's `Selection.findFrom`.
+pub fn find_from(r: &ResolvedPos, dir: i32, text_only: bool) -> Option<Selection> {
+    let doc = r.doc();
+    let inner = if r.parent().ty().inline_content() {
+        Some(Selection::cursor(r.pos))
+    } else {
+        find_selection_in(doc, r.parent(), i64::from(r.pos.get()), r.index(r.depth()), dir, text_only)
+    };
+    if inner.is_some() {
+        return inner;
+    }
+    for depth in (0..r.depth()).rev() {
+        let found = if dir < 0 {
+            find_selection_in(doc, r.node(depth), i64::from(r.before(depth + 1)), r.index(depth), dir, text_only)
+        } else {
+            find_selection_in(doc, r.node(depth), i64::from(r.after(depth + 1)), r.index(depth) + 1, dir, text_only)
+        };
+        if found.is_some() {
+            return found;
+        }
+    }
+    None
+}
+
+/// ProseMirror's `Selection.near`.
+pub fn near(r: &ResolvedPos, bias: i32) -> Selection {
+    find_from(r, bias, false).or_else(|| find_from(r, -bias, false)).unwrap_or(Selection::All)
+}
+
+/// `near` at a position, clamped to the doc.
+pub fn near_at(doc: &Node, pos: Pos, bias: i32) -> Selection {
+    near(&doc.resolve(Pos::new(pos.get().min(doc.content_size()))).expect("clamped position resolves"), bias)
+}
+
+pub fn at_start(doc: &Node) -> Selection {
+    find_selection_in(doc, doc, 0, 0, 1, false).unwrap_or(Selection::All)
+}
+
+pub fn at_end(doc: &Node) -> Selection {
+    find_selection_in(doc, doc, i64::from(doc.content_size()), doc.child_count(), -1, false).unwrap_or(Selection::All)
+}
+
+/// What a transaction did, for the view and for anchor upkeep.
+pub struct Applied {
+    pub state: EditorState,
+    /// Every step map of the root transaction and the ones appended to it.
+    pub mapping: Mapping,
+    pub doc_changed: bool,
+    /// Typing-like: quiet and normalizing edits are not.
+    pub typing: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -78,32 +242,84 @@ pub struct EditorState {
     pub doc: Node,
     pub selection: Selection,
     pub stored_marks: Option<MarkSet>,
-    pub history: History,
+    history: History,
+}
+
+fn is_empty_line(n: &Node) -> bool {
+    matches!(n.ty(), NodeType::Paragraph) && n.child_count() == 0
 }
 
 impl EditorState {
+    /// A state with the caret at the start of the note.
     pub fn new(doc: Node) -> Self {
-        let sel = Selection::cursor(near(&doc, Pos::new(0), 1));
-        Self { doc, selection: sel, stored_marks: None, history: History::default() }
+        let selection = at_start(&doc);
+        Self { doc, selection, stored_marks: None, history: History::default() }
     }
+
+    pub fn load(doc: Node, selection: Selection) -> Self {
+        Self { doc, selection, stored_marks: None, history: History::default() }
+    }
+
     pub fn tr(&self, origin: Origin, time_ms: u64) -> Transaction {
         Transaction::new(self, origin, time_ms)
     }
-    /// Applies a transaction. The doc always ends with an empty paragraph: when a change took it away, a step that
-    /// restores it joins the same history event.
-    pub fn apply(&self, mut tr: Transaction) -> EditorState {
-        if tr.doc_changed() {
-            let doc = tr.doc().clone();
-            let last_ok = doc.children().last().is_some_and(|n| matches!(n.ty(), NodeType::Paragraph) && n.child_count() == 0);
-            if !last_ok {
-                let end = Pos::new(doc.content_size());
-                let step = Step::Replace { from: end, to: end, slice: Slice::from_nodes(vec![Node::leaf(NodeType::Paragraph)]) };
-                tr.step(step).expect("a paragraph fits at the end of the doc");
-            }
+
+    pub fn can_undo(&self) -> bool {
+        self.history.undo_depth() > 0
+    }
+    pub fn can_redo(&self) -> bool {
+        self.history.redo_depth() > 0
+    }
+    pub fn undo_depth(&self) -> usize {
+        self.history.undo_depth()
+    }
+    pub fn redo_depth(&self) -> usize {
+        self.history.redo_depth()
+    }
+    /// The transaction that undoes the last history event, or `None` when there is none.
+    pub fn undo_tr(&self, time_ms: u64) -> Option<Transaction> {
+        self.history.hist_transaction(self, false, time_ms)
+    }
+    pub fn redo_tr(&self, time_ms: u64) -> Option<Transaction> {
+        self.history.hist_transaction(self, true, time_ms)
+    }
+
+    fn apply_inner(&self, tr: &Transaction) -> EditorState {
+        let history = match tr.history_state() {
+            Some(h) => h.clone(),
+            None => self.history.apply(self, tr),
+        };
+        EditorState { doc: tr.doc().clone(), selection: tr.selection(), stored_marks: tr.stored_marks(), history }
+    }
+
+    /// Applies a transaction. The doc always ends with an empty paragraph: when a change took it away, a transaction
+    /// that restores it is appended to the same history event (ProseMirror's `appendTransaction`).
+    pub fn apply(&self, tr: Transaction) -> Applied {
+        let mut state = self.apply_inner(&tr);
+        let mut mapping = Mapping::new();
+        let mut doc_changed = tr.doc_changed();
+        let typing = tr.origin().is_typing();
+        for m in tr.mapping().maps() {
+            mapping.append_map(m.clone(), None);
         }
-        let selection = tr.selection();
-        let selection = Selection { anchor: near(tr.doc(), selection.anchor, 1), head: near(tr.doc(), selection.head, 1) };
-        let history = self.history.apply(&tr, &self.selection);
-        EditorState { doc: tr.doc().clone(), selection, stored_marks: tr.stored_marks(), history }
+        if !state.doc.last_child().is_some_and(is_empty_line) {
+            let mut append = state.tr(Origin::Normalize, tr.time_ms());
+            append.mark_appended(&tr);
+            let end = Pos::new(state.doc.content_size());
+            append.insert(end, vec![Node::leaf(NodeType::Paragraph)]).expect("a paragraph fits at the end of the doc");
+            for m in append.mapping().maps() {
+                mapping.append_map(m.clone(), None);
+            }
+            doc_changed |= append.doc_changed();
+            state = state.apply_inner(&append);
+        }
+        Applied { state, mapping, doc_changed, typing }
+    }
+
+    /// One string per top-level block, as the frontend's `blockTexts`.
+    pub fn block_texts(&self) -> Vec<String> {
+        crate::text::block_texts(&self.doc)
     }
 }
+
+

@@ -1,5 +1,6 @@
 {
  "name": "toggle-list-off-top-level",
+ "divergent": null,
  "doc": {
   "type": "doc",
   "content": [
@@ -89,9 +90,7 @@
     3,
     0
    ],
-   "time": 1008950,
-   "anchor": 24,
-   "head": 24
+   "time": 1008950
   },
   {
    "op": "toggleBulletList",
@@ -101,6 +100,7 @@
  "expect": [
   {
    "applied": true,
+   "note": "",
    "doc": {
     "type": "doc",
     "content": [
@@ -184,12 +184,19 @@
     ]
    },
    "selection": [
-    24,
-    24
+    [
+     3,
+     0
+    ],
+    [
+     3,
+     0
+    ]
    ]
   },
   {
    "applied": true,
+   "note": "",
    "doc": {
     "type": "doc",
     "content": [
@@ -273,8 +280,14 @@
     ]
    },
    "selection": [
-    24,
-    24
+    [
+     3,
+     0
+    ],
+    [
+     3,
+     0
+    ]
    ]
   }
  ]

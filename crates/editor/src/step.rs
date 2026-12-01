@@ -1,284 +1,217 @@
-//! Steps: the only way a document changes. Each applies to a doc, inverts against the doc it was applied to, maps
-//! through other steps, and reports a `StepMap`.
-use crate::mapping::{Assoc, Mapping, StepMap};
+//! Steps: the only way a document changes. A port of prosemirror-transform's `ReplaceStep`, `ReplaceAroundStep`,
+//! `AddMarkStep`, `RemoveMarkStep` and the `MarkSetStep` their inverses use, with the same maps, inverses, rebasing
+//! (`map`) and merging, so history built on them behaves as ProseMirror's does.
+//!
+//! Not ported because the editor never makes them: `AttrStep`, `DocAttrStep` and the node-mark steps. A node's attrs
+//! change through `ReplaceAroundStep` (`setNodeMarkup`), as Tiptap's `updateAttributes` does.
+use crate::mapping::{Assoc, MapResult, StepMap};
 use crate::node::{Fragment, Node};
-use crate::pos::{Pos, ResolvedPos};
-use crate::schema::{content_allows, Mark, NodeType};
-
-#[derive(Debug, Clone, PartialEq)]
-pub struct StepError(pub String);
-
-impl std::fmt::Display for StepError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(&self.0)
-    }
-}
-impl std::error::Error for StepError {}
-
-fn err<T>(m: impl Into<String>) -> Result<T, StepError> {
-    Err(StepError(m.into()))
-}
-
-#[derive(Clone, PartialEq, Debug, Default)]
-pub struct Slice {
-    pub content: Fragment,
-    pub open_start: u32,
-    pub open_end: u32,
-}
-
-impl Slice {
-    pub fn new(content: Fragment, open_start: u32, open_end: u32) -> Self {
-        Self { content, open_start, open_end }
-    }
-    pub fn empty() -> Self {
-        Self::default()
-    }
-    pub fn from_nodes(nodes: Vec<Node>) -> Self {
-        Self::new(Fragment::from_vec(nodes), 0, 0)
-    }
-    pub fn size(&self) -> u32 {
-        self.content.size().saturating_sub(self.open_start + self.open_end)
-    }
-}
+use crate::pos::Pos;
+use crate::schema::Mark;
+use crate::slice::{err, replace};
+pub use crate::slice::{Slice, StepError};
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Step {
-    Replace { from: Pos, to: Pos, slice: Slice },
+    Replace { from: Pos, to: Pos, slice: Slice, structure: bool },
+    ReplaceAround { from: Pos, to: Pos, gap_from: Pos, gap_to: Pos, slice: Slice, insert: u32, structure: bool },
     AddMark { from: Pos, to: Pos, mark: Mark },
     RemoveMark { from: Pos, to: Pos, mark: Mark },
-    /// Changes a node's type or attrs, keeping its content (paragraph ⇄ heading, heading level, code language, list
-    /// kind). Identity position map.
-    SetType { pos: Pos, ty: NodeType },
+    /// The inverse of a mark step over several inline nodes: add and remove steps applied in order.
+    MarkSet(Vec<Step>),
 }
 
-// The replace algorithm below is ProseMirror's (prosemirror-model `replace.ts`), over this crate's `Node`.
-
-fn check_join(main: &Node, sub: &Node) -> Result<(), StepError> {
-    if sub.ty().compatible_content(main.ty()) {
-        Ok(())
-    } else {
-        err(format!("cannot join {} onto {}", sub.ty().name(), main.ty().name()))
-    }
-}
-
-fn joinable(before: &ResolvedPos, after: &ResolvedPos, depth: u32) -> Result<Node, StepError> {
-    let node = before.node(depth).clone();
-    check_join(&node, after.node(depth))?;
-    Ok(node)
-}
-
-fn add_node(child: Node, target: &mut Vec<Node>) {
-    if let Some(last) = target.last_mut() {
-        if child.is_text() && last.is_text() && child.marks() == last.marks() {
-            *last = Node::new_text(&format!("{}{}", last.text().unwrap_or(""), child.text().unwrap_or("")), child.marks().clone());
-            return;
-        }
-    }
-    target.push(child);
-}
-
-fn add_range(start: Option<&ResolvedPos>, end: Option<&ResolvedPos>, depth: u32, target: &mut Vec<Node>) {
-    let node = end.or(start).expect("one end").node(depth).clone();
-    let mut start_index = 0;
-    let end_index = end.map_or(node.child_count(), |e| e.index(depth));
-    if let Some(s) = start {
-        start_index = s.index(depth);
-        if s.depth() > depth {
-            start_index += 1;
-        } else if s.text_offset() > 0 {
-            add_node(s.node_after().expect("text"), target);
-            start_index += 1;
-        }
-    }
-    for i in start_index..end_index {
-        add_node(node.child(i).clone(), target);
-    }
-    if let Some(e) = end {
-        if e.depth() == depth && e.text_offset() > 0 {
-            add_node(e.node_before().expect("text"), target);
-        }
-    }
-}
-
-fn close(node: &Node, content: Fragment) -> Result<Node, StepError> {
-    if !content_allows(node.ty(), content.as_slice()) {
-        return err(format!("invalid content for {}", node.ty().name()));
-    }
-    Ok(node.copy(content))
-}
-
-fn replace_three_way(
-    from: &ResolvedPos,
-    start: &ResolvedPos,
-    end: &ResolvedPos,
-    to: &ResolvedPos,
-    depth: u32,
-) -> Result<Fragment, StepError> {
-    let open_start = if from.depth() > depth { Some(joinable(from, start, depth + 1)?) } else { None };
-    let open_end = if to.depth() > depth { Some(joinable(end, to, depth + 1)?) } else { None };
-    let mut content = Vec::new();
-    add_range(None, Some(from), depth, &mut content);
-    match (&open_start, &open_end) {
-        (Some(os), Some(oe)) if start.index(depth) == end.index(depth) => {
-            check_join(os, oe)?;
-            add_node(close(os, replace_three_way(from, start, end, to, depth + 1)?)?, &mut content);
-        }
-        _ => {
-            if let Some(os) = &open_start {
-                add_node(close(os, replace_two_way(from, start, depth + 1)?)?, &mut content);
-            }
-            add_range(Some(start), Some(end), depth, &mut content);
-            if let Some(oe) = &open_end {
-                add_node(close(oe, replace_two_way(end, to, depth + 1)?)?, &mut content);
-            }
-        }
-    }
-    add_range(Some(to), None, depth, &mut content);
-    Ok(Fragment::from_vec(content))
-}
-
-fn replace_two_way(from: &ResolvedPos, to: &ResolvedPos, depth: u32) -> Result<Fragment, StepError> {
-    let mut content = Vec::new();
-    add_range(None, Some(from), depth, &mut content);
-    if from.depth() > depth {
-        let ty = joinable(from, to, depth + 1)?;
-        add_node(close(&ty, replace_two_way(from, to, depth + 1)?)?, &mut content);
-    }
-    add_range(Some(to), None, depth, &mut content);
-    Ok(Fragment::from_vec(content))
-}
-
-fn prepare_slice_for_replace(slice: &Slice, along: &ResolvedPos) -> Result<(ResolvedPos, ResolvedPos), StepError> {
-    let extra = along.depth().checked_sub(slice.open_start).ok_or_else(|| StepError("slice opens too deep".into()))?;
-    let mut node = along.node(extra).copy(slice.content.clone());
-    for i in (0..extra).rev() {
-        node = along.node(i).copy(Fragment::from_vec(vec![node]));
-    }
-    let r = |p: u32| node.resolve(Pos::new(p)).map_err(|e| StepError(e.to_string()));
-    let end = node.content_size().checked_sub(slice.open_end + extra).ok_or_else(|| StepError("slice closes too deep".into()))?;
-    Ok((r(slice.open_start + extra)?, r(end)?))
-}
-
-fn replace_outer(from: &ResolvedPos, to: &ResolvedPos, slice: &Slice, depth: u32) -> Result<Node, StepError> {
-    let index = from.index(depth);
-    let node = from.node(depth);
-    if index == to.index(depth) && depth + slice.open_start < from.depth() {
-        let inner = replace_outer(from, to, slice, depth + 1)?;
-        Ok(node.copy(node.content().replace_child(index, inner)))
-    } else if slice.content.size() == 0 {
-        close(node, replace_two_way(from, to, depth)?)
-    } else if slice.open_start == 0 && slice.open_end == 0 && from.depth() == depth && to.depth() == depth {
-        let parent = from.parent();
-        let c = parent.content();
-        let joined = c.cut(0, from.parent_offset).append(&slice.content).append(&c.cut(to.parent_offset, c.size()));
-        close(parent, joined)
-    } else {
-        let (start, end) = prepare_slice_for_replace(slice, from)?;
-        close(node, replace_three_way(from, &start, &end, to, depth)?)
-    }
-}
-
-/// `doc` with `[from, to)` replaced by `slice`.
-pub fn replace(doc: &Node, from: Pos, to: Pos, slice: &Slice) -> Result<Node, StepError> {
-    let (f, t) = (
-        doc.resolve(from).map_err(|e| StepError(e.to_string()))?,
-        doc.resolve(to).map_err(|e| StepError(e.to_string()))?,
-    );
-    if slice.open_start > f.depth() {
-        return err("inserted content deeper than insertion position");
-    }
-    if i64::from(f.depth()) - i64::from(slice.open_start) != i64::from(t.depth()) - i64::from(slice.open_end) {
-        return err("inconsistent open depths");
-    }
-    replace_outer(&f, &t, slice, 0)
-}
-
-fn map_inline(frag: &Fragment, f: &dyn Fn(&Node, &Node) -> Node, parent: &Node) -> Fragment {
+fn map_fragment(frag: &Fragment, f: &dyn Fn(&Node, &Node) -> Node, parent: &Node) -> Fragment {
     Fragment::from_vec(
         frag.iter()
             .map(|c| {
-                let c = if c.content().size() > 0 { c.copy(map_inline(c.content(), f, c)) } else { c.clone() };
-                if c.ty().is_inline() { f(&c, parent) } else { c }
+                let c = if c.content_size() > 0 { c.copy(map_fragment(c.content(), f, c)) } else { c.clone() };
+                if c.is_inline() { f(&c, parent) } else { c }
             })
             .collect(),
     )
 }
 
-fn marked_slice(doc: &Node, from: Pos, to: Pos, f: &dyn Fn(&Node, &Node) -> Node) -> Result<Slice, StepError> {
+fn marked(doc: &Node, from: Pos, to: Pos, f: &dyn Fn(&Node, &Node) -> Node) -> Result<Node, StepError> {
     let old = doc.slice(from, to);
-    let f_r = doc.resolve(from).map_err(|e| StepError(e.to_string()))?;
-    let parent = f_r.node(f_r.shared_depth(to)).clone();
-    Ok(Slice::new(map_inline(&old.content, f, &parent), old.open_start, old.open_end))
+    let r = doc.resolve(from).map_err(|e| StepError(e.to_string()))?;
+    let parent = r.node(r.shared_depth(to)).clone();
+    let slice = Slice::new(map_fragment(&old.content, f, &parent), old.open_start, old.open_end);
+    replace(doc, from, to, &slice)
+}
+
+/// Whether any content, not just structure, lies between `from` and `to` (ProseMirror's `contentBetween`).
+fn content_between(doc: &Node, from: Pos, to: Pos) -> bool {
+    let Ok(r) = doc.resolve(from) else { return true };
+    let mut dist = i64::from(to.get()) - i64::from(from.get());
+    let mut depth = r.depth();
+    while dist > 0 && depth > 0 && r.index_after(depth) == r.node(depth).child_count() {
+        depth -= 1;
+        dist -= 1;
+    }
+    if dist > 0 {
+        let mut next = r.node(depth).maybe_child(r.index_after(depth)).cloned();
+        while dist > 0 {
+            match next {
+                Some(n) if !n.is_leaf() => next = n.first_child().cloned(),
+                _ => return true,
+            }
+            dist -= 1;
+        }
+    }
+    false
+}
+
+pub(crate) fn push_mark_step(is_add: bool, from: Pos, to: Pos, mark: &Mark, target: &mut Vec<Step>) {
+    if let Some(last) = target.last_mut() {
+        match last {
+            Step::AddMark { to: lt, mark: lm, .. } if is_add && *lt == from && lm == mark => {
+                *lt = to;
+                return;
+            }
+            Step::RemoveMark { to: lt, mark: lm, .. } if !is_add && *lt == from && lm == mark => {
+                *lt = to;
+                return;
+            }
+            _ => {}
+        }
+    }
+    target.push(if is_add {
+        Step::AddMark { from, to, mark: mark.clone() }
+    } else {
+        Step::RemoveMark { from, to, mark: mark.clone() }
+    });
+}
+
+fn mark_steps(steps: Vec<Step>) -> Step {
+    if steps.len() == 1 {
+        steps.into_iter().next().expect("one step")
+    } else {
+        Step::MarkSet(steps)
+    }
 }
 
 impl Step {
+    pub fn replace(from: Pos, to: Pos, slice: Slice) -> Step {
+        Step::Replace { from, to, slice, structure: false }
+    }
+
     pub fn apply(&self, doc: &Node) -> Result<Node, StepError> {
         match self {
-            Step::Replace { from, to, slice } => replace(doc, *from, *to, slice),
-            Step::AddMark { from, to, mark } => {
-                let m = mark.clone();
-                let slice = marked_slice(doc, *from, *to, &move |n, parent| {
-                    if parent.ty().allows_marks() { n.with_marks(n.marks().with(&m)) } else { n.clone() }
-                })?;
-                replace(doc, *from, *to, &slice)
-            }
-            Step::RemoveMark { from, to, mark } => {
-                let m = mark.clone();
-                let slice = marked_slice(doc, *from, *to, &move |n, _| n.with_marks(n.marks().without(&m)))?;
-                replace(doc, *from, *to, &slice)
-            }
-            Step::SetType { pos, ty } => {
-                let r = doc.resolve(*pos).map_err(|e| StepError(e.to_string()))?;
-                let Some(node) = r.node_after().filter(|n| !n.is_text()) else { return err("no node to retype") };
-                let parent = r.parent();
-                let new = node.with_type(ty.clone());
-                if !content_allows(new.ty(), new.children()) {
-                    return err("content does not fit the new type");
+            Step::Replace { from, to, slice, structure } => {
+                if *structure && content_between(doc, *from, *to) {
+                    return err("Structure replace would overwrite content");
                 }
-                let mut kids = parent.children().to_vec();
-                kids[r.index(r.depth())] = new;
-                if !content_allows(parent.ty(), &kids) {
-                    return err("new type not allowed here");
-                }
-                rebuild(doc, &r, parent.copy(Fragment::from_vec(kids)))
+                replace(doc, *from, *to, slice)
             }
+            Step::ReplaceAround { from, to, gap_from, gap_to, slice, insert, structure } => {
+                if *structure && (content_between(doc, *from, *gap_from) || content_between(doc, *gap_to, *to)) {
+                    return err("Structure gap-replace would overwrite content");
+                }
+                let gap = doc.slice(*gap_from, *gap_to);
+                if gap.open_start > 0 || gap.open_end > 0 {
+                    return err("Gap is not a flat range");
+                }
+                let Some(inserted) = slice.insert_at(*insert, &gap.content) else { return err("Content does not fit in gap") };
+                replace(doc, *from, *to, &inserted)
+            }
+            Step::AddMark { from, to, mark } => marked(doc, *from, *to, &|n, parent| {
+                if !n.ty().is_atom() || !parent.ty().allows_marks() {
+                    return n.clone();
+                }
+                n.with_marks(n.marks().with(mark))
+            }),
+            Step::RemoveMark { from, to, mark } => marked(doc, *from, *to, &|n, _| n.with_marks(n.marks().without(mark))),
+            Step::MarkSet(steps) => steps.iter().try_fold(doc.clone(), |d, s| s.apply(&d)),
+        }
+    }
+
+    pub fn step_map(&self) -> StepMap {
+        match self {
+            Step::Replace { from, to, slice, .. } => StepMap::new(vec![(from.get(), to.get() - from.get(), slice.size())]),
+            Step::ReplaceAround { from, to, gap_from, gap_to, slice, insert, .. } => StepMap::new(vec![
+                (from.get(), gap_from.get() - from.get(), *insert),
+                (gap_to.get(), to.get() - gap_to.get(), slice.size() - insert),
+            ]),
+            _ => StepMap::empty(),
         }
     }
 
     /// The step that undoes this one, given the doc it was applied to.
-    pub fn invert(&self, before: &Node) -> Step {
+    pub fn invert(&self, doc: &Node) -> Step {
         match self {
-            Step::Replace { from, to, .. } => {
-                let removed = before.slice(*from, *to);
-                let size = self.step_map().ranges().first().map_or(0, |r| r.2);
-                Step::Replace { from: *from, to: Pos::new(from.get() + size), slice: removed }
+            Step::Replace { from, to, slice, .. } => Step::replace(*from, Pos::new(from.get() + slice.size()), doc.slice(*from, *to)),
+            Step::ReplaceAround { from, to, gap_from, gap_to, slice, insert, structure } => {
+                let gap = gap_to.get() - gap_from.get();
+                let removed = doc
+                    .slice(*from, *to)
+                    .remove_between(gap_from.get() - from.get(), gap_to.get() - from.get())
+                    .expect("a ReplaceAroundStep that applied has a flat gap");
+                Step::ReplaceAround {
+                    from: *from,
+                    to: Pos::new(from.get() + slice.size() + gap),
+                    gap_from: Pos::new(from.get() + insert),
+                    gap_to: Pos::new(from.get() + insert + gap),
+                    slice: removed,
+                    insert: gap_from.get() - from.get(),
+                    structure: *structure,
+                }
             }
-            // A mark step may have changed only part of its range, so undo restores the old slice exactly.
-            Step::AddMark { from, to, .. } | Step::RemoveMark { from, to, .. } => {
-                Step::Replace { from: *from, to: *to, slice: before.slice(*from, *to) }
+            Step::AddMark { from, to, mark } => {
+                let mut steps = Vec::new();
+                doc.nodes_between(from.get(), to.get(), &mut |node, pos, _, _| {
+                    if node.is_inline() && node.ty().is_atom() {
+                        let added = node.marks().with(mark);
+                        if added != *node.marks() {
+                            let (f, t) = (from.get().max(pos), to.get().min(pos + node.size()));
+                            push_mark_step(false, Pos::new(f), Pos::new(t), mark, &mut steps);
+                            for m in node.marks().iter().filter(|m| !added.contains(m)) {
+                                push_mark_step(true, Pos::new(f), Pos::new(t), m, &mut steps);
+                            }
+                        }
+                    }
+                    true
+                });
+                mark_steps(steps)
             }
-            Step::SetType { pos, .. } => {
-                let old = before.node_at(*pos).map_or(NodeType::Paragraph, |n| n.ty().clone());
-                Step::SetType { pos: *pos, ty: old }
+            Step::RemoveMark { from, to, mark } => {
+                let mut steps = Vec::new();
+                doc.nodes_between(from.get(), to.get(), &mut |node, pos, _, _| {
+                    if node.is_inline() && node.ty().is_atom() && node.marks().contains(mark) {
+                        push_mark_step(true, Pos::new(from.get().max(pos)), Pos::new(to.get().min(pos + node.size())), mark, &mut steps);
+                    }
+                    true
+                });
+                mark_steps(steps)
             }
+            Step::MarkSet(steps) => Step::MarkSet(steps.iter().map(|s| s.invert(doc)).collect()),
         }
     }
 
     /// The step rebased over `m`; `None` when what it touched is gone.
-    pub fn map(&self, m: &Mapping) -> Option<Step> {
+    pub fn map(&self, m: &impl Mappable) -> Option<Step> {
         match self {
-            Step::Replace { from, to, slice } => {
-                let (f, fd) = m.map_result(*from, Assoc::After);
-                let (t, td) = m.map_result(*to, Assoc::Before);
-                if fd && td {
+            Step::Replace { from, to, slice, structure } => {
+                let t = m.map_result(*to, Assoc::Before);
+                let f = m.map_result(*from, Assoc::After);
+                if f.deleted_across() && t.deleted_across() {
                     return None;
                 }
-                Some(Step::Replace { from: f, to: t.max(f), slice: slice.clone() })
+                Some(Step::Replace { from: f.pos, to: f.pos.max(t.pos), slice: slice.clone(), structure: *structure })
+            }
+            Step::ReplaceAround { from, to, gap_from, gap_to, slice, insert, structure } => {
+                let f = m.map_result(*from, Assoc::After);
+                let t = m.map_result(*to, Assoc::Before);
+                let gf = if from == gap_from { f.pos } else { m.map(*gap_from, Assoc::Before) };
+                let gt = if to == gap_to { t.pos } else { m.map(*gap_to, Assoc::After) };
+                if (f.deleted_across() && t.deleted_across()) || gf < f.pos || gt > t.pos || gf > gt {
+                    return None;
+                }
+                Some(Step::ReplaceAround { from: f.pos, to: t.pos, gap_from: gf, gap_to: gt, slice: slice.clone(), insert: *insert, structure: *structure })
             }
             Step::AddMark { from, to, mark } | Step::RemoveMark { from, to, mark } => {
-                let (f, fd) = m.map_result(*from, Assoc::After);
-                let (t, td) = m.map_result(*to, Assoc::Before);
-                if (fd && td) || f >= t {
+                let (f, t) = (m.map(*from, Assoc::After), m.map(*to, Assoc::Before));
+                if f >= t {
                     return None;
                 }
                 Some(match self {
@@ -286,27 +219,62 @@ impl Step {
                     _ => Step::RemoveMark { from: f, to: t, mark: mark.clone() },
                 })
             }
-            Step::SetType { pos, ty } => {
-                let (p, d) = m.map_result(*pos, Assoc::After);
-                (!d).then(|| Step::SetType { pos: p, ty: ty.clone() })
+            Step::MarkSet(steps) => {
+                let mapped: Vec<Step> = steps.iter().filter_map(|s| s.map(m)).collect();
+                (!mapped.is_empty()).then_some(Step::MarkSet(mapped))
             }
         }
     }
 
-    pub fn step_map(&self) -> StepMap {
-        match self {
-            Step::Replace { from, to, slice } => StepMap::new(vec![(from.get(), to.get() - from.get(), slice.size())]),
-            _ => StepMap::empty(),
+    /// Joins this step with `other` (applied right after it) when they form one step, for history's item merging.
+    pub fn merge(&self, other: &Step) -> Option<Step> {
+        match (self, other) {
+            (Step::Replace { from, to, slice, structure: false }, Step::Replace { from: of, to: ot, slice: os, structure: false }) => {
+                if from.get() + slice.size() == of.get() && slice.open_end == 0 && os.open_start == 0 {
+                    let merged = if slice.size() + os.size() == 0 {
+                        Slice::empty()
+                    } else {
+                        Slice::new(slice.content.append(&os.content), slice.open_start, os.open_end)
+                    };
+                    Some(Step::Replace { from: *from, to: Pos::new(to.get() + (ot.get() - of.get())), slice: merged, structure: false })
+                } else if ot == from && slice.open_start == 0 && os.open_end == 0 {
+                    let merged = if slice.size() + os.size() == 0 {
+                        Slice::empty()
+                    } else {
+                        Slice::new(os.content.append(&slice.content), os.open_start, slice.open_end)
+                    };
+                    Some(Step::Replace { from: *of, to: *to, slice: merged, structure: false })
+                } else {
+                    None
+                }
+            }
+            (Step::AddMark { from, to, mark }, Step::AddMark { from: of, to: ot, mark: om }) if om == mark && from <= ot && to >= of => {
+                Some(Step::AddMark { from: (*from).min(*of), to: (*to).max(*ot), mark: mark.clone() })
+            }
+            (Step::RemoveMark { from, to, mark }, Step::RemoveMark { from: of, to: ot, mark: om }) if om == mark && from <= ot && to >= of => {
+                Some(Step::RemoveMark { from: (*from).min(*of), to: (*to).max(*ot), mark: mark.clone() })
+            }
+            _ => None,
         }
     }
 }
 
-/// Rebuilds the ancestors of `r`'s parent around `new_parent`.
-fn rebuild(_doc: &Node, r: &ResolvedPos, new_parent: Node) -> Result<Node, StepError> {
-    let mut node = new_parent;
-    for d in (0..r.depth()).rev() {
-        let anc = r.node(d);
-        node = anc.copy(anc.content().replace_child(r.index(d), node));
+/// Anything positions can be mapped through: a `Mapping` or a `StepMap`.
+pub trait Mappable {
+    fn map_result(&self, pos: Pos, assoc: Assoc) -> MapResult;
+    fn map(&self, pos: Pos, assoc: Assoc) -> Pos {
+        self.map_result(pos, assoc).pos
     }
-    Ok(node)
+}
+
+impl Mappable for crate::mapping::Mapping {
+    fn map_result(&self, pos: Pos, assoc: Assoc) -> MapResult {
+        crate::mapping::Mapping::map_result(self, pos, assoc)
+    }
+}
+
+impl Mappable for StepMap {
+    fn map_result(&self, pos: Pos, assoc: Assoc) -> MapResult {
+        StepMap::map_result(self, pos, assoc)
+    }
 }

@@ -3,7 +3,7 @@ use std::sync::Arc;
 
 use serde_json::Value;
 
-use crate::node::Node;
+
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct HeadingLevel(u8);
@@ -51,6 +51,55 @@ impl TextColor {
             "purple" => Self::Purple,
             _ => return None,
         })
+    }
+}
+
+/// A node type without its attrs: the identity ProseMirror compares `NodeType` objects by.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub enum Kind {
+    Doc,
+    Title,
+    Paragraph,
+    Heading,
+    Blockquote,
+    BulletList,
+    OrderedList,
+    ListItem,
+    CodeBlock,
+    HorizontalRule,
+    HardBreak,
+    NoteLink,
+    Text,
+    Opaque,
+}
+
+impl Kind {
+    /// The type with its default attrs, as `type.create()`. `None` for text and unknown nodes.
+    pub fn default_type(self) -> Option<NodeType> {
+        Some(match self {
+            Self::Doc => NodeType::Doc,
+            Self::Title => NodeType::Title,
+            Self::Paragraph => NodeType::Paragraph,
+            Self::Heading => NodeType::Heading(HeadingLevel(1)),
+            Self::Blockquote => NodeType::Blockquote,
+            Self::BulletList => NodeType::BulletList,
+            Self::OrderedList => NodeType::OrderedList { start: 1, kind: None },
+            Self::ListItem => NodeType::ListItem,
+            Self::CodeBlock => NodeType::CodeBlock { language: None },
+            Self::HorizontalRule => NodeType::HorizontalRule,
+            Self::HardBreak => NodeType::HardBreak,
+            Self::NoteLink => NodeType::NoteLink { id: "".into(), title: "".into() },
+            Self::Text | Self::Opaque => return None,
+        })
+    }
+    pub fn is_leaf(self) -> bool {
+        matches!(self, Self::HorizontalRule | Self::HardBreak | Self::NoteLink | Self::Text | Self::Opaque)
+    }
+    pub fn is_inline(self) -> bool {
+        matches!(self, Self::Text | Self::HardBreak | Self::NoteLink)
+    }
+    pub fn is_textblock(self) -> bool {
+        matches!(self, Self::Title | Self::Paragraph | Self::Heading | Self::CodeBlock)
     }
 }
 
@@ -102,6 +151,7 @@ impl Mark {
     pub fn same_type(&self, other: &Mark) -> bool {
         match (self, other) {
             (Self::Opaque(a), Self::Opaque(b)) => a == b,
+            (Self::Opaque(v), Self::TextColor(_)) | (Self::TextColor(_), Self::Opaque(v)) => v.get("type").and_then(Value::as_str) == Some("textColor"),
             _ => self.rank() == other.rank(),
         }
     }
@@ -203,26 +253,62 @@ impl NodeType {
     pub fn is_list(&self) -> bool {
         matches!(self, Self::BulletList | Self::OrderedList { .. })
     }
-    /// ProseMirror `defining`: content is kept when its parent is replaced around it.
+    /// ProseMirror `isolating`: editing never crosses its boundary (the title).
     pub fn is_isolating(&self) -> bool {
         matches!(self, Self::Title)
+    }
+    /// ProseMirror `defining`: the node keeps its type when its content is replaced around it.
+    pub fn is_defining(&self) -> bool {
+        matches!(self, Self::Title | Self::Blockquote | Self::Heading(_) | Self::CodeBlock { .. } | Self::ListItem)
+    }
+    /// ProseMirror `code`: newline-in-code and exit-code apply.
+    pub fn is_code(&self) -> bool {
+        matches!(self, Self::CodeBlock { .. })
+    }
+    /// ProseMirror `selectable`: a hard break is the one inline node that is not.
+    pub fn is_selectable(&self) -> bool {
+        !matches!(self, Self::Text | Self::HardBreak)
+    }
+    /// ProseMirror `inlineContent`: the node holds inline children.
+    pub fn inline_content(&self) -> bool {
+        self.is_textblock()
+    }
+    /// ProseMirror `isAtom`: text and every leaf.
+    pub fn is_atom(&self) -> bool {
+        self.is_leaf()
     }
     pub fn allows_marks(&self) -> bool {
         !matches!(self, Self::Title | Self::CodeBlock { .. })
     }
-    /// Whether `child` is a legal kind of child at all, ignoring counts and order.
-    pub fn accepts(&self, child: &NodeType) -> bool {
-        if matches!(child, Self::Opaque(_)) {
-            return matches!(self, Self::Doc | Self::Blockquote | Self::ListItem | Self::Paragraph | Self::Heading(_));
+    /// ProseMirror `NodeType.allowsMarks`.
+    pub fn allows_mark_set(&self, marks: &MarkSet) -> bool {
+        self.allows_marks() || marks.is_empty()
+    }
+    /// ProseMirror `NodeType.allowedMarks`.
+    pub fn allowed_marks(&self, marks: &MarkSet) -> MarkSet {
+        if self.allows_marks() {
+            marks.clone()
+        } else {
+            MarkSet::new()
         }
+    }
+    /// Identity of the type, ignoring attrs, as ProseMirror compares `NodeType` objects.
+    pub fn kind(&self) -> Kind {
         match self {
-            Self::Doc => child.is_block() || matches!(child, Self::Title),
-            Self::Title | Self::CodeBlock { .. } => child.is_text(),
-            Self::Paragraph | Self::Heading(_) => child.is_inline(),
-            Self::Blockquote => child.is_block(),
-            Self::BulletList | Self::OrderedList { .. } => matches!(child, Self::ListItem),
-            Self::ListItem => child.is_block(),
-            _ => false,
+            Self::Doc => Kind::Doc,
+            Self::Title => Kind::Title,
+            Self::Paragraph => Kind::Paragraph,
+            Self::Heading(_) => Kind::Heading,
+            Self::Blockquote => Kind::Blockquote,
+            Self::BulletList => Kind::BulletList,
+            Self::OrderedList { .. } => Kind::OrderedList,
+            Self::ListItem => Kind::ListItem,
+            Self::CodeBlock { .. } => Kind::CodeBlock,
+            Self::HorizontalRule => Kind::HorizontalRule,
+            Self::HardBreak => Kind::HardBreak,
+            Self::NoteLink { .. } => Kind::NoteLink,
+            Self::Text => Kind::Text,
+            Self::Opaque(_) => Kind::Opaque,
         }
     }
     pub fn name(&self) -> &str {
@@ -243,26 +329,6 @@ impl NodeType {
             Self::Opaque(_) => "opaque",
         }
     }
-    /// ProseMirror's `compatibleContent`: two parents whose content can start with a common type may be joined.
-    pub fn compatible_content(&self, other: &NodeType) -> bool {
-        fn firsts(t: &NodeType) -> &'static [&'static str] {
-            match t {
-                NodeType::Doc => &["title"],
-                NodeType::Title | NodeType::CodeBlock { .. } => &["text"],
-                NodeType::Paragraph | NodeType::Heading(_) => &["text", "hardBreak", "noteLink"],
-                NodeType::Blockquote => &["paragraph", "heading", "blockquote", "list", "codeBlock", "horizontalRule"],
-                NodeType::BulletList | NodeType::OrderedList { .. } => &["listItem"],
-                NodeType::ListItem => &["paragraph"],
-                _ => &[],
-            }
-        }
-        let (a, b) = (firsts(self), firsts(other));
-        std::mem::discriminant(self) == std::mem::discriminant(other) || a.iter().any(|x| b.contains(x))
-    }
-    /// The block that fills an empty block position.
-    pub fn default_block() -> NodeType {
-        NodeType::Paragraph
-    }
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -274,30 +340,3 @@ impl std::fmt::Display for SchemaError {
     }
 }
 impl std::error::Error for SchemaError {}
-
-/// The content table of spec 7.1, plus the mark rules (title and code take none).
-pub fn content_allows(parent: &NodeType, children: &[Node]) -> bool {
-    let kinds_ok = children.iter().all(|c| parent.accepts(c.ty()) && (parent.allows_marks() || c.marks().is_empty()));
-    if !kinds_ok {
-        return false;
-    }
-    let is_opaque = |n: &Node| matches!(n.ty(), NodeType::Opaque(_));
-    match parent {
-        NodeType::Doc => {
-            children.len() >= 2
-                && matches!(children[0].ty(), NodeType::Title)
-                && children[1..].iter().all(|c| c.ty().is_block() || is_opaque(c))
-        }
-        NodeType::Blockquote => !children.is_empty() && children.iter().all(|c| c.ty().is_block() || is_opaque(c)),
-        NodeType::BulletList | NodeType::OrderedList { .. } => {
-            !children.is_empty() && children.iter().all(|c| matches!(c.ty(), NodeType::ListItem))
-        }
-        NodeType::ListItem => {
-            matches!(children.first().map(|c| c.ty()), Some(NodeType::Paragraph))
-                && children[1..].iter().all(|c| c.ty().is_block() || is_opaque(c))
-        }
-        NodeType::Title | NodeType::CodeBlock { .. } => children.iter().all(|c| c.ty().is_text()),
-        NodeType::Paragraph | NodeType::Heading(_) => true,
-        _ => children.is_empty(),
-    }
-}

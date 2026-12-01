@@ -1,5 +1,6 @@
 {
  "name": "mark-across-blocks",
+ "divergent": null,
  "doc": {
   "type": "doc",
   "content": [
@@ -46,9 +47,7 @@
     2,
     3
    ],
-   "time": 1005800,
-   "anchor": 14,
-   "head": 23
+   "time": 1005800
   },
   {
    "op": "toggleMark",
@@ -59,6 +58,7 @@
  "expect": [
   {
    "applied": true,
+   "note": "",
    "doc": {
     "type": "doc",
     "content": [
@@ -95,12 +95,19 @@
     ]
    },
    "selection": [
-    14,
-    23
+    [
+     1,
+     6
+    ],
+    [
+     2,
+     3
+    ]
    ]
   },
   {
    "applied": true,
+   "note": "",
    "doc": {
     "type": "doc",
     "content": [
@@ -155,8 +162,14 @@
     ]
    },
    "selection": [
-    14,
-    23
+    [
+     1,
+     6
+    ],
+    [
+     2,
+     3
+    ]
    ]
   }
  ]

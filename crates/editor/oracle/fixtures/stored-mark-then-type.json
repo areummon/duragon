@@ -1,5 +1,6 @@
 {
  "name": "stored-mark-then-type",
+ "divergent": null,
  "doc": {
   "type": "doc",
   "content": [
@@ -42,9 +43,7 @@
     1,
     5
    ],
-   "time": 1006200,
-   "anchor": 13,
-   "head": 13
+   "time": 1006200
   },
   {
    "op": "toggleMark",
@@ -60,6 +59,7 @@
  "expect": [
   {
    "applied": true,
+   "note": "",
    "doc": {
     "type": "doc",
     "content": [
@@ -96,12 +96,19 @@
     ]
    },
    "selection": [
-    13,
-    13
+    [
+     1,
+     5
+    ],
+    [
+     1,
+     5
+    ]
    ]
   },
   {
    "applied": true,
+   "note": "",
    "doc": {
     "type": "doc",
     "content": [
@@ -138,12 +145,19 @@
     ]
    },
    "selection": [
-    13,
-    13
+    [
+     1,
+     5
+    ],
+    [
+     1,
+     5
+    ]
    ]
   },
   {
    "applied": true,
+   "note": "",
    "doc": {
     "type": "doc",
     "content": [
@@ -193,8 +207,14 @@
     ]
    },
    "selection": [
-    15,
-    15
+    [
+     1,
+     7
+    ],
+    [
+     1,
+     7
+    ]
    ]
   }
  ]

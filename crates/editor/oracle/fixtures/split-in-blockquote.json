@@ -1,5 +1,6 @@
 {
  "name": "split-in-blockquote",
+ "divergent": null,
  "doc": {
   "type": "doc",
   "content": [
@@ -38,9 +39,7 @@
     1,
     6
    ],
-   "time": 1003150,
-   "anchor": 11,
-   "head": 11
+   "time": 1003150
   },
   {
    "op": "splitBlock",
@@ -50,6 +49,7 @@
  "expect": [
   {
    "applied": true,
+   "note": "",
    "doc": {
     "type": "doc",
     "content": [
@@ -82,12 +82,19 @@
     ]
    },
    "selection": [
-    11,
-    11
+    [
+     1,
+     6
+    ],
+    [
+     1,
+     6
+    ]
    ]
   },
   {
    "applied": true,
+   "note": "",
    "doc": {
     "type": "doc",
     "content": [
@@ -129,8 +136,14 @@
     ]
    },
    "selection": [
-    13,
-    13
+    [
+     2,
+     0
+    ],
+    [
+     2,
+     0
+    ]
    ]
   }
  ]

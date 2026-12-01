@@ -1,5 +1,6 @@
 {
  "name": "split-list-item-start",
+ "divergent": null,
  "doc": {
   "type": "doc",
   "content": [
@@ -89,9 +90,7 @@
     3,
     0
    ],
-   "time": 1009250,
-   "anchor": 24,
-   "head": 24
+   "time": 1009250
   },
   {
    "op": "splitListItem",
@@ -101,6 +100,7 @@
  "expect": [
   {
    "applied": true,
+   "note": "",
    "doc": {
     "type": "doc",
     "content": [
@@ -184,12 +184,19 @@
     ]
    },
    "selection": [
-    24,
-    24
+    [
+     3,
+     0
+    ],
+    [
+     3,
+     0
+    ]
    ]
   },
   {
    "applied": true,
+   "note": "",
    "doc": {
     "type": "doc",
     "content": [
@@ -281,8 +288,14 @@
     ]
    },
    "selection": [
-    28,
-    28
+    [
+     4,
+     0
+    ],
+    [
+     4,
+     0
+    ]
    ]
   }
  ]

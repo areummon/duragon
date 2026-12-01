@@ -1,5 +1,6 @@
 {
  "name": "lift-nested-first-with-siblings",
+ "divergent": null,
  "doc": {
   "type": "doc",
   "content": [
@@ -90,9 +91,7 @@
     2,
     0
    ],
-   "time": 1008800,
-   "anchor": 16,
-   "head": 16
+   "time": 1008800
   },
   {
    "op": "liftListItem",
@@ -106,6 +105,7 @@
  "expect": [
   {
    "applied": true,
+   "note": "",
    "doc": {
     "type": "doc",
     "content": [
@@ -190,12 +190,19 @@
     ]
    },
    "selection": [
-    16,
-    16
+    [
+     2,
+     0
+    ],
+    [
+     2,
+     0
+    ]
    ]
   },
   {
    "applied": true,
+   "note": "",
    "doc": {
     "type": "doc",
     "content": [
@@ -280,12 +287,19 @@
     ]
    },
    "selection": [
-    16,
-    16
+    [
+     2,
+     0
+    ],
+    [
+     2,
+     0
+    ]
    ]
   },
   {
    "applied": true,
+   "note": "",
    "doc": {
     "type": "doc",
     "content": [
@@ -370,8 +384,14 @@
     ]
    },
    "selection": [
-    16,
-    16
+    [
+     2,
+     0
+    ],
+    [
+     2,
+     0
+    ]
    ]
   }
  ]

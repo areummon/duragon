@@ -1,5 +1,6 @@
 {
  "name": "replace-range-with-text",
+ "divergent": null,
  "doc": {
   "type": "doc",
   "content": [
@@ -46,9 +47,7 @@
     1,
     5
    ],
-   "time": 1002200,
-   "anchor": 8,
-   "head": 13
+   "time": 1002200
   },
   {
    "op": "insertText",
@@ -59,6 +58,7 @@
  "expect": [
   {
    "applied": true,
+   "note": "",
    "doc": {
     "type": "doc",
     "content": [
@@ -95,12 +95,19 @@
     ]
    },
    "selection": [
-    8,
-    13
+    [
+     1,
+     0
+    ],
+    [
+     1,
+     5
+    ]
    ]
   },
   {
    "applied": true,
+   "note": "",
    "doc": {
     "type": "doc",
     "content": [
@@ -137,8 +144,14 @@
     ]
    },
    "selection": [
-    13,
-    13
+    [
+     1,
+     5
+    ],
+    [
+     1,
+     5
+    ]
    ]
   }
  ]

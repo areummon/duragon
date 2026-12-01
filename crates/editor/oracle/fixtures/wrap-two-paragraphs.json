@@ -1,5 +1,6 @@
 {
  "name": "wrap-two-paragraphs",
+ "divergent": null,
  "doc": {
   "type": "doc",
   "content": [
@@ -46,9 +47,7 @@
     2,
     2
    ],
-   "time": 1007500,
-   "anchor": 10,
-   "head": 22
+   "time": 1007500
   },
   {
    "op": "toggleBulletList",
@@ -58,6 +57,7 @@
  "expect": [
   {
    "applied": true,
+   "note": "",
    "doc": {
     "type": "doc",
     "content": [
@@ -94,12 +94,19 @@
     ]
    },
    "selection": [
-    10,
-    22
+    [
+     1,
+     2
+    ],
+    [
+     2,
+     2
+    ]
    ]
   },
   {
    "applied": true,
+   "note": "",
    "doc": {
     "type": "doc",
     "content": [
@@ -151,8 +158,14 @@
     ]
    },
    "selection": [
-    12,
-    26
+    [
+     1,
+     2
+    ],
+    [
+     2,
+     2
+    ]
    ]
   }
  ]

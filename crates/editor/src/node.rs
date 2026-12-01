@@ -3,8 +3,9 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 
 use crate::pos::{Pos, PosError, ResolvedPos};
-use crate::schema::{content_allows, MarkSet, NodeType, SchemaError};
-use crate::step::Slice;
+use crate::content::ContentMatch;
+use crate::schema::{MarkSet, NodeType, SchemaError};
+use crate::slice::Slice;
 
 /// Stable identity of a block across edits, never serialized. Copied when a node is rebuilt from itself and fresh for
 /// nodes born from a split or paste.
@@ -112,6 +113,44 @@ impl Fragment {
         }
         Fragment(out.into())
     }
+    pub fn first_child(&self) -> Option<&Node> {
+        self.0.first()
+    }
+    pub fn last_child(&self) -> Option<&Node> {
+        self.0.last()
+    }
+    pub fn maybe_child(&self, i: usize) -> Option<&Node> {
+        self.0.get(i)
+    }
+    pub fn from_node(n: Node) -> Self {
+        Self(Arc::from(vec![n]))
+    }
+    /// ProseMirror's `cutByIndex`.
+    pub fn cut_by_index(&self, from: usize, to: usize) -> Fragment {
+        if from == to {
+            return Fragment::empty();
+        }
+        if from == 0 && to == self.0.len() {
+            return self.clone();
+        }
+        Fragment(self.0[from..to].to_vec().into())
+    }
+    /// ProseMirror's `Fragment.nodesBetween`; `f` gets (node, absolute pos, parent, index) and returns whether to
+    /// descend.
+    pub fn nodes_between(&self, from: u32, to: u32, f: &mut dyn FnMut(&Node, u32, Option<&Node>, usize) -> bool, node_start: u32, parent: Option<&Node>) {
+        let mut pos = 0;
+        for (i, child) in self.0.iter().enumerate() {
+            if pos >= to {
+                break;
+            }
+            let end = pos + child.size();
+            if end > from && f(child, node_start + pos, parent, i) && child.content_size() > 0 {
+                let start = pos + 1;
+                child.content().nodes_between(from.saturating_sub(start), to.saturating_sub(start).min(child.content_size()), f, node_start + start, Some(child));
+            }
+            pos = end;
+        }
+    }
     pub fn replace_child(&self, i: usize, n: Node) -> Fragment {
         let mut v = self.0.to_vec();
         v[i] = n;
@@ -193,6 +232,10 @@ impl Node {
         }
         Self::with_fragment(self.0.ty.clone(), content, self.0.marks.clone(), self.0.key)
     }
+    /// Same node with other content and a fresh identity: the right-hand half of a split.
+    pub fn copy_fresh(&self, content: Fragment) -> Node {
+        Self::with_fragment(self.0.ty.clone(), content, self.0.marks.clone(), BlockKey::fresh())
+    }
     pub fn with_type(&self, ty: NodeType) -> Node {
         Self::with_fragment(ty, self.0.content.clone(), self.0.marks.clone(), self.0.key)
     }
@@ -208,11 +251,68 @@ impl Node {
     pub fn is_text(&self) -> bool {
         self.0.ty.is_text()
     }
-    pub fn text_str(&self) -> Option<&str> {
+    pub fn text(&self) -> Option<&str> {
         self.0.text.as_deref()
     }
-    pub fn text(&self) -> Option<&str> {
-        self.text_str()
+    pub fn is_textblock(&self) -> bool {
+        self.0.ty.is_textblock()
+    }
+    pub fn is_inline(&self) -> bool {
+        self.0.ty.is_inline()
+    }
+    pub fn is_leaf(&self) -> bool {
+        self.0.ty.is_leaf()
+    }
+    pub fn first_child(&self) -> Option<&Node> {
+        self.0.content.first_child()
+    }
+    pub fn last_child(&self) -> Option<&Node> {
+        self.0.content.last_child()
+    }
+    pub fn maybe_child(&self, i: usize) -> Option<&Node> {
+        self.0.content.maybe_child(i)
+    }
+    /// ProseMirror's `contentMatchAt`.
+    pub fn content_match_at(&self, index: usize) -> ContentMatch {
+        self.0.ty.content_match().match_fragment(&self.0.content, 0, index).expect("contentMatchAt on a node with invalid content")
+    }
+    /// ProseMirror's `canReplace(from, to, replacement, start, end)`.
+    pub fn can_replace(&self, from: usize, to: usize, replacement: &Fragment, start: usize, end: usize) -> bool {
+        let Some(one) = self.content_match_at(from).match_fragment(replacement, start, end) else { return false };
+        let Some(two) = one.match_fragment(&self.0.content, to, self.0.content.len()) else { return false };
+        two.valid_end() && (start..end).all(|i| self.0.ty.allows_mark_set(replacement.child(i).marks()))
+    }
+    /// `canReplace` with the whole replacement fragment, and none when `replacement` is `None`.
+    pub fn can_replace_all(&self, from: usize, to: usize, replacement: &Fragment) -> bool {
+        self.can_replace(from, to, replacement, 0, replacement.len())
+    }
+    /// `canReplace(from, to)` with an empty replacement.
+    pub fn can_delete(&self, from: usize, to: usize) -> bool {
+        self.can_replace_all(from, to, &Fragment::empty())
+    }
+    /// ProseMirror's `canReplaceWith`.
+    pub fn can_replace_with(&self, from: usize, to: usize, ty: &NodeType, marks: Option<&MarkSet>) -> bool {
+        if marks.is_some_and(|m| !self.0.ty.allows_mark_set(m)) {
+            return false;
+        }
+        let Some(start) = self.content_match_at(from).match_type(ty) else { return false };
+        start.match_fragment(&self.0.content, to, self.0.content.len()).is_some_and(|e| e.valid_end())
+    }
+    /// ProseMirror's `canAppend`.
+    pub fn can_append(&self, other: &Node) -> bool {
+        if other.content_size() > 0 {
+            self.can_replace_all(self.child_count(), self.child_count(), other.content())
+        } else {
+            self.0.ty.compatible_content(other.ty())
+        }
+    }
+    /// ProseMirror's `hasMarkup`.
+    pub fn has_markup(&self, ty: &NodeType, marks: Option<&MarkSet>) -> bool {
+        self.0.ty == *ty && marks.map_or(self.0.marks.is_empty(), |m| self.0.marks == *m)
+    }
+    /// ProseMirror's `Node.nodesBetween`.
+    pub fn nodes_between(&self, from: u32, to: u32, f: &mut dyn FnMut(&Node, u32, Option<&Node>, usize) -> bool) {
+        self.0.content.nodes_between(from, to, f, 0, Some(self));
     }
     pub fn marks(&self) -> &MarkSet {
         &self.0.marks
@@ -261,6 +361,9 @@ impl Node {
         ResolvedPos::resolve(self, pos)
     }
     pub fn slice(&self, from: Pos, to: Pos) -> Slice {
+        if from == to {
+            return Slice::empty();
+        }
         let (f, t) = (self.resolve(from).expect("slice from"), self.resolve(to).expect("slice to"));
         let depth = f.shared_depth(to);
         let start = f.start(depth);
@@ -314,7 +417,7 @@ impl Node {
                 _ => Err(SchemaError("empty text node".into())),
             };
         }
-        if !content_allows(self.ty(), self.children()) {
+        if !self.ty().valid_content(self.content()) {
             return Err(SchemaError(format!("invalid content for {}: {:?}", self.ty().name(), self.0.content)));
         }
         for w in self.children().windows(2) {

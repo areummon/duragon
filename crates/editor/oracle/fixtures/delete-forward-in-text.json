@@ -1,5 +1,6 @@
 {
  "name": "delete-forward-in-text",
+ "divergent": null,
  "doc": {
   "type": "doc",
   "content": [
@@ -42,18 +43,18 @@
     1,
     3
    ],
-   "time": 1004550,
-   "anchor": 11,
-   "head": 11
+   "time": 1004550
   },
   {
-   "op": "deleteForward",
+   "op": "key",
+   "key": "Delete",
    "time": 1004600
   }
  ],
  "expect": [
   {
    "applied": true,
+   "note": "",
    "doc": {
     "type": "doc",
     "content": [
@@ -90,12 +91,19 @@
     ]
    },
    "selection": [
-    11,
-    11
+    [
+     1,
+     3
+    ],
+    [
+     1,
+     3
+    ]
    ]
   },
   {
    "applied": true,
+   "note": "native",
    "doc": {
     "type": "doc",
     "content": [
@@ -132,8 +140,14 @@
     ]
    },
    "selection": [
-    11,
-    11
+    [
+     1,
+     3
+    ],
+    [
+     1,
+     3
+    ]
    ]
   }
  ]

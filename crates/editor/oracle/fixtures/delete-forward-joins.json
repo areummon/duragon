@@ -1,5 +1,6 @@
 {
  "name": "delete-forward-joins",
+ "divergent": null,
  "doc": {
   "type": "doc",
   "content": [
@@ -42,18 +43,18 @@
     1,
     10
    ],
-   "time": 1004450,
-   "anchor": 18,
-   "head": 18
+   "time": 1004450
   },
   {
-   "op": "deleteForward",
+   "op": "key",
+   "key": "Delete",
    "time": 1004500
   }
  ],
  "expect": [
   {
    "applied": true,
+   "note": "",
    "doc": {
     "type": "doc",
     "content": [
@@ -90,12 +91,19 @@
     ]
    },
    "selection": [
-    18,
-    18
+    [
+     1,
+     10
+    ],
+    [
+     1,
+     10
+    ]
    ]
   },
   {
    "applied": true,
+   "note": "keymap",
    "doc": {
     "type": "doc",
     "content": [
@@ -123,8 +131,14 @@
     ]
    },
    "selection": [
-    18,
-    18
+    [
+     1,
+     10
+    ],
+    [
+     1,
+     10
+    ]
    ]
   }
  ]

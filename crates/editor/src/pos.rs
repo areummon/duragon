@@ -98,12 +98,24 @@ impl ResolvedPos {
     pub fn end(&self, depth: u32) -> u32 {
         self.start(depth) + self.node(depth).content_size()
     }
+    /// The position before the node at `depth` (`depth + 1` is the child the position is in or before).
     pub fn before(&self, depth: u32) -> u32 {
         assert!(depth > 0, "no position before the top level");
+        if depth == self.depth() + 1 {
+            return self.pos.get();
+        }
         self.path[depth as usize - 1].offset
     }
     pub fn after(&self, depth: u32) -> u32 {
+        assert!(depth > 0, "no position after the top level");
+        if depth == self.depth() + 1 {
+            return self.pos.get();
+        }
         self.before(depth) + self.node(depth).size()
+    }
+    /// A depth given relative to this position's own (`-1` is the parent's parent), ProseMirror's `resolveDepth`.
+    pub fn d(&self, rel: i32) -> u32 {
+        (self.depth() as i32 + rel) as u32
     }
     pub fn text_offset(&self) -> u32 {
         self.pos.get() - self.path.last().expect("path").offset
@@ -136,7 +148,10 @@ impl ResolvedPos {
         }
         d
     }
-    /// The marks of the text around the position, as typing would inherit them.
+    pub fn same_parent(&self, other: &ResolvedPos) -> bool {
+        self.pos.get() - self.parent_offset == other.pos.get() - other.parent_offset
+    }
+    /// The marks of the text around the position, as typing would inherit them (no mark here is non-inclusive).
     pub fn marks(&self) -> crate::schema::MarkSet {
         let parent = self.parent();
         if parent.content().is_empty() {
@@ -151,26 +166,55 @@ impl ResolvedPos {
         if main.is_none() {
             std::mem::swap(&mut main, &mut other);
         }
-        let Some(main) = main else { return Default::default() };
-        if !main.is_text() {
-            return Default::default();
-        }
-        main.marks().clone()
+        main.map(|m| m.marks().clone()).unwrap_or_default()
     }
-    /// ProseMirror's `blockRange`: the range of siblings around both ends, at the deepest depth that holds a
-    /// textblock-or-wrapper boundary, as `(depth, start_index, end_index)`.
-    pub fn block_range(&self, other: &ResolvedPos) -> Option<(u32, usize, usize)> {
+    /// ProseMirror's `marksAcross`: the marks a replacement of `self..end` inherits, or `None` when the range does
+    /// not start before an inline node.
+    pub fn marks_across(&self, end: &ResolvedPos) -> Option<crate::schema::MarkSet> {
+        let after = self.parent().maybe_child(self.index(self.depth()))?;
+        let _ = end;
+        after.is_inline().then(|| after.marks().clone())
+    }
+    /// ProseMirror's `blockRange`: the range of siblings around both positions at the deepest depth that holds
+    /// both and satisfies `pred`.
+    pub fn block_range(&self, other: &ResolvedPos, pred: Option<&dyn Fn(&Node) -> bool>) -> Option<NodeRange> {
         if other.pos < self.pos {
-            return other.block_range(self);
+            return other.block_range(self, pred);
         }
-        let mut d = self.depth() as i64 - i64::from(self.parent().ty().is_textblock() || self.pos == other.pos);
+        let mut d = self.depth() as i64 - i64::from(self.parent().ty().inline_content() || self.pos == other.pos);
         while d >= 0 {
             let du = d as u32;
-            if other.pos.get() <= self.end(du) {
-                return Some((du, self.index(du), other.index_after(du)));
+            if other.pos.get() <= self.end(du) && pred.map_or(true, |p| p(self.node(du))) {
+                return Some(NodeRange { from: self.clone(), to: other.clone(), depth: du });
             }
             d -= 1;
         }
         None
+    }
+}
+
+/// ProseMirror's `NodeRange`: a run of sibling nodes at one depth.
+#[derive(Clone, Debug)]
+pub struct NodeRange {
+    pub from: ResolvedPos,
+    pub to: ResolvedPos,
+    pub depth: u32,
+}
+
+impl NodeRange {
+    pub fn start(&self) -> u32 {
+        self.from.before(self.depth + 1)
+    }
+    pub fn end(&self) -> u32 {
+        self.to.after(self.depth + 1)
+    }
+    pub fn parent(&self) -> &Node {
+        self.from.node(self.depth)
+    }
+    pub fn start_index(&self) -> usize {
+        self.from.index(self.depth)
+    }
+    pub fn end_index(&self) -> usize {
+        self.to.index_after(self.depth)
     }
 }

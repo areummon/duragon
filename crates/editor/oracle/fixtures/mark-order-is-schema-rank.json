@@ -1,5 +1,6 @@
 {
  "name": "mark-order-is-schema-rank",
+ "divergent": null,
  "doc": {
   "type": "doc",
   "content": [
@@ -46,9 +47,7 @@
     1,
     5
    ],
-   "time": 1005150,
-   "anchor": 8,
-   "head": 13
+   "time": 1005150
   },
   {
    "op": "toggleMark",
@@ -74,6 +73,7 @@
  "expect": [
   {
    "applied": true,
+   "note": "",
    "doc": {
     "type": "doc",
     "content": [
@@ -110,12 +110,19 @@
     ]
    },
    "selection": [
-    8,
-    13
+    [
+     1,
+     0
+    ],
+    [
+     1,
+     5
+    ]
    ]
   },
   {
    "applied": true,
+   "note": "",
    "doc": {
     "type": "doc",
     "content": [
@@ -161,12 +168,19 @@
     ]
    },
    "selection": [
-    8,
-    13
+    [
+     1,
+     0
+    ],
+    [
+     1,
+     5
+    ]
    ]
   },
   {
    "applied": true,
+   "note": "",
    "doc": {
     "type": "doc",
     "content": [
@@ -215,12 +229,19 @@
     ]
    },
    "selection": [
-    8,
-    13
+    [
+     1,
+     0
+    ],
+    [
+     1,
+     5
+    ]
    ]
   },
   {
    "applied": true,
+   "note": "",
    "doc": {
     "type": "doc",
     "content": [
@@ -272,12 +293,19 @@
     ]
    },
    "selection": [
-    8,
-    13
+    [
+     1,
+     0
+    ],
+    [
+     1,
+     5
+    ]
    ]
   },
   {
    "applied": true,
+   "note": "",
    "doc": {
     "type": "doc",
     "content": [
@@ -332,8 +360,14 @@
     ]
    },
    "selection": [
-    8,
-    13
+    [
+     1,
+     0
+    ],
+    [
+     1,
+     5
+    ]
    ]
   }
  ]

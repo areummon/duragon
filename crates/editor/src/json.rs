@@ -1,5 +1,6 @@
-//! ProseMirror JSON ⇄ `Node`: the boundary with stored notes. Anything the schema does not know, whole nodes, marks or
-//! attrs out of range, parses into `Opaque` and is written back untouched.
+//! ProseMirror JSON ⇄ `Node`: the boundary with stored notes. Whole nodes and marks the schema does not know, or whose
+//! attrs are out of range, parse into `Opaque` and are written back untouched. Attrs on a node that declares none
+//! (a paragraph's `textAlign`) are dropped, as Tiptap drops them on load; `doc-corpus` reports each such note.
 use std::sync::Arc;
 
 use serde_json::{json, Map, Value};

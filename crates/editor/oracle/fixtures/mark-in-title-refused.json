@@ -1,5 +1,6 @@
 {
  "name": "mark-in-title-refused",
+ "divergent": null,
  "doc": {
   "type": "doc",
   "content": [
@@ -46,9 +47,7 @@
     0,
     5
    ],
-   "time": 1005900,
-   "anchor": 1,
-   "head": 6
+   "time": 1005900
   },
   {
    "op": "toggleMark",
@@ -59,6 +58,7 @@
  "expect": [
   {
    "applied": true,
+   "note": "",
    "doc": {
     "type": "doc",
     "content": [
@@ -95,12 +95,19 @@
     ]
    },
    "selection": [
-    1,
-    6
+    [
+     0,
+     0
+    ],
+    [
+     0,
+     5
+    ]
    ]
   },
   {
    "applied": false,
+   "note": "",
    "doc": {
     "type": "doc",
     "content": [
@@ -137,8 +144,14 @@
     ]
    },
    "selection": [
-    1,
-    6
+    [
+     0,
+     0
+    ],
+    [
+     0,
+     5
+    ]
    ]
   }
  ]

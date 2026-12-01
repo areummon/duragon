@@ -1,5 +1,6 @@
 {
  "name": "delete-to-end-restores-last-line",
+ "divergent": null,
  "doc": {
   "type": "doc",
   "content": [
@@ -46,18 +47,18 @@
     3,
     0
    ],
-   "time": 1004650,
-   "anchor": 11,
-   "head": 27
+   "time": 1004650
   },
   {
-   "op": "backspace",
+   "op": "key",
+   "key": "Backspace",
    "time": 1004700
   }
  ],
  "expect": [
   {
    "applied": true,
+   "note": "",
    "doc": {
     "type": "doc",
     "content": [
@@ -94,12 +95,19 @@
     ]
    },
    "selection": [
-    11,
-    27
+    [
+     1,
+     3
+    ],
+    [
+     3,
+     0
+    ]
    ]
   },
   {
    "applied": true,
+   "note": "keymap",
    "doc": {
     "type": "doc",
     "content": [
@@ -127,8 +135,14 @@
     ]
    },
    "selection": [
-    11,
-    11
+    [
+     1,
+     3
+    ],
+    [
+     1,
+     3
+    ]
    ]
   }
  ]

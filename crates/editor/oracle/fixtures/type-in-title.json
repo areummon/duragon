@@ -1,5 +1,6 @@
 {
  "name": "type-in-title",
+ "divergent": null,
  "doc": {
   "type": "doc",
   "content": [
@@ -42,9 +43,7 @@
     0,
     5
    ],
-   "time": 1002100,
-   "anchor": 6,
-   "head": 6
+   "time": 1002100
   },
   {
    "op": "insertText",
@@ -55,6 +54,7 @@
  "expect": [
   {
    "applied": true,
+   "note": "",
    "doc": {
     "type": "doc",
     "content": [
@@ -91,12 +91,19 @@
     ]
    },
    "selection": [
-    6,
-    6
+    [
+     0,
+     5
+    ],
+    [
+     0,
+     5
+    ]
    ]
   },
   {
    "applied": true,
+   "note": "",
    "doc": {
     "type": "doc",
     "content": [
@@ -133,8 +140,14 @@
     ]
    },
    "selection": [
-    7,
-    7
+    [
+     0,
+     6
+    ],
+    [
+     0,
+     6
+    ]
    ]
   }
  ]

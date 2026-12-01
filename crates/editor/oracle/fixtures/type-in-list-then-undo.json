@@ -1,5 +1,6 @@
 {
  "name": "type-in-list-then-undo",
+ "divergent": null,
  "doc": {
   "type": "doc",
   "content": [
@@ -89,9 +90,7 @@
     2,
     3
    ],
-   "time": 1009450,
-   "anchor": 20,
-   "head": 20
+   "time": 1009450
   },
   {
    "op": "insertText",
@@ -115,6 +114,7 @@
  "expect": [
   {
    "applied": true,
+   "note": "",
    "doc": {
     "type": "doc",
     "content": [
@@ -198,12 +198,19 @@
     ]
    },
    "selection": [
-    20,
-    20
+    [
+     2,
+     3
+    ],
+    [
+     2,
+     3
+    ]
    ]
   },
   {
    "applied": true,
+   "note": "",
    "doc": {
     "type": "doc",
     "content": [
@@ -287,12 +294,19 @@
     ]
    },
    "selection": [
-    21,
-    21
+    [
+     2,
+     4
+    ],
+    [
+     2,
+     4
+    ]
    ]
   },
   {
    "applied": true,
+   "note": "",
    "doc": {
     "type": "doc",
     "content": [
@@ -384,12 +398,19 @@
     ]
    },
    "selection": [
-    25,
-    25
+    [
+     3,
+     0
+    ],
+    [
+     3,
+     0
+    ]
    ]
   },
   {
    "applied": true,
+   "note": "",
    "doc": {
     "type": "doc",
     "content": [
@@ -487,12 +508,19 @@
     ]
    },
    "selection": [
-    28,
-    28
+    [
+     3,
+     3
+    ],
+    [
+     3,
+     3
+    ]
    ]
   },
   {
    "applied": true,
+   "note": "",
    "doc": {
     "type": "doc",
     "content": [
@@ -576,8 +604,14 @@
     ]
    },
    "selection": [
-    20,
-    20
+    [
+     2,
+     3
+    ],
+    [
+     2,
+     3
+    ]
    ]
   }
  ]

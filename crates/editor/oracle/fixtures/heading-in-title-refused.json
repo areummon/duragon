@@ -1,5 +1,6 @@
 {
  "name": "heading-in-title-refused",
+ "divergent": null,
  "doc": {
   "type": "doc",
   "content": [
@@ -42,9 +43,7 @@
     0,
     2
    ],
-   "time": 1007100,
-   "anchor": 3,
-   "head": 3
+   "time": 1007100
   },
   {
    "op": "toggleHeading",
@@ -55,6 +54,7 @@
  "expect": [
   {
    "applied": true,
+   "note": "",
    "doc": {
     "type": "doc",
     "content": [
@@ -91,12 +91,19 @@
     ]
    },
    "selection": [
-    3,
-    3
+    [
+     0,
+     2
+    ],
+    [
+     0,
+     2
+    ]
    ]
   },
   {
    "applied": false,
+   "note": "",
    "doc": {
     "type": "doc",
     "content": [
@@ -133,8 +140,14 @@
     ]
    },
    "selection": [
-    3,
-    3
+    [
+     0,
+     2
+    ],
+    [
+     0,
+     2
+    ]
    ]
   }
  ]

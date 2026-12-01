@@ -1,5 +1,6 @@
 {
  "name": "wrap-joins-list-after",
+ "divergent": null,
  "doc": {
   "type": "doc",
   "content": [
@@ -89,9 +90,7 @@
     1,
     2
    ],
-   "time": 1008000,
-   "anchor": 10,
-   "head": 10
+   "time": 1008000
   },
   {
    "op": "toggleBulletList",
@@ -101,6 +100,7 @@
  "expect": [
   {
    "applied": true,
+   "note": "",
    "doc": {
     "type": "doc",
     "content": [
@@ -184,12 +184,19 @@
     ]
    },
    "selection": [
-    10,
-    10
+    [
+     1,
+     2
+    ],
+    [
+     1,
+     2
+    ]
    ]
   },
   {
    "applied": true,
+   "note": "",
    "doc": {
     "type": "doc",
     "content": [
@@ -278,8 +285,14 @@
     ]
    },
    "selection": [
-    12,
-    12
+    [
+     1,
+     2
+    ],
+    [
+     1,
+     2
+    ]
    ]
   }
  ]

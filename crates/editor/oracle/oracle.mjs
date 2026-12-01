@@ -3,8 +3,9 @@
 //
 //   node crates/editor/oracle/oracle.mjs            writes crates/editor/oracle/fixtures/*.json
 //
-// Positions are chosen on a textblock grid ([n-th textblock in reading order, offset]) and written out as absolute
-// positions, so the Rust side replays exact positions. Every fixture is ASCII, so UTF-16 and UTF-8 positions agree.
+// Positions are chosen on a textblock grid ([n-th textblock in reading order, UTF-16 offset in it]) and recorded the
+// same way, so the Rust side, which counts UTF-8 bytes, converts to its own positions. Selections that are not in a
+// textblock are recorded as ['nontext', pos] and only compared for documents of ASCII text.
 import { Window } from 'happy-dom';
 import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
@@ -78,6 +79,48 @@ function loc(doc, [n, offset]) {
   return found;
 }
 
+/** `[textblock index, offset]` of an absolute position, or `['nontext', pos]` when it is not in a textblock. */
+function grid(doc, pos) {
+  let i = 0;
+  let out = null;
+  doc.descendants((node, p) => {
+    if (out) return false;
+    if (node.isTextblock) {
+      if (pos >= p + 1 && pos <= p + 1 + node.content.size) out = [i, pos - p - 1];
+      i++;
+      return false;
+    }
+    return true;
+  });
+  return out ?? ['nontext', pos];
+}
+
+/** A keydown through the view's real key handlers (Tiptap's keymap, ListKeymap, Title, LastLine, ...). */
+function sendKey(view, key) {
+  const ev = new win.KeyboardEvent('keydown', { key, bubbles: true, cancelable: true });
+  return view.someProp('handleKeyDown', (f) => f(view, ev)) ?? false;
+}
+
+/** What the browser does when no handler takes the key: remove one code point at a caret. */
+function nativeDelete(view, key) {
+  const { state } = view;
+  const { empty, from, $from } = state.selection;
+  if (!empty) return false;
+  if (key === 'Backspace' && $from.parentOffset > 0) {
+    const before = $from.parent.textBetween(0, $from.parentOffset, '￼', '￼');
+    const cp = before.codePointAt(before.length - 2);
+    view.dispatch(state.tr.delete(from - (cp !== undefined && cp > 0xffff ? 2 : 1), from));
+    return true;
+  }
+  if (key === 'Delete' && $from.parentOffset < $from.parent.content.size) {
+    const after = $from.parent.textBetween($from.parentOffset, $from.parent.content.size, '￼', '￼');
+    const cp = after.codePointAt(0);
+    view.dispatch(state.tr.delete(from, from + (cp !== undefined && cp > 0xffff ? 2 : 1)));
+    return true;
+  }
+  return false;
+}
+
 function run(scenario) {
   const element = document.createElement('div');
   document.body.append(element);
@@ -101,17 +144,25 @@ function run(scenario) {
     step.time = clock;
     const { state } = view;
     let applied = true;
+    let note = '';
     switch (step.op) {
       case 'select': {
         const anchor = loc(state.doc, step.at);
         const head = step.to ? loc(state.doc, step.to) : anchor;
-        step.anchor = anchor;
-        step.head = head;
         view.dispatch(state.tr.setSelection(TextSelection.create(state.doc, anchor, head)));
         break;
       }
       case 'insertText':
         view.dispatch(state.tr.insertText(step.text));
+        break;
+      case 'insertMany': {
+        const tr = state.tr;
+        for (const e of step.edits) tr.insertText(e.text, loc(tr.doc, e.at));
+        view.dispatch(tr);
+        break;
+      }
+      case 'quietInsert':
+        view.dispatch(state.tr.insertText(step.text, loc(state.doc, step.at)).setMeta('addToHistory', false));
         break;
       case 'splitBlock':
         applied = editor.commands.splitBlock();
@@ -119,20 +170,21 @@ function run(scenario) {
       case 'splitListItem':
         applied = editor.commands.splitListItem('listItem');
         break;
-      case 'backspace': {
-        const { empty, from, $from } = state.selection;
-        if (!empty) applied = editor.commands.deleteSelection();
-        else if ($from.parentOffset > 0) view.dispatch(state.tr.delete(from - 1, from));
-        else applied = editor.commands.joinBackward();
+      case 'key': {
+        const handled = sendKey(view, step.key);
+        note = handled ? 'keymap' : 'native';
+        if (!handled) applied = nativeDelete(view, step.key);
         break;
       }
-      case 'deleteForward': {
-        const { empty, from, $from } = state.selection;
-        if (!empty) applied = editor.commands.deleteSelection();
-        else if ($from.parentOffset < $from.parent.content.size) view.dispatch(state.tr.delete(from, from + 1));
-        else applied = editor.commands.joinForward();
+      case 'joinBackward':
+        applied = editor.commands.joinBackward();
         break;
-      }
+      case 'joinForward':
+        applied = editor.commands.joinForward();
+        break;
+      case 'deleteSelection':
+        applied = editor.commands.deleteSelection();
+        break;
       case 'toggleMark':
         applied = editor.commands.toggleMark(step.mark);
         break;
@@ -165,11 +217,11 @@ function run(scenario) {
     }
     const sel = view.state.selection;
     steps.push(step);
-    expect.push({ applied: applied !== false, doc: editor.getJSON(), selection: [sel.anchor, sel.head] });
+    expect.push({ applied: applied !== false, note, doc: editor.getJSON(), selection: [grid(view.state.doc, sel.anchor), grid(view.state.doc, sel.head)] });
   }
   editor.destroy();
   element.remove();
-  return { name: scenario.name, doc: start, steps, expect };
+  return { name: scenario.name, divergent: scenario.divergent ?? null, doc: start, steps, expect };
 }
 
 const out = join(here, 'fixtures');
@@ -178,7 +230,6 @@ mkdirSync(out, { recursive: true });
 let n = 0;
 for (const s of SCENARIOS) {
   const fixture = run(s);
-  if (/[^\x00-\x7f]/.test(JSON.stringify(fixture))) throw new Error(`${s.name}: fixtures must be ASCII`);
   writeFileSync(join(out, `${s.name}.json`), JSON.stringify(fixture, null, 1) + '\n');
   n++;
 }

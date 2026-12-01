@@ -1,5 +1,6 @@
 {
  "name": "split-list-item-empty-last-exits",
+ "divergent": null,
  "doc": {
   "type": "doc",
   "content": [
@@ -51,9 +52,7 @@
     2,
     0
    ],
-   "time": 1009350,
-   "anchor": 13,
-   "head": 13
+   "time": 1009350
   },
   {
    "op": "splitListItem",
@@ -63,6 +62,7 @@
  "expect": [
   {
    "applied": true,
+   "note": "",
    "doc": {
     "type": "doc",
     "content": [
@@ -108,12 +108,19 @@
     ]
    },
    "selection": [
-    13,
-    13
+    [
+     2,
+     0
+    ],
+    [
+     2,
+     0
+    ]
    ]
   },
   {
    "applied": false,
+   "note": "",
    "doc": {
     "type": "doc",
     "content": [
@@ -159,8 +166,14 @@
     ]
    },
    "selection": [
-    13,
-    13
+    [
+     2,
+     0
+    ],
+    [
+     2,
+     0
+    ]
    ]
   }
  ]

@@ -1,5 +1,6 @@
 {
  "name": "bold-over-code-is-noop",
+ "divergent": null,
  "doc": {
   "type": "doc",
   "content": [
@@ -42,9 +43,7 @@
     1,
     4
    ],
-   "time": 1005700,
-   "anchor": 4,
-   "head": 8
+   "time": 1005700
   },
   {
    "op": "toggleMark",
@@ -55,6 +54,7 @@
  "expect": [
   {
    "applied": true,
+   "note": "",
    "doc": {
     "type": "doc",
     "content": [
@@ -87,12 +87,19 @@
     ]
    },
    "selection": [
-    4,
-    8
+    [
+     1,
+     0
+    ],
+    [
+     1,
+     4
+    ]
    ]
   },
   {
    "applied": false,
+   "note": "",
    "doc": {
     "type": "doc",
     "content": [
@@ -125,8 +132,14 @@
     ]
    },
    "selection": [
-    4,
-    8
+    [
+     1,
+     0
+    ],
+    [
+     1,
+     4
+    ]
    ]
   }
  ]
