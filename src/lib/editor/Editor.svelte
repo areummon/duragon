@@ -51,11 +51,17 @@
     let timer: number | undefined;
     let changeTimer: number | undefined;
     let dirty = false;
+    let alive = true;
 
     const save = () => {
       window.clearTimeout(timer);
-      if (dirty) keepWords(id, withoutLastLine(ed.getJSON()));
-      dirty = false;
+      if (dirty) {
+        if (!keepWords(id, withoutLastLine(ed.getJSON()))) {
+          if (alive) timer = window.setTimeout(saveSoon, SAVE_DEBOUNCE);
+          return Promise.resolve();
+        }
+        dirty = false;
+      }
       return storeNote(id);
     };
     // A save that fails is tried again by itself.
@@ -88,6 +94,7 @@
     onReady?.({ editor: ed, findQuote: (quote) => findQuote(ed.state.doc, quote) });
 
     return () => {
+      alive = false;
       window.clearTimeout(changeTimer);
       resetFind();
       registerFlush(null);
