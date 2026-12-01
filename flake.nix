@@ -20,6 +20,7 @@
           packages = with pkgs; [
             (rust-bin.stable."1.100.1".default.override {
               extensions = [ "rustfmt" "clippy" "rust-src" ];
+              targets = [ "x86_64-pc-windows-gnu" "aarch64-apple-darwin" ];
             })
             cargo-tauri
             nodejs pkg-config alsa-lib
