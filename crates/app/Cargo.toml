@@ -1,0 +1,13 @@
+[package]
+name = "duragon-app"
+version = "0.3.0"
+edition = "2021"
+
+[[bin]]
+name = "duragon-app"
+path = "src/main.rs"
+
+[dependencies]
+anyhow = "1"
+duragon-core = { path = "../core" }
+gpui-kit = "0.12"
