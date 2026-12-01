@@ -2,6 +2,9 @@
 //! frozen-snapshot theme cross-fade. Any key toggles light/dark.
 //!
 //! G1_HOLD_T=0.5 freezes the cross-fade at that progress so a live capture is exact.
+//! G1_TOGGLE_MS=<ms> G1_TOGGLES=<n> toggle the theme from a timer, so no key is ever injected.
+//! G1_NO_DROP=1 skips `drop_image` (the leak control). Each toggle logs the GPU memory the
+//! process holds, summed from the drm fdinfo `drm-memory-*` lines.
 
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -57,11 +60,59 @@ struct Fade {
     snapshot: Arc<RenderImage>,
 }
 
+/// Sum of the `drm-memory-*` KiB values over this process's DRM fds (amdgpu/i915 fdinfo).
+fn gpu_kib() -> u64 {
+    let mut total = 0;
+    let Ok(dir) = std::fs::read_dir("/proc/self/fdinfo") else { return 0 };
+    for entry in dir.flatten() {
+        let Ok(text) = std::fs::read_to_string(entry.path()) else { continue };
+        if !text.contains("drm-driver") {
+            continue;
+        }
+        for line in text.lines().filter(|l| l.starts_with("drm-memory-")) {
+            total += line.split_whitespace().nth(1).and_then(|v| v.parse::<u64>().ok()).unwrap_or(0);
+        }
+    }
+    total
+}
+
 struct Demo {
     dark: bool,
     focus: FocusHandle,
     fade: Option<Fade>,
     hold: Option<f32>,
+    no_drop: bool,
+    toggles: u32,
+}
+
+impl Demo {
+    /// Removes the finished snapshot's tile from the sprite atlas; without this every toggle
+    /// leaks one window-sized image.
+    fn end_fade(&mut self, window: &mut Window) {
+        if let Some(fade) = self.fade.take() {
+            if !self.no_drop {
+                window.drop_image(fade.snapshot).ok();
+            }
+        }
+    }
+
+    /// Freezes the frame that is on screen, then flips the palette under it.
+    fn toggle(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.end_fade(window);
+        let snapshot = match window.render_to_image() {
+            // The Linux readback is already BGRA, which is what RenderImage holds: no swap.
+            Ok(bgra) => Some(Arc::new(RenderImage::new(vec![image::Frame::new(bgra)]))),
+            Err(e) => {
+                eprintln!("g1: snapshot failed: {e:#}");
+                None
+            }
+        };
+        self.dark = !self.dark;
+        self.toggles += 1;
+        self.fade = snapshot.map(|snapshot| Fade { start: Instant::now(), snapshot });
+        eprintln!("g1: toggled #{} dark={} gpu_kib={}", self.toggles, self.dark, gpu_kib());
+        cx.notify();
+    }
 }
 
 impl Render for Demo {
@@ -73,7 +124,7 @@ impl Render for Demo {
             1.0 - cubic_bezier(0.77, 0., 0.175, 1.)(t)
         });
         match (&self.fade, alpha, self.hold) {
-            (Some(_), Some(a), None) if a <= 0.0 => self.fade = None,
+            (Some(_), Some(a), None) if a <= 0.0 => self.end_fade(window),
             (Some(_), _, _) => window.request_animation_frame(),
             _ => {}
         }
@@ -104,26 +155,7 @@ impl Render for Demo {
         let root = div()
             .id("root")
             .track_focus(&self.focus)
-            .on_key_down(cx.listener(|this, _: &KeyDownEvent, window, cx| {
-                // Freeze the frame that is on screen, then flip the palette under it.
-                let snapshot = match window.render_to_image() {
-                    Ok(img) => {
-                        let mut bgra = img;
-                        for px in bgra.pixels_mut() {
-                            px.0.swap(0, 2);
-                        }
-                        Some(Arc::new(RenderImage::new(vec![image::Frame::new(bgra)])))
-                    }
-                    Err(e) => {
-                        eprintln!("g1: snapshot failed: {e:#}");
-                        None
-                    }
-                };
-                this.dark = !this.dark;
-                this.fade = snapshot.map(|snapshot| Fade { start: Instant::now(), snapshot });
-                eprintln!("g1: toggled, dark={}", this.dark);
-                cx.notify();
-            }))
+            .on_key_down(cx.listener(|this, _: &KeyDownEvent, window, cx| this.toggle(window, cx)))
             .relative()
             .size_full()
             .bg(rgb(p.bg))
@@ -153,6 +185,9 @@ fn main() {
         }
         return;
     }
+    let toggle_ms = std::env::var("G1_TOGGLE_MS").ok().and_then(|s| s.parse::<u64>().ok());
+    let toggles = std::env::var("G1_TOGGLES").ok().and_then(|s| s.parse::<u32>().ok()).unwrap_or(1);
+    let no_drop = std::env::var_os("G1_NO_DROP").is_some();
     let hold = std::env::var("G1_HOLD_T").ok().and_then(|s| s.parse::<f32>().ok());
     gpui_kit::application().run(move |cx| {
         gpui_kit::init(cx);
@@ -168,7 +203,21 @@ fn main() {
         gpui_kit::open_window(options, cx, |window, cx| {
             let focus = cx.focus_handle();
             window.focus(&focus, cx);
-            cx.new(|_| Demo { dark: false, focus, fade: None, hold })
+            let demo = cx.new(|_| Demo { dark: false, focus, fade: None, hold, no_drop, toggles: 0 });
+            if let Some(ms) = toggle_ms {
+                let weak = demo.downgrade();
+                window
+                    .spawn(cx, async move |cx| {
+                        for _ in 0..toggles {
+                            cx.background_executor().timer(Duration::from_millis(ms)).await;
+                            if weak.update_in(cx, |this, window, cx| this.toggle(window, cx)).is_err() {
+                                break;
+                            }
+                        }
+                    })
+                    .detach();
+            }
+            demo
         })
         .expect("window");
         cx.activate(true);

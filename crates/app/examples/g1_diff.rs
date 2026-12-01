@@ -19,6 +19,10 @@ fn main() {
                     y1 = y1.max(py);
                 }
             }
+            if x1 < x0 {
+                println!("diff bbox empty (images identical)");
+                return;
+            }
             println!("diff bbox x {x0}..={x1} y {y0}..={y1} (w {}, h {})", x1 + 1 - x0, y1 + 1 - y0);
         }
         "fade" => {
