@@ -1,0 +1,295 @@
+{
+ "name": "key-bs-start-middle-item",
+ "divergent": "ListKeymap Backspace (E4): lifts the item out of the list",
+ "doc": {
+  "type": "doc",
+  "content": [
+   {
+    "type": "title",
+    "content": [
+     {
+      "type": "text",
+      "text": "Lists"
+     }
+    ]
+   },
+   {
+    "type": "paragraph",
+    "content": [
+     {
+      "type": "text",
+      "text": "intro"
+     }
+    ]
+   },
+   {
+    "type": "bulletList",
+    "content": [
+     {
+      "type": "listItem",
+      "content": [
+       {
+        "type": "paragraph",
+        "content": [
+         {
+          "type": "text",
+          "text": "one"
+         }
+        ]
+       }
+      ]
+     },
+     {
+      "type": "listItem",
+      "content": [
+       {
+        "type": "paragraph",
+        "content": [
+         {
+          "type": "text",
+          "text": "two"
+         }
+        ]
+       }
+      ]
+     },
+     {
+      "type": "listItem",
+      "content": [
+       {
+        "type": "paragraph",
+        "content": [
+         {
+          "type": "text",
+          "text": "three"
+         }
+        ]
+       }
+      ]
+     }
+    ]
+   },
+   {
+    "type": "paragraph",
+    "content": [
+     {
+      "type": "text",
+      "text": "outro"
+     }
+    ]
+   },
+   {
+    "type": "paragraph"
+   }
+  ]
+ },
+ "steps": [
+  {
+   "op": "select",
+   "at": [
+    3,
+    0
+   ],
+   "time": 1015600
+  },
+  {
+   "op": "key",
+   "key": "Backspace",
+   "time": 1015650
+  }
+ ],
+ "expect": [
+  {
+   "applied": true,
+   "note": "",
+   "doc": {
+    "type": "doc",
+    "content": [
+     {
+      "type": "title",
+      "content": [
+       {
+        "type": "text",
+        "text": "Lists"
+       }
+      ]
+     },
+     {
+      "type": "paragraph",
+      "content": [
+       {
+        "type": "text",
+        "text": "intro"
+       }
+      ]
+     },
+     {
+      "type": "bulletList",
+      "content": [
+       {
+        "type": "listItem",
+        "content": [
+         {
+          "type": "paragraph",
+          "content": [
+           {
+            "type": "text",
+            "text": "one"
+           }
+          ]
+         }
+        ]
+       },
+       {
+        "type": "listItem",
+        "content": [
+         {
+          "type": "paragraph",
+          "content": [
+           {
+            "type": "text",
+            "text": "two"
+           }
+          ]
+         }
+        ]
+       },
+       {
+        "type": "listItem",
+        "content": [
+         {
+          "type": "paragraph",
+          "content": [
+           {
+            "type": "text",
+            "text": "three"
+           }
+          ]
+         }
+        ]
+       }
+      ]
+     },
+     {
+      "type": "paragraph",
+      "content": [
+       {
+        "type": "text",
+        "text": "outro"
+       }
+      ]
+     },
+     {
+      "type": "paragraph"
+     }
+    ]
+   },
+   "selection": [
+    [
+     3,
+     0
+    ],
+    [
+     3,
+     0
+    ]
+   ]
+  },
+  {
+   "applied": true,
+   "note": "keymap",
+   "doc": {
+    "type": "doc",
+    "content": [
+     {
+      "type": "title",
+      "content": [
+       {
+        "type": "text",
+        "text": "Lists"
+       }
+      ]
+     },
+     {
+      "type": "paragraph",
+      "content": [
+       {
+        "type": "text",
+        "text": "intro"
+       }
+      ]
+     },
+     {
+      "type": "bulletList",
+      "content": [
+       {
+        "type": "listItem",
+        "content": [
+         {
+          "type": "paragraph",
+          "content": [
+           {
+            "type": "text",
+            "text": "one"
+           }
+          ]
+         }
+        ]
+       }
+      ]
+     },
+     {
+      "type": "paragraph",
+      "content": [
+       {
+        "type": "text",
+        "text": "two"
+       }
+      ]
+     },
+     {
+      "type": "bulletList",
+      "content": [
+       {
+        "type": "listItem",
+        "content": [
+         {
+          "type": "paragraph",
+          "content": [
+           {
+            "type": "text",
+            "text": "three"
+           }
+          ]
+         }
+        ]
+       }
+      ]
+     },
+     {
+      "type": "paragraph",
+      "content": [
+       {
+        "type": "text",
+        "text": "outro"
+       }
+      ]
+     },
+     {
+      "type": "paragraph"
+     }
+    ]
+   },
+   "selection": [
+    [
+     3,
+     0
+    ],
+    [
+     3,
+     0
+    ]
+   ]
+  }
+ ]
+}

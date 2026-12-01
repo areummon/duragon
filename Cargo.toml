@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/app", "crates/core", "crates/voice", "src-tauri"]
+members = ["crates/app", "crates/core", "crates/editor", "crates/voice", "src-tauri"]
 
 [profile.release]
 lto = "thin"
