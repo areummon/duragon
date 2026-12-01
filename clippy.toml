@@ -1,0 +1,4 @@
+disallowed-methods = [
+    { path = "gpui::AnimationExt::with_animation", reason = "use crate::motion: transition_visual, presence or keyframes, which honour reduced motion" },
+    { path = "gpui::AnimationExt::with_animations", reason = "use crate::motion: transition_visual, presence or keyframes, which honour reduced motion" },
+]

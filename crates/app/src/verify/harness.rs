@@ -3,19 +3,24 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use gpui_kit::{AnyWindowHandle, HeadlessAppContext};
+use duragon_core::model::Appearance;
+use gpui_kit::{px, size, AnyWindowHandle, HeadlessAppContext, Pixels, Size};
 use gpui_wgpu::CosmicTextSystem;
 use serde_json::Value;
 
 use super::drive::{execute, holds, DriveCommand};
 use super::snapshot::{snapshot, AppSnapshot};
 use crate::dirs::DataDirs;
-use crate::fonts;
+use crate::ui::gallery::Gallery;
+use crate::view::Home;
+use crate::{boot, fonts};
 use duragon_core::db::Db;
 
 /// What the notebook holds before the app starts.
 #[derive(Default)]
 pub struct Fixture {
+    /// The stored appearance setting. `None` keeps the default (follow the system, which is light here).
+    pub appearance: Option<Appearance>,
     /// Title and document of each note, oldest first.
     pub notes: Vec<(String, Value)>,
 }
@@ -23,32 +28,55 @@ pub struct Fixture {
 pub struct Harness {
     pub cx: HeadlessAppContext,
     pub dirs: DataDirs,
+    /// The theme in force when the window opened, before anything ran: the first frame's theme.
+    pub first_theme: Arc<crate::theme::Theme>,
     window: AnyWindowHandle,
     // Dropped last: the app writes into the directory until it closes.
     _rt: tokio::runtime::Runtime,
     _tmp: tempfile::TempDir,
 }
 
+/// What the window shows.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Root {
+    App,
+    Gallery,
+}
+
 pub fn launch(fixture: Fixture) -> Harness {
+    launch_with(fixture, Root::App, size(px(boot::MAIN_SIZE.0), px(boot::MAIN_SIZE.1)))
+}
+
+pub fn launch_with(fixture: Fixture, root: Root, window_size: Size<Pixels>) -> Harness {
     let tmp = tempfile::tempdir().expect("temp dir");
     let dirs = DataDirs::resolve(Some(tmp.path().to_path_buf())).expect("data dirs");
     let db = Db::open(&dirs.db()).expect("seed db");
     for (title, doc) in &fixture.notes {
         db.create_note_with_doc(title, doc.clone()).expect("seed note");
     }
+    if let Some(appearance) = fixture.appearance {
+        let mut settings = db.get_settings().expect("settings");
+        settings.appearance = appearance;
+        db.save_settings(&settings).expect("save settings");
+    }
     drop(db);
 
     let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(1).enable_all().build().expect("runtime");
     let text = Arc::new(CosmicTextSystem::new(fonts::SANS));
-    let mut cx = HeadlessAppContext::with_platform(text, Arc::new(()), || gpui_platform::current_headless_renderer());
+    let mut cx = HeadlessAppContext::with_platform(text, Arc::new(gpui_kit::assets::Assets), gpui_platform::current_headless_renderer);
     let handle = rt.handle().clone();
     let boot_dirs = dirs.clone();
-    let window = cx.update(|cx| {
+    let (window, first_theme) = cx.update(|cx| {
         crate::boot::start(cx, &boot_dirs, handle).expect("boot");
-        let (window, _) = crate::boot::open_main_window(cx).expect("window");
-        window
+        let window = match root {
+            Root::App => crate::boot::open_view(cx, window_size, Home::new).expect("window").0,
+            Root::Gallery => crate::boot::open_view(cx, window_size, Gallery::new).expect("window").0,
+        };
+        (window, crate::theme::theme(cx))
     });
-    let mut harness = Harness { cx, dirs, window, _rt: rt, _tmp: tmp };
+    // The baselines are 1x screenshots; the headless window defaults to 2x.
+    cx.simulate_window_scale_factor_change(window, 1.0);
+    let mut harness = Harness { cx, dirs, first_theme, window, _rt: rt, _tmp: tmp };
     harness.settle();
     harness
 }
@@ -103,9 +131,17 @@ impl Harness {
         Db::open(&self.dirs.db()).expect("db")
     }
 
+    /// Draws one frame, so time-keyed motion starts its clock now.
+    pub fn draw(&mut self) -> &mut Self {
+        self.cx.update_window(self.window, |_, window, _| window.refresh()).expect("window");
+        self.cx.capture_screenshot(self.window).expect("frame");
+        self
+    }
+
     /// The window as pixels, for the parity tool and for reading by eye.
     pub fn screenshot(&mut self, path: &std::path::Path) -> anyhow::Result<()> {
         self.settle();
+        self.cx.update_window(self.window, |_, window, _| window.refresh())?;
         self.cx.capture_screenshot(self.window)?.save(path)?;
         Ok(())
     }
@@ -122,7 +158,7 @@ mod tests {
 
     #[test]
     fn boots_on_a_temp_dir_and_lists_the_notes() {
-        let mut h = launch(Fixture { notes: vec![("First".into(), doc("a")), ("Second".into(), doc("b"))] });
+        let mut h = launch(Fixture { notes: vec![("First".into(), doc("a")), ("Second".into(), doc("b"))], ..Fixture::default() });
         let snap = h.snapshot();
         assert!(snap.ready, "{snap:?}");
         let mut titles: Vec<_> = snap.notes.iter().map(|n| n.title.as_str()).collect();
@@ -161,5 +197,89 @@ mod tests {
             (m.settings.read(cx).value().about_you.clone(), m.voice.read(cx).level)
         });
         assert_eq!((about.as_str(), level), ("I like boats", 0.5));
+    }
+}
+
+/// An app with the kit, fonts and theme but no notebook, for tests of one component or one motion.
+pub fn bare() -> HeadlessAppContext {
+    let text = Arc::new(CosmicTextSystem::new(fonts::SANS));
+    let mut cx = HeadlessAppContext::with_platform(text, Arc::new(gpui_kit::assets::Assets), gpui_platform::current_headless_renderer);
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        fonts::register(cx).expect("fonts");
+        crate::theme::install(cx, crate::theme::ThemeInputs::default());
+    });
+    cx
+}
+
+#[cfg(test)]
+mod theme_tests {
+    use super::*;
+    use crate::theme::{self, ThemeState};
+
+    fn state(h: &mut Harness) -> (bool, bool, bool) {
+        h.cx.update(|cx| {
+            let s = cx.global::<ThemeState>();
+            (s.current().dark, s.current().switching, s.fading_from().is_some())
+        })
+    }
+
+    #[test]
+    fn stored_dark_settings_show_dark_on_frame_one_without_a_fade() {
+        let mut h = launch(Fixture { appearance: Some(Appearance::Dark), ..Fixture::default() });
+        assert!(h.first_theme.dark, "the theme when the window opened is the stored one");
+        assert!(!h.first_theme.switching);
+        assert_eq!(state(&mut h), (true, false, false), "loading the settings is not a switch");
+        h.advance(Duration::from_millis(500));
+        assert_eq!(state(&mut h), (true, false, false));
+    }
+
+    #[test]
+    fn a_switch_sets_switching_and_keeps_the_old_theme_until_it_ends() {
+        let mut h = launch(Fixture::default());
+        assert_eq!(state(&mut h), (false, false, false));
+        h.cx.update(|cx| theme::update_inputs(cx, |i| i.appearance = Appearance::Dark));
+        assert_eq!(state(&mut h), (true, true, true));
+        h.advance(Duration::from_millis(theme::SWITCH_MS - 10));
+        assert_eq!(state(&mut h), (true, true, true), "still switching before the end");
+        h.advance(Duration::from_millis(20));
+        assert_eq!(state(&mut h), (true, false, false));
+    }
+
+    #[test]
+    fn a_second_switch_is_not_ended_by_the_first_ones_timer() {
+        let mut h = launch(Fixture::default());
+        h.cx.update(|cx| theme::update_inputs(cx, |i| i.appearance = Appearance::Dark));
+        h.advance(Duration::from_millis(200));
+        h.cx.update(|cx| theme::update_inputs(cx, |i| i.appearance = Appearance::Light));
+        h.advance(Duration::from_millis(100));
+        assert_eq!(state(&mut h), (false, true, true), "the first timer fired at 250ms and must not end the second");
+        h.advance(Duration::from_millis(200));
+        assert_eq!(state(&mut h), (false, false, false));
+    }
+
+    #[test]
+    fn run_async_awaits_a_tokio_only_future() {
+        let mut h = launch(Fixture::default());
+        let got = std::rc::Rc::new(std::cell::Cell::new(None));
+        h.cx.allow_parking();
+        h.cx.update(|cx| {
+            let task = crate::services::Services::run_async(cx, |_| {
+                Box::pin(async {
+                    tokio::time::sleep(Duration::from_millis(5)).await;
+                    Ok(7)
+                })
+            });
+            let got = got.clone();
+            cx.spawn(async move |_| got.set(task.await.ok())).detach();
+        });
+        for _ in 0..200 {
+            h.cx.run_until_parked();
+            if got.get().is_some() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert_eq!(got.get(), Some(7));
     }
 }
