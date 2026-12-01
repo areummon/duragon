@@ -99,9 +99,8 @@ impl Demo {
     /// Freezes the frame that is on screen, then flips the palette under it.
     fn toggle(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.end_fade(window);
-        let snapshot = match window.render_to_image() {
-            // The Linux readback is already BGRA, which is what RenderImage holds: no swap.
-            Ok(bgra) => Some(Arc::new(RenderImage::new(vec![image::Frame::new(bgra)]))),
+        let snapshot = match window.snapshot_frame() {
+            Ok(snapshot) => Some(snapshot),
             Err(e) => {
                 eprintln!("g1: snapshot failed: {e:#}");
                 None

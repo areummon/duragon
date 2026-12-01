@@ -40,7 +40,7 @@ pub fn launch(fixture: Fixture) -> Harness {
 
     let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(1).enable_all().build().expect("runtime");
     let text = Arc::new(CosmicTextSystem::new(fonts::SANS));
-    let mut cx = HeadlessAppContext::with_platform(text, Arc::new(()), || gpui_platform::current_headless_renderer());
+    let mut cx = HeadlessAppContext::with_platform(text, Arc::new(()), gpui_platform::current_headless_renderer);
     let handle = rt.handle().clone();
     let boot_dirs = dirs.clone();
     let window = cx.update(|cx| {
