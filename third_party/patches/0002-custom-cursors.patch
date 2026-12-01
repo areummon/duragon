@@ -1,0 +1,669 @@
+diff -ruN b/gpui-pre/src/app.rs c/gpui-pre/src/app.rs
+--- b/gpui-pre/src/app.rs
++++ c/gpui-pre/src/app.rs
+@@ -3165,6 +3165,13 @@
+         self.active_drag.as_ref().and_then(|drag| drag.cursor_style)
+     }
+ 
++    /// Registers the images behind `CursorStyle::Custom(id)`, one per display scale (1x and 2x),
++    /// each with its own hotspot. Register before the style is first requested; an id that is
++    /// already shown keeps its old image until the cursor style next changes.
++    pub fn register_cursor(&self, id: u16, variants: Vec<crate::CursorVariant>) {
++        crate::register_custom_cursor(id, variants);
++    }
++
+     /// Stops active drag and clears any related effects.
+     pub fn stop_active_drag(&mut self, window: &mut Window) -> bool {
+         if self.active_drag.is_some() {
+diff -ruN b/gpui-pre/src/platform.rs c/gpui-pre/src/platform.rs
+--- b/gpui-pre/src/platform.rs
++++ c/gpui-pre/src/platform.rs
+@@ -3192,6 +3192,67 @@
+     /// A cursor indicating that the operation will result in a context menu
+     /// corresponds to the CSS cursor value `context-menu`
+     ContextualMenu,
++
++    /// A cursor drawn from an image registered with [`App::register_cursor`].
++    /// Platforms that cannot show custom cursors fall back to the arrow.
++    Custom(u16),
++}
++
++/// One bitmap of a custom cursor: straight (non-premultiplied) RGBA pixels, drawn for a
++/// display scale factor of `scale`, with the hotspot in that bitmap's own pixels.
++#[derive(Clone, Debug)]
++pub struct CursorVariant {
++    /// The display scale this bitmap is drawn for, usually 1 or 2.
++    pub scale: u32,
++    /// The cursor pixels, straight alpha.
++    pub image: Arc<RgbaImage>,
++    /// The pixel inside `image` that sits on the pointer position.
++    pub hotspot: (u32, u32),
++}
++
++/// A custom cursor as registered with [`App::register_cursor`].
++#[derive(Debug)]
++pub struct CustomCursor {
++    /// Unique per registration. Platform caches key on it, so re-registering an id
++    /// replaces the cursor.
++    pub serial: u64,
++    /// The bitmaps, sorted by ascending `scale`. Never empty.
++    pub variants: Vec<CursorVariant>,
++}
++
++impl CustomCursor {
++    /// The smallest variant drawn for at least `scale`, or the largest one if none is.
++    pub fn variant_for_scale(&self, scale: f32) -> &CursorVariant {
++        self.variants
++            .iter()
++            .find(|variant| variant.scale as f32 >= scale)
++            .unwrap_or_else(|| self.variants.last().expect("custom cursor has a variant"))
++    }
++}
++
++static CUSTOM_CURSORS: std::sync::Mutex<Option<FxHashMap<u16, Arc<CustomCursor>>>> =
++    std::sync::Mutex::new(None);
++static CUSTOM_CURSOR_SERIAL: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
++
++/// Registers `variants` as the image behind `CursorStyle::Custom(id)`. Platform backends
++/// read it back with [`custom_cursor`] when the style is applied.
++pub fn register_custom_cursor(id: u16, mut variants: Vec<CursorVariant>) {
++    assert!(
++        !variants.is_empty(),
++        "a custom cursor needs at least one image"
++    );
++    variants.sort_by_key(|variant| variant.scale);
++    let serial = CUSTOM_CURSOR_SERIAL.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
++    CUSTOM_CURSORS
++        .lock()
++        .unwrap()
++        .get_or_insert_with(Default::default)
++        .insert(id, Arc::new(CustomCursor { serial, variants }));
++}
++
++/// The cursor registered for `id`, if any.
++pub fn custom_cursor(id: u16) -> Option<Arc<CustomCursor>> {
++    CUSTOM_CURSORS.lock().unwrap().as_ref()?.get(&id).cloned()
+ }
+ 
+ /// A clipboard item that should be copied to the clipboard
+diff -ruN b/gpui-pre-linux/src/linux/platform.rs c/gpui-pre-linux/src/linux/platform.rs
+--- b/gpui-pre-linux/src/linux/platform.rs
++++ c/gpui-pre-linux/src/linux/platform.rs
+@@ -1398,6 +1398,8 @@
+         CursorStyle::DragLink => &["alias"],
+         CursorStyle::DragCopy => &["copy"],
+         CursorStyle::ContextualMenu => &["context-menu"],
++        // Custom cursors are drawn from their own image; this is the fallback.
++        CursorStyle::Custom(_) => &[DEFAULT_CURSOR_ICON_NAME],
+     }
+ }
+ 
+diff -ruN b/gpui-pre-linux/src/linux/wayland/client.rs c/gpui-pre-linux/src/linux/wayland/client.rs
+--- b/gpui-pre-linux/src/linux/wayland/client.rs
++++ c/gpui-pre-linux/src/linux/wayland/client.rs
+@@ -825,6 +825,32 @@
+ }
+ 
+ impl WaylandClientState {
++    /// Applies `style` to the pointer. Named shapes go through cursor-shape-v1 when the compositor
++    /// offers it; custom images, and compositors without cursor-shape, need a cursor surface.
++    fn apply_cursor_style(&mut self, serial: u32, style: CursorStyle) {
++        if !matches!(style, CursorStyle::Custom(_))
++            && let Some(cursor_shape_device) = &self.cursor_shape_device
++        {
++            cursor_shape_device.set_shape(serial, to_shape(style));
++            return;
++        }
++        let (Some(wl_pointer), Some(window)) =
++            (self.wl_pointer.clone(), self.mouse_focused_window.clone())
++        else {
++            return;
++        };
++        let scale = window.primary_output_scale();
++        match style {
++            CursorStyle::Custom(id) => self.cursor.set_custom(&wl_pointer, serial, id, scale),
++            _ => self.cursor.set_icon(
++                &wl_pointer,
++                serial,
++                cursor_style_to_icon_names(style),
++                scale,
++            ),
++        }
++    }
++
+     fn hide_cursor_until_mouse_moves(&mut self) {
+         if self.cursor_hidden_window.is_some() {
+             return;
+@@ -850,31 +876,18 @@
+             return;
+         };
+         let serial = self.serial_tracker.get(SerialKind::MouseEnter);
+-        if let Some(cursor_shape_device) = &self.cursor_shape_device {
+-            cursor_shape_device.set_shape(serial.as_raw(), to_shape(style));
++        if self.cursor_shape_device.is_some() && !matches!(style, CursorStyle::Custom(_)) {
++            self.apply_cursor_style(serial.as_raw(), style);
+             return;
+         }
+-        let Some(focused_window) = self.mouse_focused_window.clone() else {
+-            log::warn!(
+-                "wayland: no focused surface to restore cursor style {:?} after hide; cursor may stay invisible",
+-                style
+-            );
+-            return;
+-        };
+-        let Some(wl_pointer) = self.wl_pointer.clone() else {
++        if self.mouse_focused_window.is_none() || self.wl_pointer.is_none() {
+             log::warn!(
+-                "wayland: no wl_pointer to restore cursor style {:?} after hide; cursor may stay invisible",
++                "wayland: no focused surface or wl_pointer to restore cursor style {:?} after hide; cursor may stay invisible",
+                 style
+             );
+             return;
+-        };
+-        let scale = focused_window.primary_output_scale();
+-        self.cursor.set_icon(
+-            &wl_pointer,
+-            serial.as_raw(),
+-            cursor_style_to_icon_names(style),
+-            scale,
+-        );
++        }
++        self.apply_cursor_style(serial.as_raw(), style);
+     }
+ }
+ 
+@@ -1394,22 +1407,7 @@
+         }
+ 
+         let serial = state.serial_tracker.get(SerialKind::MouseEnter);
+-        if let Some(cursor_shape_device) = &state.cursor_shape_device {
+-            cursor_shape_device.set_shape(serial.as_raw(), to_shape(style));
+-        } else if let Some(focused_window) = &state.mouse_focused_window {
+-            // cursor-shape-v1 isn't supported, set the cursor using a surface.
+-            let wl_pointer = state
+-                .wl_pointer
+-                .clone()
+-                .expect("window is focused by pointer");
+-            let scale = focused_window.primary_output_scale();
+-            state.cursor.set_icon(
+-                &wl_pointer,
+-                serial.as_raw(),
+-                cursor_style_to_icon_names(style),
+-                scale,
+-            );
+-        }
++        state.apply_cursor_style(serial.as_raw(), style);
+     }
+ 
+     pub(crate) fn hide_cursor_until_mouse_moves(&self) {
+@@ -2381,7 +2379,7 @@
+ impl Dispatch<wl_pointer::WlPointer, ()> for WaylandClientStatePtr {
+     fn event(
+         this: &mut Self,
+-        wl_pointer: &wl_pointer::WlPointer,
++        _wl_pointer: &wl_pointer::WlPointer,
+         event: wl_pointer::Event,
+         _: &(),
+         _: &Connection,
+@@ -2409,17 +2407,7 @@
+                     state.enter_token = None;
+                     state.restore_cursor_after_hide();
+                     if let Some(style) = state.cursor_style {
+-                        if let Some(cursor_shape_device) = &state.cursor_shape_device {
+-                            cursor_shape_device.set_shape(serial, to_shape(style));
+-                        } else {
+-                            let scale = window.primary_output_scale();
+-                            state.cursor.set_icon(
+-                                wl_pointer,
+-                                serial,
+-                                cursor_style_to_icon_names(style),
+-                                scale,
+-                            );
+-                        }
++                        state.apply_cursor_style(serial, style);
+                     }
+                     let modifiers = state.modifiers;
+                     drop(state);
+@@ -2468,23 +2456,7 @@
+                             let serial = state.serial_tracker.get(SerialKind::MouseEnter);
+                             state.cursor_style = Some(default_style);
+ 
+-                            if let Some(cursor_shape_device) = &state.cursor_shape_device {
+-                                cursor_shape_device
+-                                    .set_shape(serial.as_raw(), to_shape(default_style));
+-                            } else {
+-                                // cursor-shape-v1 isn't supported, set the cursor using a surface.
+-                                let wl_pointer = state
+-                                    .wl_pointer
+-                                    .clone()
+-                                    .expect("window is focused by pointer");
+-                                let scale = window.primary_output_scale();
+-                                state.cursor.set_icon(
+-                                    &wl_pointer,
+-                                    serial.as_raw(),
+-                                    cursor_style_to_icon_names(default_style),
+-                                    scale,
+-                                );
+-                            }
++                            state.apply_cursor_style(serial.as_raw(), default_style);
+                         }
+                     }
+                     if state
+diff -ruN b/gpui-pre-linux/src/linux/wayland/cursor.rs c/gpui-pre-linux/src/linux/wayland/cursor.rs
+--- b/gpui-pre-linux/src/linux/wayland/cursor.rs
++++ c/gpui-pre-linux/src/linux/wayland/cursor.rs
+@@ -3,9 +3,15 @@
+ use anyhow::{Context as _, anyhow};
+ use gpui_util::ResultExt;
+ 
+-use wayland_client::Connection;
++use std::collections::HashMap;
++use std::io::Write as _;
++use std::os::fd::{AsFd as _, FromRawFd as _, OwnedFd};
++
++use super::WaylandClientStatePtr;
++use wayland_client::protocol::wl_buffer::WlBuffer;
+ use wayland_client::protocol::wl_surface::WlSurface;
+ use wayland_client::protocol::{wl_pointer::WlPointer, wl_shm::WlShm};
++use wayland_client::{Connection, QueueHandle};
+ use wayland_cursor::{CursorImageBuffer, CursorTheme};
+ 
+ pub(crate) struct Cursor {
+@@ -15,6 +21,9 @@
+     surface: WlSurface,
+     shm: WlShm,
+     connection: Connection,
++    qh: QueueHandle<WaylandClientStatePtr>,
++    /// shm buffers for custom cursors, by registration serial.
++    custom_buffers: HashMap<u64, WlBuffer>,
+ }
+ 
+ pub(crate) struct LoadedTheme {
+@@ -25,6 +34,9 @@
+ 
+ impl Drop for Cursor {
+     fn drop(&mut self) {
++        for (_, buffer) in self.custom_buffers.drain() {
++            buffer.destroy();
++        }
+         self.loaded_theme.take();
+         self.surface.destroy();
+     }
+@@ -39,6 +51,8 @@
+             surface: globals.compositor.create_surface(&globals.qh, ()),
+             shm: globals.shm.clone(),
+             connection: connection.clone(),
++            qh: globals.qh.clone(),
++            custom_buffers: HashMap::new(),
+         };
+         this.set_theme_internal(None);
+         this
+@@ -150,3 +164,75 @@
+         self.surface.commit();
+     }
+ }
++
++impl Cursor {
++    /// Shows the image registered for `CursorStyle::Custom(id)` by attaching an shm buffer to
++    /// the cursor surface. Named shapes (`wp_cursor_shape_v1`) cannot carry an image, so this
++    /// path is taken even when the compositor offers cursor-shape.
++    pub fn set_custom(&mut self, wl_pointer: &WlPointer, serial_id: u32, id: u16, scale: i32) {
++        let Some(custom) = gpui::custom_cursor(id) else {
++            log::warn!("Wayland: custom cursor {id} is not registered");
++            return;
++        };
++        let variant = custom.variant_for_scale(scale as f32);
++        let (width, height) = variant.image.dimensions();
++        if !self.custom_buffers.contains_key(&custom.serial) {
++            match self.create_custom_buffer(variant) {
++                Ok(buffer) => {
++                    self.custom_buffers.insert(custom.serial, buffer);
++                }
++                Err(error) => {
++                    log::warn!("Wayland: failed to create custom cursor buffer: {error:#}");
++                    return;
++                }
++            }
++        }
++        let buffer = &self.custom_buffers[&custom.serial];
++        let buffer_scale = variant.scale as i32;
++        self.surface.set_buffer_scale(buffer_scale);
++        wl_pointer.set_cursor(
++            serial_id,
++            Some(&self.surface),
++            variant.hotspot.0 as i32 / buffer_scale,
++            variant.hotspot.1 as i32 / buffer_scale,
++        );
++        self.surface.attach(Some(buffer), 0, 0);
++        self.surface
++            .damage_buffer(0, 0, width as i32, height as i32);
++        self.surface.commit();
++    }
++
++    fn create_custom_buffer(&self, variant: &gpui::CursorVariant) -> anyhow::Result<WlBuffer> {
++        let (width, height) = variant.image.dimensions();
++        // wl_shm ARGB8888 is premultiplied, little-endian: B, G, R, A in memory.
++        let mut data = Vec::with_capacity((width * height * 4) as usize);
++        for pixel in variant.image.pixels() {
++            let [r, g, b, a] = pixel.0;
++            let premultiply = |c: u8| ((c as u32 * a as u32 + 127) / 255) as u8;
++            data.extend_from_slice(&[premultiply(b), premultiply(g), premultiply(r), a]);
++        }
++        let fd = unsafe { libc::memfd_create(c"gpui-cursor".as_ptr(), libc::MFD_CLOEXEC) };
++        anyhow::ensure!(
++            fd >= 0,
++            "memfd_create failed: {}",
++            std::io::Error::last_os_error()
++        );
++        let fd = unsafe { OwnedFd::from_raw_fd(fd) };
++        std::fs::File::from(fd.try_clone()?).write_all(&data)?;
++        let pool = self
++            .shm
++            .create_pool(fd.as_fd(), data.len() as i32, &self.qh, ());
++        let buffer = pool.create_buffer(
++            0,
++            width as i32,
++            height as i32,
++            (width * 4) as i32,
++            wayland_client::protocol::wl_shm::Format::Argb8888,
++            &self.qh,
++            (),
++        );
++        // The buffer keeps the memory alive; the pool is no longer needed.
++        pool.destroy();
++        Ok(buffer)
++    }
++}
+diff -ruN b/gpui-pre-linux/src/linux/wayland.rs c/gpui-pre-linux/src/linux/wayland.rs
+--- b/gpui-pre-linux/src/linux/wayland.rs
++++ c/gpui-pre-linux/src/linux/wayland.rs
+@@ -38,5 +38,7 @@
+         CursorStyle::DragLink => Shape::Alias,
+         CursorStyle::DragCopy => Shape::Copy,
+         CursorStyle::ContextualMenu => Shape::ContextMenu,
++        // Named shapes cannot carry an image; custom cursors never reach this.
++        CursorStyle::Custom(_) => Shape::Default,
+     }
+ }
+diff -ruN b/gpui-pre-linux/src/linux/x11/client.rs c/gpui-pre-linux/src/linux/x11/client.rs
+--- b/gpui-pre-linux/src/linux/x11/client.rs
++++ c/gpui-pre-linux/src/linux/x11/client.rs
+@@ -2098,6 +2098,23 @@
+             return *cursor;
+         }
+ 
++        if let CursorStyle::Custom(id) = style {
++            let cursor = gpui::custom_cursor(id).and_then(|custom| {
++                create_custom_cursor(
++                    &self.xcb_connection,
++                    custom.variant_for_scale(self.scale_factor),
++                )
++                .context("X11: error creating custom cursor")
++                .log_err()
++            });
++            let cursor = match cursor {
++                Some(cursor) => Some(cursor),
++                None => return self.get_cursor_icon(CursorStyle::Arrow),
++            };
++            self.cursor_cache.insert(style, cursor);
++            return cursor;
++        }
++
+         let result = 'outer: {
+             let mut errors = String::new();
+             let cursor_icon_names = cursor_style_to_icon_names(style);
+@@ -2599,6 +2616,67 @@
+     }
+ }
+ 
++/// Builds an X cursor from straight-alpha RGBA pixels: an ARGB32 pixmap wrapped in a render
++/// picture, which `render::create_cursor` copies, so the temporaries are freed again.
++fn create_custom_cursor(
++    connection: &XCBConnection,
++    variant: &gpui::CursorVariant,
++) -> anyhow::Result<xproto::Cursor> {
++    use x11rb::protocol::render::ConnectionExt as _;
++    let (width, height) = variant.image.dimensions();
++    let root = connection.setup().roots[0].root;
++    let formats = connection.render_query_pict_formats()?.reply()?;
++    let argb32 = formats
++        .formats
++        .iter()
++        .find(|f| {
++            f.type_ == render::PictType::DIRECT
++                && f.depth == 32
++                && f.direct.alpha_mask == 0xff
++                && f.direct.alpha_shift == 24
++                && f.direct.red_shift == 16
++        })
++        .context("X11: no ARGB32 render picture format")?
++        .id;
++    // ARGB32 is premultiplied, little-endian: B, G, R, A in memory.
++    let mut data = Vec::with_capacity((width * height * 4) as usize);
++    for pixel in variant.image.pixels() {
++        let [r, g, b, a] = pixel.0;
++        let premultiply = |c: u8| ((c as u32 * a as u32 + 127) / 255) as u8;
++        data.extend_from_slice(&[premultiply(b), premultiply(g), premultiply(r), a]);
++    }
++    let pixmap = connection.generate_id()?;
++    connection.create_pixmap(32, pixmap, root, width as u16, height as u16)?;
++    let gc = connection.generate_id()?;
++    connection.create_gc(gc, pixmap, &xproto::CreateGCAux::new())?;
++    connection.put_image(
++        xproto::ImageFormat::Z_PIXMAP,
++        pixmap,
++        gc,
++        width as u16,
++        height as u16,
++        0,
++        0,
++        0,
++        32,
++        &data,
++    )?;
++    let picture = connection.generate_id()?;
++    connection.render_create_picture(picture, pixmap, argb32, &render::CreatePictureAux::new())?;
++    let cursor = connection.generate_id()?;
++    connection.render_create_cursor(
++        cursor,
++        picture,
++        variant.hotspot.0 as u16,
++        variant.hotspot.1 as u16,
++    )?;
++    connection.render_free_picture(picture)?;
++    connection.free_gc(gc)?;
++    connection.free_pixmap(pixmap)?;
++    xcb_flush(connection);
++    Ok(cursor)
++}
++
+ fn create_invisible_cursor(
+     connection: &XCBConnection,
+ ) -> anyhow::Result<crate::linux::x11::client::xproto::Cursor> {
+diff -ruN b/gpui-pre-macos/src/window.rs c/gpui-pre-macos/src/window.rs
+--- b/gpui-pre-macos/src/window.rs
++++ c/gpui-pre-macos/src/window.rs
+@@ -2766,6 +2766,80 @@
+ /// # Safety
+ ///
+ /// Must be called on the AppKit main thread.
++/// Builds (once per registration) an `NSCursor` from the image registered for `id`: one
++/// `NSImage` holding a bitmap rep per variant, so AppKit picks the 1x or 2x pixels itself.
++/// The cursor is never released; custom cursors live for the whole run.
++unsafe fn custom_native_cursor(id: u16) -> *mut AnyObject {
++    static CACHE: Mutex<Option<std::collections::HashMap<u64, usize>>> = Mutex::new(None);
++    // SAFETY: called on the AppKit main thread; every receiver is a class or an object that
++    // was just created here. The bitmap rep owns `bytesPerRow * height` writable bytes.
++    unsafe {
++        let Some(custom) = gpui::custom_cursor(id) else {
++            return msg_send![class!(NSCursor), arrowCursor];
++        };
++        let mut cache = CACHE.lock();
++        let cache = cache.get_or_insert_with(Default::default);
++        if let Some(&cursor) = cache.get(&custom.serial) {
++            return cursor as *mut AnyObject;
++        }
++        // Point size and hotspot come from the first (smallest) variant.
++        let base = &custom.variants[0];
++        let base_scale = base.scale as f64;
++        let (base_width, base_height) = base.image.dimensions();
++        let image: *mut AnyObject = msg_send![class!(NSImage), alloc];
++        let image: *mut AnyObject = msg_send![
++            image,
++            initWithSize: NSSize::new(base_width as f64 / base_scale, base_height as f64 / base_scale)
++        ];
++        for variant in &custom.variants {
++            let (width, height) = variant.image.dimensions();
++            let color_space = NSString::from_str("NSDeviceRGBColorSpace");
++            let rep: *mut AnyObject = msg_send![class!(NSBitmapImageRep), alloc];
++            let rep: *mut AnyObject = msg_send![
++                rep,
++                initWithBitmapDataPlanes: std::ptr::null_mut::<*mut u8>(),
++                pixelsWide: width as NSInteger,
++                pixelsHigh: height as NSInteger,
++                bitsPerSample: 8 as NSInteger,
++                samplesPerPixel: 4 as NSInteger,
++                hasAlpha: Bool::YES,
++                isPlanar: Bool::NO,
++                colorSpaceName: &*color_space,
++                bytesPerRow: 0 as NSInteger,
++                bitsPerPixel: 0 as NSInteger
++            ];
++            let data: *mut u8 = msg_send![rep, bitmapData];
++            let bytes_per_row: NSInteger = msg_send![rep, bytesPerRow];
++            for (y, row) in variant.image.rows().enumerate() {
++                for (x, pixel) in row.enumerate() {
++                    // The default bitmap format is premultiplied RGBA.
++                    let [r, g, b, a] = pixel.0;
++                    let premultiply = |c: u8| ((c as u32 * a as u32 + 127) / 255) as u8;
++                    let at = data.add(y * bytes_per_row as usize + x * 4);
++                    at.copy_from_nonoverlapping(
++                        [premultiply(r), premultiply(g), premultiply(b), a].as_ptr(),
++                        4,
++                    );
++                }
++            }
++            let scale = variant.scale as f64;
++            let _: () =
++                msg_send![rep, setSize: NSSize::new(width as f64 / scale, height as f64 / scale)];
++            let _: () = msg_send![image, addRepresentation: rep];
++            let _: () = msg_send![rep, release];
++        }
++        let cursor: *mut AnyObject = msg_send![class!(NSCursor), alloc];
++        let cursor: *mut AnyObject = msg_send![
++            cursor,
++            initWithImage: image,
++            hotSpot: NSPoint::new(base.hotspot.0 as f64 / base_scale, base.hotspot.1 as f64 / base_scale)
++        ];
++        let _: () = msg_send![image, release];
++        cache.insert(custom.serial, cursor as usize);
++        cursor
++    }
++}
++
+ pub(crate) unsafe fn native_cursor(style: CursorStyle) -> *mut AnyObject {
+     // SAFETY: Each selector is an `NSCursor` class method returning a cursor.
+     unsafe {
+@@ -2803,6 +2877,7 @@
+             CursorStyle::DragLink => msg_send![class!(NSCursor), dragLinkCursor],
+             CursorStyle::DragCopy => msg_send![class!(NSCursor), dragCopyCursor],
+             CursorStyle::ContextualMenu => msg_send![class!(NSCursor), contextualMenuCursor],
++            CursorStyle::Custom(id) => custom_native_cursor(id),
+         }
+     }
+ }
+diff -ruN b/gpui-pre-windows/src/util.rs c/gpui-pre-windows/src/util.rs
+--- b/gpui-pre-windows/src/util.rs
++++ c/gpui-pre-windows/src/util.rs
+@@ -86,6 +86,81 @@
+     format!("zed:url={}", url)
+ }
+ 
++/// Builds (once per registration) an `HCURSOR` from the image registered for `id`: a 32-bit
++/// straight-alpha DIB wrapped by `CreateIconIndirect`. The variant is picked from the system DPI.
++fn load_custom_cursor(id: u16) -> Option<HCURSOR> {
++    use std::{collections::HashMap, sync::Mutex};
++    use windows::Win32::{
++        Graphics::Gdi::{
++            BI_RGB, BITMAPINFO, BITMAPINFOHEADER, CreateBitmap, CreateDIBSection, DIB_RGB_COLORS,
++            DeleteObject, GetDC, ReleaseDC,
++        },
++        UI::{
++            HiDpi::GetDpiForSystem,
++            WindowsAndMessaging::{CreateIconIndirect, ICONINFO},
++        },
++    };
++    static CACHE: Mutex<Option<HashMap<u64, isize>>> = Mutex::new(None);
++    let custom = gpui::custom_cursor(id)?;
++    let mut cache = CACHE.lock().ok()?;
++    let cache = cache.get_or_insert_with(Default::default);
++    if let Some(&handle) = cache.get(&custom.serial) {
++        return Some(HCURSOR(handle as _));
++    }
++    let variant = custom.variant_for_scale(unsafe { GetDpiForSystem() } as f32 / 96.0);
++    let (width, height) = variant.image.dimensions();
++    let header = BITMAPINFOHEADER {
++        biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
++        biWidth: width as i32,
++        biHeight: -(height as i32), // top-down
++        biPlanes: 1,
++        biBitCount: 32,
++        biCompression: BI_RGB.0,
++        ..Default::default()
++    };
++    let info = BITMAPINFO {
++        bmiHeader: header,
++        ..Default::default()
++    };
++    // SAFETY: the DIB section owns `width * height * 4` bytes, which we fill before use;
++    // the bitmaps are deleted once `CreateIconIndirect` has copied them.
++    let handle = unsafe {
++        let mut bits = std::ptr::null_mut();
++        let hdc = GetDC(None);
++        let color =
++            CreateDIBSection(Some(hdc), &info, DIB_RGB_COLORS, &mut bits, None, 0).log_err();
++        ReleaseDC(None, hdc);
++        let color = color?;
++        let pixels = std::slice::from_raw_parts_mut(bits as *mut u8, (width * height * 4) as usize);
++        for (dst, src) in pixels.chunks_exact_mut(4).zip(variant.image.pixels()) {
++            let [r, g, b, a] = src.0;
++            dst.copy_from_slice(&[b, g, r, a]);
++        }
++        // The 1-bit AND mask is ignored for 32-bit alpha cursors, but must be a real bitmap.
++        let mask_bytes = vec![0u8; (width as usize).div_ceil(16) * 2 * height as usize];
++        let mask = CreateBitmap(
++            width as i32,
++            height as i32,
++            1,
++            1,
++            Some(mask_bytes.as_ptr().cast()),
++        );
++        let icon = CreateIconIndirect(&ICONINFO {
++            fIcon: false.into(),
++            xHotspot: variant.hotspot.0,
++            yHotspot: variant.hotspot.1,
++            hbmMask: mask,
++            hbmColor: color,
++        })
++        .log_err();
++        let _ = DeleteObject(color.into());
++        let _ = DeleteObject(mask.into());
++        icon?
++    };
++    cache.insert(custom.serial, handle.0 as isize);
++    Some(HCURSOR(handle.0))
++}
++
+ pub(crate) fn load_cursor(style: CursorStyle) -> Option<HCURSOR> {
+     static ARROW: OnceLock<SafeCursor> = OnceLock::new();
+     static IBEAM: OnceLock<SafeCursor> = OnceLock::new();
+@@ -96,6 +171,9 @@
+     static SIZENWSE: OnceLock<SafeCursor> = OnceLock::new();
+     static SIZENESW: OnceLock<SafeCursor> = OnceLock::new();
+     static NO: OnceLock<SafeCursor> = OnceLock::new();
++    if let CursorStyle::Custom(id) = style {
++        return load_custom_cursor(id).or_else(|| load_cursor(CursorStyle::Arrow));
++    }
+     let (lock, name) = match style {
+         CursorStyle::IBeam | CursorStyle::IBeamCursorForVerticalLayout => (&IBEAM, IDC_IBEAM),
+         CursorStyle::Crosshair => (&CROSS, IDC_CROSS),
