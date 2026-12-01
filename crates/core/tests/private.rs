@@ -6,7 +6,7 @@ use common::fixture;
 use duragon_core::ai::notes_mcp::NotesSearch;
 use duragon_core::ai::search::SearchClient;
 use duragon_core::ai::{notes_mcp, run_ai, AiRequest, WebAccess};
-use duragon_core::credentials::{self, CredentialsStore};
+use duragon_core::credentials;
 use duragon_core::db::Db;
 use duragon_core::model::*;
 use serde_json::{json, Value};
@@ -210,9 +210,7 @@ async fn malformed_provider_base_urls_are_rejected_at_save_and_call() {
         "file:///etc/passwd",
     ];
 
-    let dir = tempfile::tempdir().unwrap();
     let db = Db::open_in_memory().unwrap();
-    let _store = CredentialsStore::new(dir.path().join("credentials.json"));
 
     for bad in bad_urls {
         for kind in [ProviderKind::OpenAi, ProviderKind::Ollama] {

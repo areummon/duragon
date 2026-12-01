@@ -211,7 +211,7 @@ pub async fn serve_with_web_async(
             Err(e) => Some(error(Value::Null, -32700, &format!("parse error: {e}"))),
         };
         if let Some(reply) = reply {
-            writeln!(output, "{reply}")?;
+            writeln!(output, "{}", sorted(reply))?;
             output.flush()?;
         }
     }
@@ -235,7 +235,7 @@ fn serve_sync(
             Err(e) => Some(error(Value::Null, -32700, &format!("parse error: {e}"))),
         };
         if let Some(reply) = reply {
-            writeln!(output, "{reply}")?;
+            writeln!(output, "{}", sorted(reply))?;
             output.flush()?;
         }
     }
@@ -377,4 +377,18 @@ pub(crate) fn read(db: &Db, exclude: &str, id: &str) -> Result<String, String> {
         text.push_str("\n\n[truncated: the note continues]");
     }
     Ok(format!("Title: {}\n\n{text}", mask(untitled(&title))))
+}
+
+/// The value with its object keys in sorted order, whichever order `serde_json` keeps them in, so the server's bytes
+/// do not depend on which features other crates in the build turn on.
+fn sorted(v: Value) -> Value {
+    match v {
+        Value::Object(map) => {
+            let mut entries: Vec<_> = map.into_iter().collect();
+            entries.sort_by(|a, b| a.0.cmp(&b.0));
+            Value::Object(entries.into_iter().map(|(k, v)| (k, sorted(v))).collect())
+        }
+        Value::Array(items) => Value::Array(items.into_iter().map(sorted).collect()),
+        other => other,
+    }
 }

@@ -733,8 +733,17 @@ done
     }
 }
 
-/// What the helper's `{event, payload}` line says, if it is one the core knows.
+/// What the helper's `{event, payload}` line says, if it is one the core knows. Anything else is logged, so a drift
+/// between the helper and the core shows.
 fn helper_event(name: &str, payload: &Value) -> Option<VoiceEvent> {
+    let event = parse_helper_event(name, payload);
+    if event.is_none() {
+        eprintln!("duragon: dropped voice helper event {name}: unknown event or unreadable payload {payload}");
+    }
+    event
+}
+
+fn parse_helper_event(name: &str, payload: &Value) -> Option<VoiceEvent> {
     Some(match name {
         "voice:status" => VoiceEvent::Status(serde_json::from_value(payload.clone()).ok()?),
         "voice:level" => VoiceEvent::Level(payload.as_f64()? as f32),

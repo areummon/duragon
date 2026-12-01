@@ -1,0 +1,11 @@
+//! The GPUI app. `duragon-gpui` is the binary until the cutover (P10) renames it `duragon`.
+pub mod args;
+pub mod boot;
+pub mod dirs;
+pub mod events;
+pub mod fonts;
+pub mod services;
+pub mod state;
+pub mod theme;
+pub mod view;
+pub mod verify;

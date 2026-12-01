@@ -363,14 +363,17 @@ impl SavePlan {
     }
 
     /// Saves after forgetting the keys of the providers the settings remove. Saved settings that can't be parsed
-    /// remove none, because their providers are unknown. Refuses when the asks differ from the ones put to the writer.
+    /// remove none, because their providers are unknown. Refuses when the answer was no, and when the settings now
+    /// ask for something the writer was not asked about. Asking for less than before is fine.
     pub fn commit(self, db: &Db, store: &CredentialsStore, allowed: bool) -> Result<(), SaveError> {
-        let stored = db.stored_settings()?;
-        if asks(stored.as_ref(), &self.settings) != self.asks {
-            return Err(SaveError::Changed);
-        }
         if !self.asks.is_empty() && !allowed {
             return Err(SaveError::NotAllowed);
+        }
+        let stored = db.stored_settings()?;
+        let now = asks(stored.as_ref(), &self.settings);
+        let covered = |now: &[String], asked: &[String]| now.iter().all(|a| asked.contains(a));
+        if !covered(&now.programs, &self.asks.programs) || !covered(&now.addresses, &self.asks.addresses) {
+            return Err(SaveError::Changed);
         }
         let kept = self.settings.resolved_providers();
         let stored_providers = stored.as_ref().map(|s| s.resolved_providers()).unwrap_or_default();

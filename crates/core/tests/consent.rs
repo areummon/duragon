@@ -156,3 +156,32 @@ fn a_key_is_not_turned_to_another_providers_address_or_another_variable() {
     let named = app.save(&preset("deepseek", |p| p.env_var = Some("AWS_SECRET_ACCESS_KEY".into())), false).0;
     assert!(named.addresses[0].contains("with the key in AWS_SECRET_ACCESS_KEY"), "{named:?}");
 }
+
+#[test]
+fn a_save_planned_before_another_writer_changed_the_settings() {
+    use duragon_core::credentials::SaveError;
+    let mine = with(agent("my-agent", &["acp"]));
+
+    // Nothing was asked, because the program was stored. Another writer then removes it, so the save would now ask.
+    let app = App::new();
+    app.save(&mine, true).1.unwrap();
+    let plan = plan_save(&app.db, mine.clone()).unwrap();
+    assert!(plan.asks().is_empty());
+    app.save(&Settings::default(), true).1.unwrap();
+    let err = plan.commit(&app.db, &app.store, false);
+    assert!(matches!(err, Err(SaveError::Changed)), "{err:?}");
+
+    // The program was asked about and another writer stored it meanwhile: the asks shrank, so the answer still covers.
+    let app = App::new();
+    let plan = plan_save(&app.db, mine.clone()).unwrap();
+    assert_eq!(plan.asks().programs.len(), 1);
+    app.save(&mine, true).1.unwrap();
+    plan.commit(&app.db, &app.store, true).unwrap();
+
+    // The answer was no and the asks also grew: the refusal is what the writer hears.
+    let app = App::new();
+    let plan = plan_save(&app.db, mine.clone()).unwrap();
+    app.save(&Settings::default(), true).1.unwrap();
+    let err = plan.commit(&app.db, &app.store, false);
+    assert!(matches!(err, Err(SaveError::NotAllowed)), "{err:?}");
+}
