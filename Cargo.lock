@@ -2018,7 +2018,6 @@ dependencies = [
  "tauri-plugin-dialog",
  "tauri-plugin-opener",
  "tokio",
- "trash",
 ]
 
 [[package]]
@@ -2043,6 +2042,7 @@ dependencies = [
  "serde_json",
  "tempfile",
  "tokio",
+ "trash",
  "uuid",
 ]
 

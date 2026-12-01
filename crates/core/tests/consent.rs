@@ -1,5 +1,5 @@
 use duragon_core::consent::Asks;
-use duragon_core::credentials::{save_settings, set_provider_key, CredentialsStore};
+use duragon_core::credentials::{plan_save, set_provider_key, CredentialsStore};
 use duragon_core::db::Db;
 use duragon_core::model::*;
 use tempfile::TempDir;
@@ -20,11 +20,12 @@ impl App {
 
     /// Saves, answering the writer's question with `answer`. Gives what was asked.
     fn save(&self, settings: &Settings, answer: bool) -> (Asks, anyhow::Result<()>) {
-        let mut asked = Asks::default();
-        let result = save_settings(&self.db, &self.store, settings, |asks| {
-            asked = Asks { programs: asks.programs.clone(), addresses: asks.addresses.clone() };
-            answer
-        });
+        let plan = match plan_save(&self.db, settings.clone()) {
+            Ok(plan) => plan,
+            Err(e) => return (Asks::default(), Err(e)),
+        };
+        let asked = Asks { programs: plan.asks().programs.clone(), addresses: plan.asks().addresses.clone() };
+        let result = plan.commit(&self.db, &self.store, answer).map_err(Into::into);
         (asked, result)
     }
 }

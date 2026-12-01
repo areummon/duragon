@@ -306,17 +306,44 @@ fn search_status_from_data(data: &Result<FileData, String>, engine: SearchEngine
     }
 }
 
-/// Saves the settings, after forgetting the keys of the providers they remove.
-/// Saved settings that can't be parsed remove none, because their providers are unknown.
-///
-/// `allow` asks the writer about the programs and addresses the settings add. It must not be the page that answers:
-/// markup that got past the cleaning could otherwise start anything, or send the notes and keys anywhere.
-pub fn save_settings(
-    db: &Db,
-    store: &CredentialsStore,
-    settings: &Settings,
-    allow: impl FnOnce(&Asks) -> bool,
-) -> Result<()> {
+/// Why a planned save did not happen.
+#[derive(Debug)]
+pub enum SaveError {
+    NotAllowed,
+    /// The saved settings changed since the writer was asked, so the answer no longer covers what would be saved.
+    Changed,
+    Failed(anyhow::Error),
+}
+
+impl std::fmt::Display for SaveError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::NotAllowed => f.write_str("The change was not allowed"),
+            Self::Changed => f.write_str("The settings changed while they were being saved"),
+            Self::Failed(e) => write!(f, "{e:#}"),
+        }
+    }
+}
+
+impl std::error::Error for SaveError {}
+
+impl From<anyhow::Error> for SaveError {
+    fn from(e: anyhow::Error) -> Self {
+        Self::Failed(e)
+    }
+}
+
+/// A settings save split at the consent question, so the UI can ask without blocking.
+/// The asks are what the settings would newly let Duragon do: run a program, or send notes somewhere.
+/// The page must not answer them: markup that got past the cleaning could otherwise start anything, or send the notes
+/// and keys anywhere.
+pub struct SavePlan {
+    settings: Settings,
+    asks: Asks,
+}
+
+/// Checks the settings and works out what the writer must allow. Saves nothing.
+pub fn plan_save(db: &Db, settings: Settings) -> Result<SavePlan> {
     for provider in &settings.providers {
         if provider.kind.needs_key() || provider.kind.is_local_server() {
             if let Some(url) = provider.base_url.as_deref().map(str::trim).filter(|u| !u.is_empty()) {
@@ -326,17 +353,35 @@ pub fn save_settings(
             }
         }
     }
-    let stored = db.stored_settings()?;
-    let asks = asks(stored.as_ref(), settings);
-    if !asks.is_empty() && !allow(&asks) {
-        bail!("The change was not allowed");
+    let asks = asks(db.stored_settings()?.as_ref(), &settings);
+    Ok(SavePlan { settings, asks })
+}
+
+impl SavePlan {
+    pub fn asks(&self) -> &Asks {
+        &self.asks
     }
-    let kept = settings.resolved_providers();
-    let stored_providers = stored.as_ref().map(|s| s.resolved_providers()).unwrap_or_default();
-    let removed: Vec<String> =
-        stored_providers.into_iter().map(|p| p.id).filter(|id| kept.iter().all(|p| p.id != *id)).collect();
-    store.forget(&removed).context("The settings were not saved, because a removed provider's API key could not be deleted")?;
-    db.save_settings(settings)
+
+    /// Saves after forgetting the keys of the providers the settings remove. Saved settings that can't be parsed
+    /// remove none, because their providers are unknown. Refuses when the asks differ from the ones put to the writer.
+    pub fn commit(self, db: &Db, store: &CredentialsStore, allowed: bool) -> Result<(), SaveError> {
+        let stored = db.stored_settings()?;
+        if asks(stored.as_ref(), &self.settings) != self.asks {
+            return Err(SaveError::Changed);
+        }
+        if !self.asks.is_empty() && !allowed {
+            return Err(SaveError::NotAllowed);
+        }
+        let kept = self.settings.resolved_providers();
+        let stored_providers = stored.as_ref().map(|s| s.resolved_providers()).unwrap_or_default();
+        let removed: Vec<String> =
+            stored_providers.into_iter().map(|p| p.id).filter(|id| kept.iter().all(|p| p.id != *id)).collect();
+        store
+            .forget(&removed)
+            .context("The settings were not saved, because a removed provider's API key could not be deleted")?;
+        db.save_settings(&self.settings)?;
+        Ok(())
+    }
 }
 
 pub(crate) fn known_provider(db: &Db, id: &str) -> Result<ProviderConfig> {

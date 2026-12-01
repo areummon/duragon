@@ -3,7 +3,7 @@ mod common;
 use common::{fake_claude, Capture};
 #[cfg(unix)]
 use duragon_core::ai::Ai;
-use duragon_core::credentials::{delete_provider_key, save_settings, set_provider_key, CredentialsStore};
+use duragon_core::credentials::{delete_provider_key, plan_save, set_provider_key, CredentialsStore};
 use duragon_core::db::Db;
 use duragon_core::model::{ProviderConfig, ProviderKind, Settings};
 use serde_json::{json, Value};
@@ -56,7 +56,7 @@ fn settings_with(ids: &[&str]) -> Settings {
 
 impl App {
     fn save(&self, settings: &Settings) -> anyhow::Result<()> {
-        save_settings(&self.db, &self.store, settings, |_| true)
+        plan_save(&self.db, settings.clone())?.commit(&self.db, &self.store, true).map_err(Into::into)
     }
 
     fn set(&self, id: &str, key: &str) -> anyhow::Result<String> {

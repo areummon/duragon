@@ -2,7 +2,7 @@
 use anyhow::Result;
 use serde::de::DeserializeOwned;
 use serde::Deserialize;
-use serde_json::{json, Value};
+
 use std::collections::HashSet;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
@@ -19,12 +19,8 @@ use super::svg;
 use crate::credentials::{env_key, CredentialsStore};
 use crate::db::{Db, NewMessage};
 use crate::doc;
+use crate::events::{CoreEvent, Events};
 use crate::model::*;
-
-/// Where backend events go. The Tauri shell forwards them to the webview.
-pub trait Events: Send + Sync {
-    fn emit(&self, name: &str, payload: Value);
-}
 
 #[derive(Clone)]
 pub struct Ai {
@@ -226,22 +222,12 @@ impl Ai {
         }
     }
 
-    fn emit<T: serde::Serialize>(&self, name: &str, payload: &T) {
-        self.events.emit(name, serde_json::to_value(payload).unwrap_or(Value::Null));
-    }
-
     fn thinking(&self, note_id: &str, target: &str, task: AiTask) {
-        self.events.emit(
-            "ai:thinking",
-            json!({ "noteId": note_id, "target": target, "task": task.as_str() }),
-        );
+        self.events.emit(CoreEvent::Thinking { note_id: note_id.into(), target: target.into(), task });
     }
 
     fn error(&self, note_id: &str, task: AiTask, message: &str) {
-        self.events.emit(
-            "ai:error",
-            json!({ "noteId": note_id, "task": task.as_str(), "message": message }),
-        );
+        self.events.emit(CoreEvent::AiError { note_id: note_id.into(), task, message: message.into() });
     }
 
     fn ctx(&self, note_id: &str) -> Result<Ctx> {
@@ -399,8 +385,8 @@ impl Ai {
             trimmed: reply.trimmed,
         })?;
         match to {
-            Lands::NewThread(t) => self.emit("ai:thread", &self.db.get_thread(&t.id)?),
-            Lands::InThread(_) | Lands::InChat => self.emit("ai:message", &msg),
+            Lands::NewThread(t) => self.events.emit(CoreEvent::Thread(self.db.get_thread(&t.id)?)),
+            Lands::InThread(_) | Lands::InChat => self.events.emit(CoreEvent::Message(msg.clone())),
         }
         if reply.drawing {
             self.draw(ctx, &msg).await?;
@@ -419,7 +405,7 @@ impl Ai {
             Some(svg) => self.db.set_message_drawing(&msg.id, DrawingState::Done, Some(&svg))?,
             None => self.db.set_message_drawing(&msg.id, DrawingState::Failed, None)?,
         };
-        self.emit("ai:message", &updated);
+        self.events.emit(CoreEvent::Message(updated));
         Ok(())
     }
 
@@ -446,7 +432,7 @@ impl Ai {
         };
         let message = out.message.as_deref().map(str::trim).filter(|m| !m.is_empty());
         let (true, Some(quote), Some(message)) = (out.said, quote, message) else {
-            self.events.emit("ai:quiet", json!({ "noteId": note_id, "target": target }));
+            self.events.emit(CoreEvent::Quiet { note_id: note_id.into(), target: target.into() });
             return Ok(());
         };
         let thread = self.db.create_thread(note_id, out.kind, &quote)?;
@@ -577,7 +563,7 @@ impl Ai {
         if !self.db.fold_chat_summary(note_id, &prev, &next)? {
             return Ok(false);
         }
-        self.events.emit("chat:summary", json!({ "noteId": note_id, "summary": next.text }));
+        self.events.emit(CoreEvent::ChatSummary { note_id: note_id.into(), summary: next.text });
         Ok(true)
     }
 
@@ -614,7 +600,7 @@ impl Ai {
         }
         settings.about_you = about.clone();
         self.db.save_settings(&settings)?;
-        self.emit("about:updated", &about);
+        self.events.emit(CoreEvent::AboutUpdated(about));
         Ok(())
     }
 }

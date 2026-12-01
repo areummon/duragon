@@ -1,7 +1,9 @@
 //! One command per method of the frontend `Backend` interface (src/lib/api/tauri.ts).
 use duragon_core::ai::local;
 use duragon_core::consent::Asks;
-use duragon_core::credentials;
+use duragon_core::credentials::{self, SaveError};
+use duragon_core::voice::listen_models;
+use duragon_core::voice::{ModelKind, VoiceOption, VoiceStatus};
 use duragon_core::db::Db;
 use duragon_core::export::{export_notebook_markdown, import_markdown_file, to_docx, to_markdown};
 use duragon_core::model::*;
@@ -178,7 +180,15 @@ pub async fn get_settings(state: State<'_, AppState>) -> Res<Settings> {
 #[tauri::command]
 pub async fn save_settings(window: WebviewWindow, state: State<'_, AppState>, settings: Settings) -> Res<()> {
     let (db, credentials) = (state.db.clone(), state.credentials.clone());
-    blocking(move || credentials::save_settings(&db, &credentials, &settings, |asks| allowed(&window, asks))).await
+    blocking(move || {
+        let plan = credentials::plan_save(&db, settings)?;
+        let ok = plan.asks().is_empty() || allowed(&window, plan.asks());
+        plan.commit(&db, &credentials, ok).map_err(|e| match e {
+            SaveError::Failed(e) => e,
+            other => anyhow::anyhow!("{other}"),
+        })
+    })
+    .await
 }
 
 /// Asks in a window the page can't reach.
@@ -358,64 +368,64 @@ pub async fn export_markdown_dir(state: State<'_, AppState>, dir: String, folder
 }
 
 #[tauri::command]
-pub async fn voice_status(state: State<'_, AppState>) -> Res<crate::voice_client::VoiceStatus> {
+pub async fn voice_status(state: State<'_, AppState>) -> Res<VoiceStatus> {
     Ok(state.voice.status())
 }
 
 #[tauri::command]
-pub async fn voice_install(state: State<'_, AppState>, kind: crate::voice_client::ModelKind) -> Res<()> {
+pub async fn voice_install(state: State<'_, AppState>, kind: ModelKind) -> Res<()> {
     s(state.voice.install(kind).await)
 }
 
 #[tauri::command]
-pub async fn voice_remove(state: State<'_, AppState>, kind: crate::voice_client::ModelKind) -> Res<crate::voice_client::VoiceStatus> {
+pub async fn voice_remove(state: State<'_, AppState>, kind: ModelKind) -> Res<VoiceStatus> {
     let voice = state.voice.clone();
     blocking(move || voice.remove_model(kind)).await
 }
 
 #[tauri::command]
-pub async fn list_voices(state: State<'_, AppState>, refresh: bool) -> Res<Vec<crate::voice_client::VoiceOption>> {
+pub async fn list_voices(state: State<'_, AppState>, refresh: bool) -> Res<Vec<VoiceOption>> {
     let voice = state.voice.clone();
     blocking(move || Ok(voice.voices(refresh))).await
 }
 
 #[tauri::command]
-pub async fn list_listen_models(state: State<'_, AppState>) -> Res<Vec<crate::voice_client::VoiceOption>> {
+pub async fn list_listen_models(state: State<'_, AppState>) -> Res<Vec<VoiceOption>> {
     let whisper = db_blocking(&state, |db| db.get_local_whisper()).await?;
     let voice = state.voice.clone();
     blocking(move || Ok(voice.listen_models(&whisper).iter().map(|m| m.option()).collect())).await
 }
 
 #[tauri::command]
-pub async fn get_local_whisper_state(state: State<'_, AppState>) -> Res<crate::listen_models::LocalWhisperState> {
+pub async fn get_local_whisper_state(state: State<'_, AppState>) -> Res<listen_models::LocalWhisperState> {
     let whisper = db_blocking(&state, |db| db.get_local_whisper()).await?;
-    blocking(move || Ok(crate::listen_models::inspect_custom(&whisper))).await
+    blocking(move || Ok(listen_models::inspect_custom(&whisper))).await
 }
 
 #[tauri::command]
-pub async fn add_whisper_model(state: State<'_, AppState>, path: String) -> Res<crate::listen_models::LocalWhisperState> {
+pub async fn add_whisper_model(state: State<'_, AppState>, path: String) -> Res<listen_models::LocalWhisperState> {
     let db = state.db.clone();
     blocking(move || {
-        let canon = crate::listen_models::validate_whisper_model(std::path::Path::new(&path))?;
+        let canon = listen_models::validate_whisper_model(std::path::Path::new(&path))?;
         let canon_str = canon.display().to_string();
         let mut whisper = db.get_local_whisper()?;
         if !whisper.models.contains(&canon_str) {
             whisper.models.push(canon_str);
             db.save_local_whisper(&whisper)?;
         }
-        Ok(crate::listen_models::inspect_custom(&whisper))
+        Ok(listen_models::inspect_custom(&whisper))
     })
     .await
 }
 
 #[tauri::command]
-pub async fn remove_whisper_model(state: State<'_, AppState>, path: String) -> Res<crate::listen_models::LocalWhisperState> {
+pub async fn remove_whisper_model(state: State<'_, AppState>, path: String) -> Res<listen_models::LocalWhisperState> {
     let db = state.db.clone();
     blocking(move || {
         let mut whisper = db.get_local_whisper()?;
         whisper.models.retain(|p| p != &path);
         db.save_local_whisper(&whisper)?;
-        Ok(crate::listen_models::inspect_custom(&whisper))
+        Ok(listen_models::inspect_custom(&whisper))
     })
     .await
 }
@@ -425,11 +435,11 @@ pub async fn set_whisper_bin(
     window: WebviewWindow,
     state: State<'_, AppState>,
     path: Option<String>,
-) -> Res<crate::listen_models::LocalWhisperState> {
+) -> Res<listen_models::LocalWhisperState> {
     let db = state.db.clone();
     blocking(move || {
         let validated = match path.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-            Some(p) => Some(crate::listen_models::validate_whisper_bin(std::path::Path::new(p))?.display().to_string()),
+            Some(p) => Some(listen_models::validate_whisper_bin(std::path::Path::new(p))?.display().to_string()),
             None => None,
         };
         let mut whisper = db.get_local_whisper()?;
@@ -446,7 +456,7 @@ pub async fn set_whisper_bin(
         }
         whisper.bin = validated;
         db.save_local_whisper(&whisper)?;
-        Ok(crate::listen_models::inspect_custom(&whisper))
+        Ok(listen_models::inspect_custom(&whisper))
     })
     .await
 }

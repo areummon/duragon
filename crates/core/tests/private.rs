@@ -212,7 +212,7 @@ async fn malformed_provider_base_urls_are_rejected_at_save_and_call() {
 
     let dir = tempfile::tempdir().unwrap();
     let db = Db::open_in_memory().unwrap();
-    let store = CredentialsStore::new(dir.path().join("credentials.json"));
+    let _store = CredentialsStore::new(dir.path().join("credentials.json"));
 
     for bad in bad_urls {
         for kind in [ProviderKind::OpenAi, ProviderKind::Ollama] {
@@ -228,8 +228,9 @@ async fn malformed_provider_base_urls_are_rejected_at_save_and_call() {
                 models: vec![],
                 builtin: false,
             });
-            let err = credentials::save_settings(&db, &store, &settings, |_| true)
-                .expect_err(&format!("save_settings should reject {bad} for {kind:?}"));
+            let err = credentials::plan_save(&db, settings.clone())
+                .err()
+                .expect(&format!("save_settings should reject {bad} for {kind:?}"));
             assert!(err.to_string().contains("Custom Bad"), "{err}");
 
             let mut req = request(kind);

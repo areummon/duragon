@@ -11,10 +11,9 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use tokio::sync::oneshot;
 
-use duragon_core::model::LocalWhisperConfig;
-use crate::listen_models::{self, ListenModel};
-
-pub type Emit = Arc<dyn Fn(&str, Value) + Send + Sync>;
+use crate::model::LocalWhisperConfig;
+use super::listen_models::{self, ListenModel};
+use crate::events::{CoreEvent, Events, VoiceEvent};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -115,12 +114,12 @@ fn disk_status(models: &Path) -> VoiceStatus {
 
 #[cfg(target_os = "linux")]
 fn speechd_voices() -> Result<Vec<VoiceOption>> {
-    let listed = crate::speechd::connect().and_then(|mut c| c.voices())?;
+    let listed = super::speechd::connect().and_then(|mut c| c.voices())?;
     Ok(listed
         .into_iter()
         .map(|v| VoiceOption {
             id: VoiceId::Speechd { module: v.module.clone(), name: v.name.clone() }.id(),
-            engine: crate::speechd::engine_name(&v.module).into(),
+            engine: super::speechd::engine_name(&v.module).into(),
             // Pico names its voices in lower case.
             name: v.name.chars().take(1).flat_map(char::to_uppercase).chain(v.name.chars().skip(1)).collect(),
             description: String::new(),
@@ -173,7 +172,7 @@ impl Drop for Worker {
 
 struct Shared {
     models: PathBuf,
-    emit: Emit,
+    events: Arc<dyn Events>,
     next_id: AtomicU64,
     worker: Mutex<Option<Worker>>,
     last_status: Mutex<Option<VoiceStatus>>,
@@ -186,7 +185,7 @@ struct Shared {
 }
 
 #[cfg(target_os = "linux")]
-use crate::speechd::Speech;
+use super::speechd::Speech;
 #[cfg(not(target_os = "linux"))]
 enum Speech {}
 #[cfg(not(target_os = "linux"))]
@@ -202,11 +201,11 @@ pub struct VoiceClient {
 }
 
 impl VoiceClient {
-    pub fn new(models: PathBuf, emit: Emit) -> Self {
+    pub fn new(models: PathBuf, events: Arc<dyn Events>) -> Self {
         Self {
             shared: Arc::new(Shared {
                 models,
-                emit,
+                events,
                 next_id: AtomicU64::new(1),
                 worker: Mutex::new(None),
                 last_status: Mutex::new(None),
@@ -243,7 +242,7 @@ impl VoiceClient {
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::inherit());
-        duragon_core::process::no_window_std(&mut cmd);
+        crate::process::no_window_std(&mut cmd);
         let mut child = cmd
             .spawn()
             .map_err(|e| anyhow!("could not start voice helper ({}): {e}. Build it with: cargo build -p duragon-voice", bin.display()))?;
@@ -270,7 +269,9 @@ impl VoiceClient {
                             let playing = payload.get("playing").and_then(Value::as_bool).unwrap_or(false);
                             shared.worker_speaking.store(playing, Ordering::SeqCst);
                         }
-                        (shared.emit)(event, payload);
+                        if let Some(event) = helper_event(event, &payload) {
+                            shared.events.emit(CoreEvent::Voice(event));
+                        }
                     } else if let Some(id) = msg.get("id").and_then(Value::as_u64) {
                         let tx = pending_reader.lock().unwrap_or_else(|e| e.into_inner()).remove(&id);
                         if let Some(tx) = tx {
@@ -379,9 +380,7 @@ impl VoiceClient {
         let _ = std::fs::remove_dir_all(self.shared.models.join(format!(".extract-{name}")));
 
         let status = disk_status(&self.shared.models);
-        if let Ok(payload) = serde_json::to_value(&status) {
-            (self.shared.emit)("voice:status", payload);
-        }
+        self.shared.events.emit(CoreEvent::Voice(VoiceEvent::Status(status.clone())));
         Ok(status)
     }
 
@@ -391,7 +390,7 @@ impl VoiceClient {
             &self.shared.models,
             disk_status(&self.shared.models).stt == ModelState::Ready,
             whisper,
-            Some(duragon_core::process::effective_path()),
+            Some(crate::process::effective_path()),
         )
     }
 
@@ -468,11 +467,11 @@ impl VoiceClient {
             }
             #[cfg(target_os = "linux")]
             VoiceId::Speechd { module, name } => {
-                let (emit, text) = (self.shared.emit.clone(), text.to_string());
-                let voice = crate::speechd::SdVoice { module, name, language: chosen.language.clone().unwrap_or_default() };
-                let on_playing = move |playing: bool| emit("voice:speaking", json!({ "messageId": message_id, "playing": playing }));
-                let rate = crate::speechd::rate(speed as f64);
-                let speech = tokio::task::spawn_blocking(move || crate::speechd::connect()?.speak(&voice, rate, None, &text, on_playing));
+                let (events, text) = (self.shared.events.clone(), text.to_string());
+                let voice = super::speechd::SdVoice { module, name, language: chosen.language.clone().unwrap_or_default() };
+                let on_playing = move |playing: bool| events.emit(CoreEvent::Voice(VoiceEvent::Speaking { message_id: message_id.clone(), playing }));
+                let rate = super::speechd::rate(speed as f64);
+                let speech = tokio::task::spawn_blocking(move || super::speechd::connect()?.speak(&voice, rate, None, &text, on_playing));
                 *speaking = Some(speech.await??);
             }
             #[cfg(not(target_os = "linux"))]
@@ -497,6 +496,22 @@ impl VoiceClient {
         }
         self.call(json!({ "cmd": "stop_speaking" })).await?;
         Ok(())
+    }
+}
+
+#[cfg(test)]
+struct Silent;
+#[cfg(test)]
+impl Events for Silent {
+    fn emit(&self, _: CoreEvent) {}
+}
+
+#[cfg(test)]
+struct Sink(Box<dyn Fn(CoreEvent) + Send + Sync>);
+#[cfg(test)]
+impl Events for Sink {
+    fn emit(&self, e: CoreEvent) {
+        (self.0)(e)
     }
 }
 
@@ -542,13 +557,11 @@ mod pure_tests {
         let sink = emitted.clone();
         let client = VoiceClient::new(
             dir.clone(),
-            Arc::new(move |ev, payload| {
-                if ev == "voice:status" {
-                    if let Ok(st) = serde_json::from_value::<VoiceStatus>(payload) {
-                        sink.lock().unwrap().push(st);
-                    }
+            Arc::new(Sink(Box::new(move |e| {
+                if let CoreEvent::Voice(VoiceEvent::Status(st)) = e {
+                    sink.lock().unwrap().push(st);
                 }
-            }),
+            }))),
         );
         assert_eq!(client.status().stt, ModelState::Ready);
         assert_eq!(client.status().vad, ModelState::Ready);
@@ -596,7 +609,7 @@ done
         std::fs::write(&bin, HELPER).unwrap();
         std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
         std::env::set_var("DURAGON_VOICE_BIN", &bin);
-        let voice = VoiceClient::new(dir.clone(), Arc::new(|_, _| {}));
+        let voice = VoiceClient::new(dir.clone(), Arc::new(Silent));
 
         voice.call(json!({ "cmd": "listen_start" })).await.unwrap();
         std::thread::sleep(Duration::from_millis(300));
@@ -624,8 +637,8 @@ done
         let dir = std::env::temp_dir().join(format!("duragon-listing-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
-        speechd_at(&crate::speechd::tests::fake_refusing(&dir, 1).0);
-        let voice = VoiceClient::new(dir.clone(), Arc::new(|_, _| {}));
+        speechd_at(&crate::voice::speechd::tests::fake_refusing(&dir, 1).0);
+        let voice = VoiceClient::new(dir.clone(), Arc::new(Silent));
         assert_eq!(voice.voices(false).len(), 0, "the first listing fails");
         assert_eq!(voice.voices(false).len(), 3, "the next one asks again");
         std::fs::remove_dir_all(&dir).unwrap();
@@ -638,16 +651,16 @@ done
         let dir = std::env::temp_dir().join(format!("duragon-speaking-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
-        speechd_at(&crate::speechd::tests::fake(&dir).0);
+        speechd_at(&crate::voice::speechd::tests::fake(&dir).0);
         let heard: Arc<Mutex<Vec<(String, bool)>>> = Arc::default();
         let sink = heard.clone();
         let voice = VoiceClient::new(
             dir.clone(),
-            Arc::new(move |event, p| {
-                if event == "voice:speaking" {
-                    sink.lock().unwrap().push((p["messageId"].as_str().unwrap().into(), p["playing"].as_bool().unwrap()));
+            Arc::new(Sink(Box::new(move |e| {
+                if let CoreEvent::Voice(VoiceEvent::Speaking { message_id, playing }) = e {
+                    sink.lock().unwrap().push((message_id.unwrap(), playing));
                 }
-            }),
+            }))),
         );
         let playing = || {
             let heard = heard.lock().unwrap();
@@ -688,7 +701,7 @@ done
             std::fs::write(dir.join(STT_DIR).join(f), b"x").unwrap();
         }
 
-        let client = VoiceClient::new(dir.clone(), Arc::new(|_, _| {}));
+        let client = VoiceClient::new(dir.clone(), Arc::new(Silent));
         let mut child = Command::new("sleep").arg("30").stdin(Stdio::piped()).spawn().unwrap();
         let stdin = child.stdin.take().unwrap();
         *lock(&client.shared.worker) = Some(Worker { child, stdin, pending: Arc::default() });
@@ -718,4 +731,21 @@ done
 
         let _ = std::fs::remove_dir_all(&dir);
     }
+}
+
+/// What the helper's `{event, payload}` line says, if it is one the core knows.
+fn helper_event(name: &str, payload: &Value) -> Option<VoiceEvent> {
+    Some(match name {
+        "voice:status" => VoiceEvent::Status(serde_json::from_value(payload.clone()).ok()?),
+        "voice:level" => VoiceEvent::Level(payload.as_f64()? as f32),
+        "voice:transcript" => VoiceEvent::Transcript {
+            text: payload.get("text")?.as_str()?.to_string(),
+            is_final: payload.get("final").and_then(Value::as_bool).unwrap_or(false),
+        },
+        "voice:speaking" => VoiceEvent::Speaking {
+            message_id: payload.get("messageId").and_then(Value::as_str).map(str::to_string),
+            playing: payload.get("playing").and_then(Value::as_bool).unwrap_or(false),
+        },
+        _ => return None,
+    })
 }

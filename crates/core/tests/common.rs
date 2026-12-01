@@ -1,5 +1,5 @@
 #![allow(dead_code)]
-use duragon_core::ai::Events;
+use duragon_core::events::{CoreEvent, Events};
 use duragon_core::db::Db;
 use duragon_core::model::DeleteMode;
 use duragon_core::trash::{SystemTrash, Trash};
@@ -81,7 +81,8 @@ pub fn fixture(name: &str) -> PathBuf {
 pub struct Capture(pub Mutex<Vec<(String, Value)>>);
 
 impl Events for Capture {
-    fn emit(&self, name: &str, payload: Value) {
+    fn emit(&self, event: CoreEvent) {
+        let (name, payload) = event.wire();
         self.0.lock().unwrap().push((name.to_string(), payload));
     }
 }

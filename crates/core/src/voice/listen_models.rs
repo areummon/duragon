@@ -6,8 +6,8 @@ use std::ffi::OsString;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 
-use duragon_core::model::LocalWhisperConfig;
-use crate::voice_client::VoiceOption;
+use crate::model::LocalWhisperConfig;
+use super::client::VoiceOption;
 
 const WHISPER_BINARIES: [&str; 2] = ["whisper-cli", "whisper-cpp"];
 
@@ -208,7 +208,7 @@ pub fn find_models(dirs: &[PathBuf]) -> Vec<PathBuf> {
 
 /// Live status of user-registered custom whisper models and binary for the Voice settings UI.
 pub fn inspect_custom(config: &LocalWhisperConfig) -> LocalWhisperState {
-    inspect_custom_with_path(config, Some(duragon_core::process::effective_path()))
+    inspect_custom_with_path(config, Some(crate::process::effective_path()))
 }
 
 pub fn inspect_custom_with_path(

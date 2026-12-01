@@ -153,6 +153,20 @@ pub fn parse_cli_args(args: &[String]) -> Option<McpCliArgs> {
     })
 }
 
+/// Runs `duragon --notes-mcp` over the process's stdin and stdout until stdin ends.
+pub fn serve_cli(args: &McpCliArgs) -> Result<()> {
+    let db_path = std::path::Path::new(&args.db);
+    let db = Db::open_read_only(db_path)?;
+    let search_client = if args.web {
+        let pinned = db.get_settings().ok().and_then(|s| s.web_search_engine);
+        let creds = db_path.parent().map(|dir| CredentialsStore::new(dir.join("credentials.json")));
+        SearchClient::resolve(pinned, creds.as_ref())
+    } else {
+        None
+    };
+    serve_with_web(&db, &args.exclude, args.notes, search_client, std::io::stdin().lock(), std::io::stdout().lock())
+}
+
 /// Serves newline-delimited JSON-RPC 2.0 until `input` ends.
 pub fn serve(db: &Db, exclude: &str, input: impl BufRead, output: impl Write) -> Result<()> {
     serve_sync(db, exclude, true, input, output)

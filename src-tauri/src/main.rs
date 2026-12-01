@@ -1,28 +1,25 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod commands;
-mod listen_models;
-#[cfg(target_os = "linux")]
-mod speechd;
-mod system_trash;
-mod voice_client;
 
 use duragon_core::ai::notes_mcp::{self, NotesSearch};
-use duragon_core::ai::{Ai, Events};
+use duragon_core::ai::Ai;
+use duragon_core::events::{CoreEvent, Events};
 use duragon_core::credentials::CredentialsStore;
 use duragon_core::db::Db;
 use duragon_core::model::Appearance;
-use duragon_core::trash::Trash;
+use duragon_core::trash::{OsTrash, Trash};
+use duragon_core::voice::VoiceClient;
 use std::sync::Arc;
 use tauri::webview::PageLoadEvent;
 use tauri::window::Color;
 use tauri::{AppHandle, Emitter, Manager, Url, Webview, WebviewWindow, WebviewWindowBuilder};
-use voice_client::VoiceClient;
 
 struct TauriEvents(AppHandle);
 
 impl Events for TauriEvents {
-    fn emit(&self, name: &str, payload: serde_json::Value) {
+    fn emit(&self, event: CoreEvent) {
+        let (name, payload) = event.wire();
         if let Err(e) = self.0.emit(name, payload) {
             eprintln!("duragon: could not emit {name}: {e}");
         }
@@ -106,34 +103,10 @@ pub struct AppState {
     pub credentials: CredentialsStore,
 }
 
-/// `duragon --notes-mcp <db> <open note id> [--web] [--no-notes]`:
-/// the side chat's notes & web search MCP server, spawned by CLI runners.
-fn serve_notes_mcp(db_path: &str, exclude: &str, web_on: bool, notes_on: bool) -> anyhow::Result<()> {
-    let db_path = std::path::Path::new(db_path);
-    let db = Db::open_read_only(db_path)?;
-    let search_client = if web_on {
-        let pinned = db.get_settings().ok().and_then(|s| s.web_search_engine);
-        let creds = db_path
-            .parent()
-            .map(|dir| CredentialsStore::new(dir.join("credentials.json")));
-        duragon_core::ai::search::SearchClient::resolve(pinned, creds.as_ref())
-    } else {
-        None
-    };
-    notes_mcp::serve_with_web(
-        &db,
-        exclude,
-        notes_on,
-        search_client,
-        std::io::stdin().lock(),
-        std::io::stdout().lock(),
-    )
-}
-
 fn main() {
     let args: Vec<String> = std::env::args().collect();
     if let Some(mcp) = notes_mcp::parse_cli_args(&args) {
-        if let Err(e) = serve_notes_mcp(&mcp.db, &mcp.exclude, mcp.web, mcp.notes) {
+        if let Err(e) = notes_mcp::serve_cli(&mcp) {
             eprintln!("duragon: notes search failed: {e}");
             std::process::exit(1);
         }
@@ -155,14 +128,8 @@ fn main() {
                 Ok(exe) => ai.notes_search = Some(NotesSearch { exe, db: db_path }),
                 Err(e) => eprintln!("duragon: notes search unavailable: {e}"),
             }
-            let handle = app.handle().clone();
-            let emit: voice_client::Emit = Arc::new(move |name, payload| {
-                if let Err(e) = handle.emit(name, payload) {
-                    eprintln!("duragon: could not emit {name}: {e}");
-                }
-            });
-            let voice = VoiceClient::new(dir.join("models"), emit);
-            let trash = Trash::new(db.clone(), dir.join(".trash"), Arc::new(system_trash::OsTrash));
+            let voice = VoiceClient::new(dir.join("models"), Arc::new(TauriEvents(app.handle().clone())));
+            let trash = Trash::new(db.clone(), dir.join(".trash"), Arc::new(OsTrash));
             app.manage(AppState { db, trash, ai, voice, credentials });
             Ok(())
         })
