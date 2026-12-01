@@ -163,7 +163,7 @@ pub fn text_between(anchor: &ResolvedPos, head: &ResolvedPos, bias: Option<i32>)
     Selection::Text { anchor: anchor.pos, head: head.pos }
 }
 
-fn find_selection_in(doc: &Node, node: &Node, pos: i64, index: usize, dir: i32, text: bool) -> Option<Selection> {
+fn find_selection_in(node: &Node, pos: i64, index: usize, dir: i32, text: bool) -> Option<Selection> {
     if node.ty().inline_content() {
         return Some(Selection::cursor(Pos::new(pos as u32)));
     }
@@ -173,7 +173,7 @@ fn find_selection_in(doc: &Node, node: &Node, pos: i64, index: usize, dir: i32, 
         let child = node.child(i as usize);
         if !child.ty().is_atom() {
             let inner_index = if dir < 0 { child.child_count() } else { 0 };
-            if let Some(inner) = find_selection_in(doc, child, pos + i64::from(dir), inner_index, dir, text) {
+            if let Some(inner) = find_selection_in(child, pos + i64::from(dir), inner_index, dir, text) {
                 return Some(inner);
             }
         } else if !text && child.ty().is_selectable() {
@@ -187,20 +187,19 @@ fn find_selection_in(doc: &Node, node: &Node, pos: i64, index: usize, dir: i32, 
 
 /// ProseMirror's `Selection.findFrom`.
 pub fn find_from(r: &ResolvedPos, dir: i32, text_only: bool) -> Option<Selection> {
-    let doc = r.doc();
     let inner = if r.parent().ty().inline_content() {
         Some(Selection::cursor(r.pos))
     } else {
-        find_selection_in(doc, r.parent(), i64::from(r.pos.get()), r.index(r.depth()), dir, text_only)
+        find_selection_in(r.parent(), i64::from(r.pos.get()), r.index(r.depth()), dir, text_only)
     };
     if inner.is_some() {
         return inner;
     }
     for depth in (0..r.depth()).rev() {
         let found = if dir < 0 {
-            find_selection_in(doc, r.node(depth), i64::from(r.before(depth + 1)), r.index(depth), dir, text_only)
+            find_selection_in(r.node(depth), i64::from(r.before(depth + 1)), r.index(depth), dir, text_only)
         } else {
-            find_selection_in(doc, r.node(depth), i64::from(r.after(depth + 1)), r.index(depth) + 1, dir, text_only)
+            find_selection_in(r.node(depth), i64::from(r.after(depth + 1)), r.index(depth) + 1, dir, text_only)
         };
         if found.is_some() {
             return found;
@@ -220,11 +219,11 @@ pub fn near_at(doc: &Node, pos: Pos, bias: i32) -> Selection {
 }
 
 pub fn at_start(doc: &Node) -> Selection {
-    find_selection_in(doc, doc, 0, 0, 1, false).unwrap_or(Selection::All)
+    find_selection_in(doc, 0, 0, 1, false).unwrap_or(Selection::All)
 }
 
 pub fn at_end(doc: &Node) -> Selection {
-    find_selection_in(doc, doc, i64::from(doc.content_size()), doc.child_count(), -1, false).unwrap_or(Selection::All)
+    find_selection_in(doc, i64::from(doc.content_size()), doc.child_count(), -1, false).unwrap_or(Selection::All)
 }
 
 /// What a transaction did, for the view and for anchor upkeep.

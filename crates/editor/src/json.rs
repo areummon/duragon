@@ -35,7 +35,7 @@ fn str_attr(attrs: &Map<String, Value>, key: &str) -> Option<Option<Arc<str>>> {
 }
 
 /// Attrs that exactly match the known set, or `None` so the node falls back to `Opaque`.
-fn known_attrs<'a>(obj: &'a Map<String, Value>, allowed: &[&str]) -> Option<Map<String, Value>> {
+fn known_attrs(obj: &Map<String, Value>, allowed: &[&str]) -> Option<Map<String, Value>> {
     match obj.get("attrs") {
         None => Some(Map::new()),
         Some(Value::Object(a)) if a.keys().all(|k| allowed.contains(&k.as_str())) => Some(a.clone()),

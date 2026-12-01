@@ -184,7 +184,7 @@ impl ResolvedPos {
         let mut d = self.depth() as i64 - i64::from(self.parent().ty().inline_content() || self.pos == other.pos);
         while d >= 0 {
             let du = d as u32;
-            if other.pos.get() <= self.end(du) && pred.map_or(true, |p| p(self.node(du))) {
+            if other.pos.get() <= self.end(du) && pred.is_none_or(|p| p(self.node(du))) {
                 return Some(NodeRange { from: self.clone(), to: other.clone(), depth: du });
             }
             d -= 1;

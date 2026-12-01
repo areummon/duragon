@@ -270,7 +270,7 @@ fn can_set_mark(tr: &Transaction, new: &Mark) -> bool {
             return false;
         }
         if node.is_inline() {
-            let parent_allows = parent.map_or(true, |p| p.ty().allows_marks());
+            let parent_allows = parent.is_none_or(|p| p.ty().allows_marks());
             let marks_allow = node.marks().contains(new) || !node.marks().iter().any(|m| m.excludes(new));
             supports = parent_allows && marks_allow;
         }

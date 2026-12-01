@@ -56,7 +56,7 @@ fn count_opaque(n: &Node) -> usize {
 }
 
 fn is_empty_line(v: &Value) -> bool {
-    v.get("type").and_then(Value::as_str) == Some("paragraph") && v.get("content").and_then(Value::as_array).map_or(true, |c| c.is_empty())
+    v.get("type").and_then(Value::as_str) == Some("paragraph") && v.get("content").and_then(Value::as_array).is_none_or(|c| c.is_empty())
 }
 
 /// `normalizeDoc` of `plain.ts` on raw JSON: a title first and an empty line last.

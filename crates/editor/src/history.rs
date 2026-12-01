@@ -282,7 +282,7 @@ impl History {
                 History { undone: history.undone.add_transform(tr, None), prev_ranges: None, ..history }
             };
         }
-        if tr.add_to_history() && appended.map_or(true, |r| r.recorded) {
+        if tr.add_to_history() && appended.is_none_or(|r| r.recorded) {
             let composition = tr.composition();
             let new_group = history.prev_time == 0
                 || (appended.is_none()

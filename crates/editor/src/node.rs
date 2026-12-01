@@ -34,6 +34,9 @@ struct NodeInner {
     key: BlockKey,
 }
 
+/// A `nodes_between` visitor: (node, absolute pos, parent, index), returns whether to descend.
+pub type NodesFn<'a> = dyn FnMut(&Node, u32, Option<&Node>, usize) -> bool + 'a;
+
 #[derive(Clone, Default)]
 pub struct Fragment(Arc<[Node]>);
 
@@ -137,7 +140,7 @@ impl Fragment {
     }
     /// ProseMirror's `Fragment.nodesBetween`; `f` gets (node, absolute pos, parent, index) and returns whether to
     /// descend.
-    pub fn nodes_between(&self, from: u32, to: u32, f: &mut dyn FnMut(&Node, u32, Option<&Node>, usize) -> bool, node_start: u32, parent: Option<&Node>) {
+    pub fn nodes_between(&self, from: u32, to: u32, f: &mut NodesFn<'_>, node_start: u32, parent: Option<&Node>) {
         let mut pos = 0;
         for (i, child) in self.0.iter().enumerate() {
             if pos >= to {
@@ -159,7 +162,7 @@ impl Fragment {
 }
 
 fn out_push(out: &mut Vec<Node>, n: Node) {
-    if n.is_text() && n.text().map_or(true, str::is_empty) {
+    if n.is_text() && n.text().is_none_or(str::is_empty) {
         return;
     }
     if let Some(last) = out.last_mut() {
@@ -311,7 +314,7 @@ impl Node {
         self.0.ty == *ty && marks.map_or(self.0.marks.is_empty(), |m| self.0.marks == *m)
     }
     /// ProseMirror's `Node.nodesBetween`.
-    pub fn nodes_between(&self, from: u32, to: u32, f: &mut dyn FnMut(&Node, u32, Option<&Node>, usize) -> bool) {
+    pub fn nodes_between(&self, from: u32, to: u32, f: &mut NodesFn<'_>) {
         self.0.content.nodes_between(from, to, f, 0, Some(self));
     }
     pub fn marks(&self) -> &MarkSet {
