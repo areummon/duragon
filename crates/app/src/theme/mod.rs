@@ -248,7 +248,7 @@ impl Theme {
                 sans: fonts::SANS,
                 serif: fonts::SERIF,
                 voice: if i.lettering == Lettering::Notes { fonts::SANS } else { fonts::SERIF },
-                mono: fonts::MONO,
+                mono: fonts::mono(),
             },
             size: Sizes {
                 note: px(match i.text_size {

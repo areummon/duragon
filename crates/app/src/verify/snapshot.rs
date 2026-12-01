@@ -15,6 +15,18 @@ pub struct AppSnapshot {
     pub minds: Vec<String>,
     pub theme: ThemeSnap,
     pub voice: VoiceSnap,
+    /// The open note, once it has drawn a frame.
+    pub editor: Option<EditorSnap>,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct EditorSnap {
+    pub note_id: String,
+    pub blocks: usize,
+    /// The blocks the last frame rendered: the first, and one past the last.
+    pub rendered: (usize, usize),
+    pub leaves_with_geometry: usize,
+    pub scroll_y: f32,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
@@ -58,5 +70,19 @@ pub fn snapshot(cx: &App) -> AppSnapshot {
         minds: library.minds.iter().map(|m| m.name.clone()).collect(),
         theme: ThemeSnap { dark: t.dark, switching: t.switching },
         voice: VoiceSnap { listening: models.voice.read(cx).status.as_ref().is_some_and(|s| s.listening) },
+        editor: editor_snapshot(cx),
     }
+}
+
+fn editor_snapshot(cx: &App) -> Option<EditorSnap> {
+    let (id, view) = cx.try_global::<crate::editor::open::ActiveNote>()?.0.clone()?;
+    let view = view.read(cx);
+    let stats = view.stats.borrow();
+    Some(EditorSnap {
+        note_id: id,
+        blocks: stats.blocks,
+        rendered: (stats.rendered.first, stats.rendered.end),
+        leaves_with_geometry: view.geometry().borrow().leaves.len(),
+        scroll_y: view.scroll_y(),
+    })
 }

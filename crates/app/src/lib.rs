@@ -2,6 +2,7 @@
 pub mod args;
 pub mod boot;
 pub mod dirs;
+pub mod editor;
 pub mod events;
 pub mod fonts;
 pub mod services;
