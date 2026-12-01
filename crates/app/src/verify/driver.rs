@@ -59,14 +59,11 @@ async fn run(cmd: &DriveCommand, window: AnyWindowHandle, cx: &mut gpui_kit::Asy
         DriveCommand::Wait { predicate, timeout_ms } => {
             let deadline = Instant::now() + Duration::from_millis(*timeout_ms);
             loop {
-                match Ok::<_, ()>(cx.update(|cx| holds(predicate, cx))) {
-                    Ok(Ok(true)) => return json!({ "held": true }),
-                    Ok(Ok(false)) if Instant::now() < deadline => {
-                        cx.background_executor().timer(Duration::from_millis(50)).await
-                    }
-                    Ok(Ok(false)) => return json!({ "held": false }),
-                    Ok(Err(e)) => return json!({ "error": e }),
-                    Err(_) => return json!({ "error": "the app closed" }),
+                match cx.update(|cx| holds(predicate, cx)) {
+                    Ok(true) => return json!({ "held": true }),
+                    Ok(false) if Instant::now() < deadline => cx.background_executor().timer(Duration::from_millis(50)).await,
+                    Ok(false) => return json!({ "held": false }),
+                    Err(e) => return json!({ "error": e }),
                 }
             }
         }

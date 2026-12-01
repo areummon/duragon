@@ -9,7 +9,8 @@ mod palette;
 
 use std::sync::Arc;
 
-use duragon_core::model::{Appearance, InkColour, Lettering, TextSize};
+use duragon_core::model::{Appearance, InkColour, Lettering, Settings, TextSize};
+pub use duragon_editor::schema::TextColor;
 use gpui_kit::{App, Global, Pixels, Rgba, px};
 
 pub use color::{channels, mix, over, to_hex, with_alpha};
@@ -17,22 +18,6 @@ use color::{fade, TRANSPARENT};
 use palette::*;
 
 use crate::fonts;
-
-/// The seven text colours of the editor's colour mark and of the ink choice.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum TextColor {
-    Gray,
-    Brown,
-    Red,
-    Orange,
-    Green,
-    Blue,
-    Purple,
-}
-
-impl TextColor {
-    pub const ALL: [TextColor; 7] = [Self::Gray, Self::Brown, Self::Red, Self::Orange, Self::Green, Self::Blue, Self::Purple];
-}
 
 /// Syntax highlight roles (spec 1.3). Comments, quotes and deletions use `faint`, italic.
 #[derive(Clone, PartialEq, Debug)]
@@ -272,7 +257,7 @@ impl Theme {
 fn drag_ghost(rule: Rgba) -> Vec<ShadowSpec> {
     vec![
         ShadowSpec { color: rule, x: 0.0, y: 0.0, blur: 0.0, spread: 1.0 },
-        ShadowSpec { color: with_alpha(hex(0x000000), 0.12), x: 0.0, y: 6.0, blur: 18.0, spread: 0.0 },
+        ShadowSpec { color: BLACK_A31, x: 0.0, y: 6.0, blur: 18.0, spread: 0.0 },
     ]
 }
 
@@ -299,35 +284,59 @@ impl Derived {
     }
 }
 
-/// The window's colour before its first paint, so there is no black first frame (spec 1.1).
-pub fn window_paper(dark: bool) -> Rgba {
-    if dark { INK_100 } else { SAND_50 }
-}
-
 /// The current theme, and the one a switch came from while it fades.
 pub struct ThemeState {
-    pub current: Arc<Theme>,
-    /// Set by a switch, cleared when the cross-fade ends. Nothing fades yet: G1 and P3 own the fade.
-    pub fading_from: Option<Arc<Theme>>,
-    pub inputs: ThemeInputs,
+    current: Arc<Theme>,
+    fading_from: Option<Arc<Theme>>,
+    inputs: ThemeInputs,
     reduced_motion: bool,
+    /// Bumped by every switch, so a switch's end timer ignores a switch that came after it.
+    generation: u64,
 }
 
 impl Global for ThemeState {}
+
+impl ThemeState {
+    pub fn current(&self) -> &Arc<Theme> {
+        &self.current
+    }
+
+    /// The theme a switch came from, until its cross-fade ends. The cross-fade (G1m) reads it.
+    pub fn fading_from(&self) -> Option<&Arc<Theme>> {
+        self.fading_from.as_ref()
+    }
+
+    pub fn inputs(&self) -> ThemeInputs {
+        self.inputs
+    }
+}
 
 /// The one accessor.
 pub fn theme(cx: &App) -> Arc<Theme> {
     cx.global::<ThemeState>().current.clone()
 }
 
-pub fn install(cx: &mut App) {
-    let reduced_motion = std::env::var_os("DURAGON_REDUCED_MOTION").is_some_and(|v| v != "0");
-    let inputs = ThemeInputs { system_dark: system_dark(cx), ..ThemeInputs::default() };
+/// Whether a theme switch is repainting. Motion snaps while it is (spec 1.1).
+pub fn switching(cx: &App) -> bool {
+    cx.try_global::<ThemeState>().is_some_and(|s| s.current.switching)
+}
+
+impl ThemeInputs {
+    /// The inputs the saved settings give. Boot resolves the first theme from them, so the first frame is the right one.
+    pub fn from_settings(s: &Settings, system_dark: bool) -> Self {
+        Self { appearance: s.appearance, system_dark, ink: s.ink_colour, lettering: s.lettering, text_size: s.text_size }
+    }
+}
+
+/// Installs the theme for `inputs`. It is the first frame's theme, so nothing fades into it.
+pub fn install(cx: &mut App, inputs: ThemeInputs) {
+    let reduced_motion = cx.reduce_motion() || std::env::var_os("DURAGON_REDUCED_MOTION").is_some_and(|v| v != "0");
     cx.set_global(ThemeState {
         current: Arc::new(Theme::resolve(&inputs, reduced_motion)),
         fading_from: None,
         inputs,
         reduced_motion,
+        generation: 0,
     });
     kit::project(cx);
 }
@@ -337,7 +346,8 @@ pub fn system_dark(cx: &App) -> bool {
     matches!(cx.window_appearance(), Dark | VibrantDark)
 }
 
-/// Resolves the theme for `change(inputs)` and installs it if it differs.
+/// Resolves the theme for `change(inputs)` and installs it if it differs. A switch sets `switching` and keeps the old
+/// theme in `fading_from` until [`SWITCH_MS`] have passed.
 pub fn update_inputs(cx: &mut App, change: impl FnOnce(&mut ThemeInputs)) {
     let state = cx.global::<ThemeState>();
     let mut inputs = state.inputs;
@@ -345,13 +355,35 @@ pub fn update_inputs(cx: &mut App, change: impl FnOnce(&mut ThemeInputs)) {
     if inputs == state.inputs {
         return;
     }
-    let next = Arc::new(Theme::resolve(&inputs, state.reduced_motion));
+    let mut next = Theme::resolve(&inputs, state.reduced_motion);
     let state = cx.global_mut::<ThemeState>();
-    if *next != *state.current {
-        state.fading_from = Some(std::mem::replace(&mut state.current, next));
-    }
     state.inputs = inputs;
+    if (Theme { switching: false, ..(*state.current).clone() }) == next {
+        return;
+    }
+    next.switching = true;
+    state.fading_from = Some(std::mem::replace(&mut state.current, Arc::new(next)));
+    state.generation += 1;
+    let generation = state.generation;
     kit::project(cx);
+    let ms = if cx.reduce_motion() { 0 } else { SWITCH_MS };
+    cx.spawn(async move |cx| {
+        cx.background_executor().timer(std::time::Duration::from_millis(ms)).await;
+        cx.update(|cx| end_switch(generation, cx));
+    })
+    .detach();
+}
+
+/// How long a switch keeps `switching` set: the cross-fade of spec 1.1.
+pub const SWITCH_MS: u64 = 250;
+
+fn end_switch(generation: u64, cx: &mut App) {
+    let state = cx.global_mut::<ThemeState>();
+    if state.generation != generation {
+        return;
+    }
+    state.fading_from = None;
+    state.current = Arc::new(Theme { switching: false, ..(*state.current).clone() });
 }
 
 #[cfg(test)]

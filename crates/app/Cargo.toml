@@ -24,6 +24,7 @@ test-support = ["dep:tempfile", "dep:gpui-pre", "dep:gpui-pre-platform", "dep:gp
 [dependencies]
 anyhow = "1"
 duragon-core = { path = "../core" }
+duragon-editor = { path = "../editor" }
 futures = "0.3"
 gpui-kit = "0.12"
 serde = { version = "1", features = ["derive"] }

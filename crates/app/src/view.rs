@@ -23,10 +23,10 @@ impl Render for Home {
         let models = Models::get(cx);
         let session = models.session.read(cx);
         let library = models.library.read(cx);
-        let status = match (&session.failure, session.ready) {
+        let status = match (session.failure(), session.ready()) {
             (Some(e), _) => format!("Could not read the notebook: {e}"),
             (None, false) => "Reading notes...".to_string(),
-            (None, true) => format!("{} notes", library.notes.len()),
+            (None, true) => match library.notes.len() { 1 => "1 note".to_string(), n => format!("{n} notes") },
         };
         let rows = library.notes.iter().take(12).map(|n| {
             div().test_id(TestId::NoteRow(n.id.clone())).child(if n.title.is_empty() { "Untitled".to_string() } else { n.title.clone() })

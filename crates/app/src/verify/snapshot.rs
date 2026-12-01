@@ -42,8 +42,8 @@ pub fn snapshot(cx: &App) -> AppSnapshot {
     let library = models.library.read(cx);
     let t = theme(cx);
     AppSnapshot {
-        ready: session.ready,
-        failure: session.failure.clone(),
+        ready: session.ready(),
+        failure: session.failure().map(String::from),
         notes: library
             .notes
             .iter()
