@@ -2171,6 +2171,7 @@ dependencies = [
  "gpui-pre-platform",
  "gpui-pre-wgpu",
  "image",
+ "rusqlite",
  "serde",
  "serde_json",
  "tempfile",

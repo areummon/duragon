@@ -16,6 +16,7 @@ pub struct ScaleBox {
     scale: f32,
     origin: Point<f32>,
     dy: Pixels,
+    fill_width: bool,
     child: AnyElement,
 }
 
@@ -25,6 +26,7 @@ pub fn scale_box(id: impl Into<ElementId>, scale: f32, child: impl IntoElement) 
         scale,
         origin: point(0.5, 0.5),
         dy: px(0.),
+        fill_width: false,
         child: child.into_any_element(),
     }
 }
@@ -34,12 +36,18 @@ impl ScaleBox {
         self.origin = point(x, y);
         self
     }
+
     pub fn translate_y(mut self, dy: Pixels) -> Self {
         self.dy = dy;
         self
     }
-}
 
+    /// Take the parent's full width instead of shrinking to the child's intrinsic width (e.g. menu rows).
+    pub fn fill_width(mut self) -> Self {
+        self.fill_width = true;
+        self
+    }
+}
 
 impl Element for ScaleBox {
     type RequestLayoutState = ();
@@ -64,8 +72,13 @@ impl Element for ScaleBox {
             (s.natural, s)
         });
         let mut style = Style::default();
+        if self.fill_width {
+            style.size.width = relative(1.0).into();
+        }
         if let Some(n) = natural {
-            style.size.width = n.width.into();
+            if !self.fill_width {
+                style.size.width = n.width.into();
+            }
             style.size.height = n.height.into();
         }
         (window.request_layout(style, None, cx), ())
@@ -82,24 +95,27 @@ impl Element for ScaleBox {
     ) {
         let s = self.scale;
         let rem = window.rem_size();
-        let (scaled, origin) = window.with_rem_size(Some(rem * s), |window| {
+        let scaled = window.with_rem_size(Some(rem * s), |window| {
             let avail = match f32::from(bounds.size.width) > 0.0 {
                 true => AvailableSpace::Definite(bounds.size.width * s),
                 false => AvailableSpace::MaxContent,
             };
-            let scaled = self
+            let measured = self
                 .child
                 .layout_as_root(size(avail, AvailableSpace::MinContent), window, cx);
             // transform-origin: the point (ox,oy) of the unscaled box stays fixed
-            let natural = size(scaled.width / s, scaled.height / s);
+            let natural = if self.fill_width && f32::from(bounds.size.width) > 0.0 {
+                size(bounds.size.width, measured.height / s)
+            } else {
+                size(measured.width / s, measured.height / s)
+            };
             let o = point(
                 bounds.origin.x + natural.width * self.origin.x * (1.0 - s),
                 bounds.origin.y + natural.height * self.origin.y * (1.0 - s) + self.dy,
             );
             self.child.prepaint_at(o, window, cx);
-            (natural, o)
+            natural
         });
-        let _ = origin;
         let changed = window.with_element_state(id.unwrap(), |st: Option<BoxState>, _| {
             let mut st = st.unwrap_or_default();
             let c = st.natural.is_none_or(|n| {

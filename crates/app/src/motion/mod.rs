@@ -115,12 +115,22 @@ impl Interpolate for Spatial {
 /// Moves toward `target` by `m` (spec 2.3). The first call adopts `target`. Interrupted, it continues from where it
 /// is, and a reversal is shortened as CSS does. Under reduced motion the opacity keeps its timing and everything
 /// spatial jumps.
+#[allow(clippy::disallowed_methods)]
 pub fn transition_visual(id: impl Into<TransitionId>, target: Visual, m: Motion, window: &mut Window, cx: &mut App) -> Visual {
+    let _ = crate::theme::sync_reduced_motion(cx);
     let m = snap_while_switching(m, cx);
     let id: TransitionId = id.into();
     let opacity = base::transition((id.clone(), "opacity"), target.opacity, m.transition(ReducedMotion::Continue), window, cx);
     let spatial = base::transition((id, "spatial"), target.spatial(), m.transition(ReducedMotion::Finish), window, cx);
     Visual { opacity, offset: spatial.offset, scale: spatial.scale, rotate: spatial.rotate, reveal: spatial.reveal }
+}
+
+/// Press scale (spec 2.3): animates toward `pressed_scale` (e.g. 0.97) while pressed and back to 1.0 on release.
+/// Under reduced motion press scales are removed completely (spec 2.5), so the target stays 1.0.
+pub fn press_scale(id: impl Into<TransitionId>, pressed: bool, pressed_scale: f32, m: Motion, window: &mut Window, cx: &mut App) -> f32 {
+    let reduced = crate::theme::sync_reduced_motion(cx);
+    let target = if pressed && !reduced { pressed_scale } else { 1.0 };
+    transition_visual(id, Visual::SHOWN.with_scale(target), m, window, cx).scale
 }
 
 /// A theme switch repaints in one frame (spec 1.1): colours and motion in flight adopt their targets.
@@ -177,32 +187,50 @@ struct PresenceState {
     from: f32,
     present: bool,
     since: std::time::Instant,
+    duration: Duration,
 }
 
 /// Mount and unmount with JS-transition semantics. `None` means unmounted: render nothing. While `Some`, draw the
-/// element with `.visual(...)`. An exit runs from wherever the entrance had got to.
+/// element with `.visual(...)`. An interrupted reversal runs from the current eased progress with duration scaled by
+/// the remaining distance (`duration * |target - current|`), matching Svelte 5.
 pub fn presence(id: impl Into<TransitionId>, present: bool, enter: Enter, window: &mut Window, cx: &mut App) -> Option<Visual> {
     let key: ElementId = ElementId::NamedChild(ElementId::from(id.into()).into(), "__motion-presence".into());
     let now = cx.background_executor().now();
     // Never shown yet: already finished hiding, so a closed element mounts nothing.
     let long_ago = now.checked_sub(Duration::from_secs(3600)).unwrap_or(now);
-    let state = window.use_keyed_state(key, cx, |_, _| PresenceState { from: 0.0, present: false, since: long_ago });
-    let reduced = cx.reduce_motion();
-    let motion = enter.motion(present);
-    // Opacity keeps its timing under reduced motion. Unfold, which only wipes, is instant.
-    let ms = if reduced && matches!(enter, Enter::Unfold { .. }) { 0 } else { motion.ms };
-    let value_at = |s: &PresenceState, ms: u32, ease: Ease, now: std::time::Instant| {
+    let state = window.use_keyed_state(key, cx, |_, _| PresenceState { from: 0.0, present: false, since: long_ago, duration: Duration::ZERO });
+    let reduced = crate::theme::sync_reduced_motion(cx);
+    let full_duration = |entering: bool| -> Duration {
+        let m = snap_while_switching(enter.motion(entering), cx);
+        if reduced && matches!(enter, Enter::Unfold { .. }) {
+            Duration::ZERO
+        } else {
+            Duration::from_millis(m.ms as u64)
+        }
+    };
+    let value_at = |s: &PresenceState, ease: Ease, now: std::time::Instant| {
         let target = if s.present { 1.0 } else { 0.0 };
-        let p = if ms == 0 { 1.0 } else { (now.saturating_duration_since(s.since).as_secs_f32() / (ms as f32 / 1000.0)).clamp(0.0, 1.0) };
+        let p = if s.duration.is_zero() {
+            1.0
+        } else {
+            (now.saturating_duration_since(s.since).as_secs_f32() / s.duration.as_secs_f32()).clamp(0.0, 1.0)
+        };
         (s.from + (target - s.from) * ease.sample(p), p)
     };
     let mut s = *state.read(cx);
     if s.present != present {
-        let (v, _) = value_at(&s, if s.present { enter.motion(true).ms } else { enter.motion(false).ms }, motion.ease, now);
-        s = PresenceState { from: v, present, since: now };
+        let prev_ease = enter.motion(s.present).ease;
+        let (v, _) = value_at(&s, prev_ease, now);
+        let target = if present { 1.0 } else { 0.0 };
+        let distance = (target - v).abs().clamp(0.0, 1.0);
+        let duration = full_duration(present).mul_f32(distance);
+        s = PresenceState { from: v, present, since: now, duration };
         state.update(cx, |st, _| *st = s);
+    } else if (reduced && matches!(enter, Enter::Unfold { .. })) || crate::theme::switching(cx) {
+        s.duration = Duration::ZERO;
     }
-    let (t, p) = value_at(&s, ms, motion.ease, now);
+    let ease = enter.motion(s.present).ease;
+    let (t, p) = value_at(&s, ease, now);
     if p < 1.0 {
         window.request_animation_frame();
     }
@@ -242,7 +270,7 @@ pub fn keyframes<T: Interpolate + Clone + 'static>(
     window: &mut Window,
     cx: &mut App,
 ) -> T {
-    let frames = match (cx.reduce_motion(), reduced) {
+    let frames = match (crate::theme::sync_reduced_motion(cx), reduced) {
         (false, _) | (true, Reduced::Same) => frames,
         (true, Reduced::Value(v)) => return v,
         (true, Reduced::Frames(alt)) => return play(id.into(), &alt, m, repeat, window, cx),
@@ -250,6 +278,7 @@ pub fn keyframes<T: Interpolate + Clone + 'static>(
     play(id.into(), frames, m, repeat, window, cx)
 }
 
+#[allow(clippy::disallowed_methods)]
 fn play<T: Interpolate + Clone + 'static>(id: TransitionId, frames: &Keyframes<T>, m: Motion, repeat: bool, window: &mut Window, cx: &mut App) -> T {
     let mut timing = Timing::new(Duration::from_millis(m.ms as u64)).delay(SignedDuration::positive(Duration::from_millis(m.delay_ms as u64)));
     if repeat {
@@ -271,13 +300,18 @@ pub trait VisualExt: IntoElement + Sized {
     /// Opacity and offset always. Scale needs the content authored in rems (see [`ScaleBox`]). `id` keys the measuring
     /// state of the scale and reveal wrappers.
     fn visual(self, id: impl Into<ElementId>, v: Visual) -> AnyElement {
+        self.visual_with_origin(id, v, point(0.5, 0.5))
+    }
+
+    /// Like [`VisualExt::visual`], pinning scale around `origin` (0..=1 in each axis, e.g. `(0.0, 0.0)` for top-left).
+    fn visual_with_origin(self, id: impl Into<ElementId>, v: Visual, origin: Point<f32>) -> AnyElement {
         let id: ElementId = id.into();
         let mut el = self.into_any_element();
         if v.reveal < 1.0 {
             el = reveal_box((id.clone(), "reveal"), v.reveal, el).into_any_element();
         }
         if (v.scale - 1.0).abs() > f32::EPSILON {
-            el = scale_box((id, "scale"), v.scale, el).into_any_element();
+            el = scale_box((id, "scale"), v.scale, el).origin(origin.x, origin.y).into_any_element();
         }
         div().relative().left(v.offset.x).top(v.offset.y).opacity(v.opacity).child(el).into_any_element()
     }
@@ -290,7 +324,6 @@ pub fn running(status: MotionStatus) -> bool {
     matches!(status, MotionStatus::Delayed | MotionStatus::Running)
 }
 
-
 #[derive(Clone, Copy, PartialEq, Debug)]
 struct Srgb([f32; 4]);
 
@@ -301,6 +334,7 @@ impl Interpolate for Srgb {
 }
 
 /// A colour that moves to `target` by `m`. Colour changes keep their timing under reduced motion (spec 2.5).
+#[allow(clippy::disallowed_methods)]
 pub fn transition_color(id: impl Into<TransitionId>, target: Rgba, m: Motion, window: &mut Window, cx: &mut App) -> Rgba {
     let m = snap_while_switching(m, cx);
     let v = base::transition(id, Srgb([target.r, target.g, target.b, target.a]), m.transition(ReducedMotion::Continue), window, cx).0;
@@ -325,6 +359,7 @@ mod tests {
         Pop,
         Unfold,
         Drawer,
+        Press,
     }
 
     const RISE: Enter = Enter::Rise { y: 4.0, scale: 0.97, ms: 180 };
@@ -347,6 +382,10 @@ mod tests {
                 Kind::Drawer => {
                     let target = if open { Visual::SHOWN } else { Visual::HIDDEN.with_offset(-24., 0.) };
                     Some(transition_visual("probe", target, tokens::DRAWER, window, cx))
+                }
+                Kind::Press => {
+                    let s = press_scale("probe", open, 0.97, tokens::PRESS, window, cx);
+                    Some(Visual::SHOWN.with_scale(s))
                 }
             };
             self.out.set(seen);
@@ -480,5 +519,69 @@ mod tests {
             let mut rig = Rig::new(kind, false);
             assert!(rig.frame().is_none(), "{kind:?} closed at mount");
         }
+    }
+
+    #[test]
+    fn interrupted_reversal_shortens_duration_proportionally() {
+        // Cut a 180ms quintOut rise at 30% (54ms): eased progress is 1 - 0.7^5 = 0.83193.
+        // Svelte 5 reverses over duration * |0 - 0.83193| = 149.75ms (not the full 180ms).
+        let mut rig = Rig::new(Kind::Rise, false);
+        rig.open.set(true);
+        rig.frame();
+        let cut = rig.at(54).expect("mounted at 54ms");
+        let expected_v = Ease::QuintOut.sample(54.0 / 180.0);
+        assert!(close(cut.opacity, expected_v), "opacity at 30%: got {}, want {expected_v}", cut.opacity);
+
+        rig.open.set(false);
+        let rev_start = rig.frame().expect("still mounted at reversal start");
+        assert!(close(rev_start.opacity, expected_v), "reversal starts from current eased progress");
+
+        // Still mounted at 140ms into the reversal (< 149.75ms).
+        let still_there = rig.at(140);
+        assert!(still_there.is_some(), "expected still mounted at 140ms of ~150ms reversal");
+
+        // Unmounted by 152ms (well before the unshortened 180ms).
+        let gone = rig.at(12);
+        assert!(gone.is_none(), "expected unmounted at 152ms (~0.832 * 180ms), got {gone:?}");
+    }
+
+    #[test]
+    fn press_scale_animates_normally_and_stays_identity_under_reduced_motion() {
+        let s = Ease::Step.sample(0.5);
+        let [a, b, c] = samples(Kind::Press, false, 160);
+        assert_visual("press 0%", a, 1.0, 0.0, 1.0, 1.0);
+        assert_visual("press 50%", b, 1.0, 0.0, 1.0 - 0.03 * s, 1.0);
+        assert_visual("press 100%", c, 1.0, 0.0, 0.97, 1.0);
+
+        let [a, b, c] = samples(Kind::Press, true, 160);
+        for (label, v) in [("0%", a), ("50%", b), ("100%", c)] {
+            assert_visual(&format!("press {label} reduced"), v, 1.0, 0.0, 1.0, 1.0);
+        }
+    }
+
+    #[test]
+    fn reduced_motion_override_and_live_refresh_reach_motion() {
+        // 1. DURAGON_REDUCED_MOTION path: install_with_reduced_override(..., true) sets both Theme.reduced_motion and motion.
+        let mut cx = bare();
+        cx.update(|cx| crate::theme::install_with_reduced_override(cx, crate::theme::ThemeInputs::default(), true));
+        assert!(cx.update(|cx| crate::theme::theme(cx).reduced_motion));
+        let (open, out) = (Rc::new(Cell::new(false)), Rc::new(Cell::new(None)));
+        let probe = Probe { kind: Kind::Rise, open: open.clone(), out: out.clone() };
+        let window: AnyWindowHandle = cx.open_window(gpui_kit::size(px(200.), px(100.)), |_, cx| cx.new(|_| probe)).expect("window").into();
+        let mut rig = Rig { cx, window, open, out };
+        rig.frame();
+        rig.open.set(true);
+        let v = rig.frame().expect("mounted");
+        assert_visual("override rise 0%", v, 0.0, 0.0, 1.0, 1.0);
+
+        // 2. Live change on App::reduce_motion refreshes Theme.reduced_motion and affects motion.
+        let mut rig = Rig::new(Kind::Rise, false);
+        assert!(!rig.cx.update(|cx| crate::theme::theme(cx).reduced_motion));
+        rig.cx.update(|cx| cx.set_reduce_motion(true));
+        assert!(rig.cx.update(|cx| crate::theme::theme(cx).reduced_motion));
+        rig.open.set(true);
+        let v = rig.frame().expect("mounted");
+        assert_visual("refreshed rise 0%", v, 0.0, 0.0, 1.0, 1.0);
+        assert!(rig.cx.update(|cx| cx.global::<crate::theme::ThemeState>().current().reduced_motion));
     }
 }

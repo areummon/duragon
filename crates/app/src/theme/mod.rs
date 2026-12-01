@@ -31,6 +31,17 @@ pub struct Syntax {
 }
 
 #[derive(Clone, PartialEq, Debug)]
+struct TextColors {
+    gray: Rgba,
+    brown: Rgba,
+    red: Rgba,
+    orange: Rgba,
+    green: Rgba,
+    blue: Rgba,
+    purple: Rgba,
+}
+
+#[derive(Clone, PartialEq, Debug)]
 pub struct Colors {
     pub paper: Rgba,
     pub shelf: Rgba,
@@ -45,13 +56,21 @@ pub struct Colors {
     pub bulb: Rgba,
     pub veil: Rgba,
     pub veil_soft: Rgba,
-    text: [Rgba; 7],
+    text: TextColors,
     pub syntax: Syntax,
 }
 
 impl Colors {
     pub fn text(&self, c: TextColor) -> Rgba {
-        self.text[c as usize]
+        match c {
+            TextColor::Gray => self.text.gray,
+            TextColor::Brown => self.text.brown,
+            TextColor::Red => self.text.red,
+            TextColor::Orange => self.text.orange,
+            TextColor::Green => self.text.green,
+            TextColor::Blue => self.text.blue,
+            TextColor::Purple => self.text.purple,
+        }
     }
 }
 
@@ -162,25 +181,25 @@ impl Theme {
     pub fn resolve(i: &ThemeInputs, reduced_motion: bool) -> Theme {
         let dark = i.dark();
         let pick = |light: Rgba, dk: Rgba| if dark { dk } else { light };
-        let text = [
-            pick(SAND_650, INK_700),
-            pick(BROWN_600, BROWN_400),
-            pick(RED_600, RED_400),
-            pick(ORANGE_600, ORANGE_400),
-            pick(GREEN_600, GREEN_400),
-            pick(BLUE_600, BLUE_400),
-            pick(PURPLE_600, PURPLE_400),
-        ];
+        let text = TextColors {
+            gray: pick(SAND_650, INK_700),
+            brown: pick(BROWN_600, BROWN_400),
+            red: pick(RED_600, RED_400),
+            orange: pick(ORANGE_600, ORANGE_400),
+            green: pick(GREEN_600, GREEN_400),
+            blue: pick(BLUE_600, BLUE_400),
+            purple: pick(PURPLE_600, PURPLE_400),
+        };
         let base_riddle = pick(SAND_900, INK_1000);
         // The ink choice replaces `riddle` (and `riddle-ink`) with the matching text role.
         let riddle = match i.ink {
             InkColour::Ink => base_riddle,
-            InkColour::Blue => text[TextColor::Blue as usize],
-            InkColour::Green => text[TextColor::Green as usize],
-            InkColour::Red => text[TextColor::Red as usize],
-            InkColour::Purple => text[TextColor::Purple as usize],
-            InkColour::Brown => text[TextColor::Brown as usize],
-            InkColour::Orange => text[TextColor::Orange as usize],
+            InkColour::Blue => text.blue,
+            InkColour::Green => text.green,
+            InkColour::Red => text.red,
+            InkColour::Purple => text.purple,
+            InkColour::Brown => text.brown,
+            InkColour::Orange => text.orange,
         };
         let c = Colors {
             paper: pick(SAND_50, INK_100),
@@ -311,9 +330,31 @@ impl ThemeState {
     }
 }
 
-/// The one accessor.
+/// The one accessor. Reflects live `App::reduce_motion` even before a mutable refresh runs.
 pub fn theme(cx: &App) -> Arc<Theme> {
-    cx.global::<ThemeState>().current.clone()
+    let current = &cx.global::<ThemeState>().current;
+    let live = cx.reduce_motion();
+    if current.reduced_motion == live {
+        current.clone()
+    } else {
+        Arc::new(Theme { reduced_motion: live, ..(**current).clone() })
+    }
+}
+
+/// Refreshes `Theme.reduced_motion` from `App::reduce_motion` when the platform or caller changed it,
+/// and returns the resolved `Theme.reduced_motion` value.
+pub fn sync_reduced_motion(cx: &mut App) -> bool {
+    let live = cx.reduce_motion();
+    if cx.has_global::<ThemeState>() {
+        let state = cx.global_mut::<ThemeState>();
+        if state.current.reduced_motion != live || state.reduced_motion != live {
+            state.reduced_motion = live;
+            state.current = Arc::new(Theme { reduced_motion: live, ..(*state.current).clone() });
+        }
+        state.current.reduced_motion
+    } else {
+        live
+    }
 }
 
 /// Whether a theme switch is repainting. Motion snaps while it is (spec 1.1).
@@ -328,9 +369,22 @@ impl ThemeInputs {
     }
 }
 
+fn env_reduced_motion(val: Option<&std::ffi::OsStr>) -> bool {
+    val.is_some_and(|v| !v.is_empty() && v != "0")
+}
+
 /// Installs the theme for `inputs`. It is the first frame's theme, so nothing fades into it.
 pub fn install(cx: &mut App, inputs: ThemeInputs) {
-    let reduced_motion = cx.reduce_motion() || std::env::var_os("DURAGON_REDUCED_MOTION").is_some_and(|v| v != "0");
+    let force_reduced = env_reduced_motion(std::env::var_os("DURAGON_REDUCED_MOTION").as_deref());
+    install_with_reduced_override(cx, inputs, force_reduced);
+}
+
+pub(crate) fn install_with_reduced_override(cx: &mut App, inputs: ThemeInputs, force_reduced: bool) {
+    if force_reduced {
+        // Explicit override so Linux's async portal callback cannot clear `DURAGON_REDUCED_MOTION`.
+        gpui_kit::base::set_reduce_motion_preference(gpui_kit::base::ReduceMotionPreference::Reduce, cx);
+    }
+    let reduced_motion = cx.reduce_motion();
     cx.set_global(ThemeState {
         current: Arc::new(Theme::resolve(&inputs, reduced_motion)),
         fading_from: None,
@@ -349,13 +403,14 @@ pub fn system_dark(cx: &App) -> bool {
 /// Resolves the theme for `change(inputs)` and installs it if it differs. A switch sets `switching` and keeps the old
 /// theme in `fading_from` until [`SWITCH_MS`] have passed.
 pub fn update_inputs(cx: &mut App, change: impl FnOnce(&mut ThemeInputs)) {
+    let reduced = sync_reduced_motion(cx);
     let state = cx.global::<ThemeState>();
     let mut inputs = state.inputs;
     change(&mut inputs);
     if inputs == state.inputs {
         return;
     }
-    let mut next = Theme::resolve(&inputs, state.reduced_motion);
+    let mut next = Theme::resolve(&inputs, reduced);
     let state = cx.global_mut::<ThemeState>();
     state.inputs = inputs;
     if (Theme { switching: false, ..(*state.current).clone() }) == next {
@@ -366,7 +421,7 @@ pub fn update_inputs(cx: &mut App, change: impl FnOnce(&mut ThemeInputs)) {
     state.generation += 1;
     let generation = state.generation;
     kit::project(cx);
-    let ms = if cx.reduce_motion() { 0 } else { SWITCH_MS };
+    let ms = if reduced { 0 } else { SWITCH_MS };
     cx.spawn(async move |cx| {
         cx.background_executor().timer(std::time::Duration::from_millis(ms)).await;
         cx.update(|cx| end_switch(generation, cx));
@@ -446,11 +501,34 @@ mod tests {
         ] {
             assert_eq!((to_hex(*role.0), to_hex(*role.1)), (light.to_string(), dark.to_string()), "{name}");
         }
-        assert_eq!(to_hex(l.c.text(TextColor::Gray)), "#858179");
-        assert_eq!(to_hex(d.c.text(TextColor::Purple)), "#bc98e4");
+        for (variant, light, dark) in [
+            (TextColor::Gray, "#858179", "#9a968e"),
+            (TextColor::Brown, "#8a5a3b", "#c4976f"),
+            (TextColor::Red, "#b23b33", "#e8796e"),
+            (TextColor::Orange, "#b5621f", "#e59b5b"),
+            (TextColor::Green, "#47763d", "#8fc183"),
+            (TextColor::Blue, "#33689c", "#84afe3"),
+            (TextColor::Purple, "#774f9c", "#bc98e4"),
+        ] {
+            assert_eq!(
+                (to_hex(l.c.text(variant)), to_hex(d.c.text(variant))),
+                (light.to_string(), dark.to_string()),
+                "text-{variant:?}",
+            );
+        }
         // Alpha roles.
         assert_eq!(l.c.riddle_line, hexa(0x1d1c1a52));
         assert_eq!(d.c.veil, hexa(0x00000073));
+    }
+
+    #[test]
+    fn env_reduced_motion_parses_override() {
+        use std::ffi::OsStr;
+        assert!(!env_reduced_motion(None));
+        assert!(!env_reduced_motion(Some(OsStr::new(""))));
+        assert!(!env_reduced_motion(Some(OsStr::new("0"))));
+        assert!(env_reduced_motion(Some(OsStr::new("1"))));
+        assert!(env_reduced_motion(Some(OsStr::new("true"))));
     }
 
     #[test]

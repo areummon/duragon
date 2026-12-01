@@ -47,4 +47,5 @@ image = { version = "0.25", default-features = false, features = ["png"], option
 
 [dev-dependencies]
 duragon-app = { path = ".", features = ["test-support"] }
+rusqlite = { version = "0.32", features = ["bundled"] }
 tempfile = "3"

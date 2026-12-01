@@ -282,4 +282,31 @@ mod theme_tests {
         }
         assert_eq!(got.get(), Some(7));
     }
+
+    #[test]
+    fn a_settings_read_error_at_boot_shows_as_a_session_failure_without_aborting() {
+        let tmp = tempfile::tempdir().expect("temp dir");
+        let dirs = DataDirs::resolve(Some(tmp.path().to_path_buf())).expect("data dirs");
+        // Seed a valid DB first, then corrupt the settings row type so Db::get_settings() fails.
+        let db = Db::open(&dirs.db()).expect("seed db");
+        drop(db);
+        let conn = rusqlite::Connection::open(dirs.db()).expect("sqlite");
+        conn.execute(
+            "INSERT INTO kv(key, value) VALUES('settings', X'DEADBEEF') ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+            [],
+        )
+        .expect("corrupt settings row");
+        drop(conn);
+
+        let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(1).enable_all().build().expect("runtime");
+        let text = Arc::new(CosmicTextSystem::new(fonts::SANS));
+        let mut cx = HeadlessAppContext::with_platform(text, Arc::new(gpui_kit::assets::Assets), gpui_platform::current_headless_renderer);
+        let handle = rt.handle().clone();
+        let boot_result = cx.update(|cx| crate::boot::start(cx, &dirs, handle));
+        assert!(boot_result.is_ok(), "boot::start must not abort on settings read error: {boot_result:?}");
+        cx.run_until_parked();
+        let snap = cx.update(|cx| snapshot(cx));
+        assert!(!snap.ready, "session should not be ready when settings read fails: {snap:?}");
+        assert!(snap.failure.is_some(), "settings read error must surface as session failure: {snap:?}");
+    }
 }
