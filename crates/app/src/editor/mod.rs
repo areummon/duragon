@@ -8,5 +8,4 @@ pub mod open;
 #[cfg(any(test, feature = "test-support"))]
 pub mod stage;
 pub mod project;
-pub mod tracked;
 pub mod view;

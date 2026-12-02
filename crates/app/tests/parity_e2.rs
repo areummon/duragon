@@ -16,16 +16,16 @@ use gpui_kit::{px, size};
 const CODE_LIGHT: [u8; 3] = [0xeb, 0xe9, 0xe3];
 const CODE_DARK: [u8; 3] = [0x15, 0x15, 0x14];
 
-/// Known remaining mismatch regions on `editor-rich-content` (light and dark), each owned by G2 or V1:
+/// Known remaining mismatch regions on `editor-rich-content` (light and dark):
 /// - `[316,163 354x14]` (V1): code text highlight.js vs syntect colours (`x` variable, `println!`).
-/// - `[302,205 107x104]` (G2): blockquote + bullet/ordered list vertical drift (1-2px) and `-0.004em` body tracking.
-/// - `[295,350 101x25]` (G2): "A heading" shifted 3px lower from cumulative line-height rounding.
-/// - `[295,402 690x4]` (G2): horizontal rule shifted 3px lower from cumulative line-height rounding.
+/// - `[302,205 106x103]` (residual): blockquote + bullet/ordered list vertical/baseline offset.
+/// - `[295,350 101x24]` (residual): "A heading" vertical/baseline offset.
+///
+/// The horizontal rule at `[295,402 690x4]` resolved once G3 + E2c `letter_spacing` landed.
 const KNOWN_G2_V1_REGIONS: &[Rect] = &[
     Rect::new(316, 163, 354, 14),
     Rect::new(302, 205, 107, 104),
     Rect::new(295, 350, 101, 25),
-    Rect::new(295, 402, 690, 4),
 ];
 
 fn out_dir() -> std::path::PathBuf {

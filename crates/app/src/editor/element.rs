@@ -17,7 +17,6 @@ use gpui_kit::{
 use super::geometry::{FrameGeometry, FrameLeaf, LeafGeo};
 use super::leafmap::LeafMap;
 use super::project::Underline;
-use super::tracked::Sink;
 
 /// A leaf that is on screen, with what the element needs to place and decorate it.
 pub struct LeafInfo {
@@ -35,15 +34,14 @@ pub struct EditorElement {
     leaves: Vec<LeafInfo>,
     /// Background washes by leaf and byte range, painted behind the text (selection, find matches). None in E2.
     decorations: HashMap<u64, Vec<(Range<usize>, Hsla)>>,
-    tracked: Sink,
     geometry: Rc<RefCell<FrameGeometry>>,
     /// Set by prepaint and paint, for the frame-time bench.
     pub frame_done: Option<Rc<dyn Fn()>>,
 }
 
 impl EditorElement {
-    pub fn new(child: AnyElement, leaves: Vec<LeafInfo>, tracked: Sink, geometry: Rc<RefCell<FrameGeometry>>) -> Self {
-        Self { child, leaves, decorations: HashMap::new(), tracked, geometry, frame_done: None }
+    pub fn new(child: AnyElement, leaves: Vec<LeafInfo>, geometry: Rc<RefCell<FrameGeometry>>) -> Self {
+        Self { child, leaves, decorations: HashMap::new(), geometry, frame_done: None }
     }
 }
 
@@ -63,19 +61,12 @@ impl Element for EditorElement {
     }
 
     fn prepaint(&mut self, _: Option<&GlobalElementId>, _: Option<&InspectorElementId>, _: Bounds<Pixels>, _: &mut (), window: &mut Window, cx: &mut App) {
-        self.tracked.borrow_mut().clear();
-        let (_, host) = collect_leaf_geometry(std::mem::take(&mut self.decorations), || self.child.prepaint(window, cx));
-        let mut host = host;
-        let mut tracked = std::mem::take(&mut *self.tracked.borrow_mut());
+        let (_, mut host) = collect_leaf_geometry(std::mem::take(&mut self.decorations), || self.child.prepaint(window, cx));
         let mut frame = self.geometry.borrow_mut();
         frame.leaves.clear();
         for leaf in &self.leaves {
-            let geo = match (host.remove(&leaf.key), tracked.remove(&leaf.key)) {
-                (Some(g), _) => LeafGeo::Host(g),
-                (None, Some(g)) => LeafGeo::Tracked(g),
-                (None, None) => continue,
-            };
-            frame.leaves.insert(leaf.key, FrameLeaf { geo, map: leaf.map.clone(), block: leaf.block, text: leaf.text.clone() });
+            let Some(g) = host.remove(&leaf.key) else { continue };
+            frame.leaves.insert(leaf.key, FrameLeaf { geo: LeafGeo(g), map: leaf.map.clone(), block: leaf.block, text: leaf.text.clone() });
         }
     }
 
@@ -88,13 +79,8 @@ impl Element for EditorElement {
             if leaf.underlines.is_empty() {
                 continue;
             }
-            let ascent = match &fl.geo {
-                LeafGeo::Tracked(g) => g.ascent(),
-                LeafGeo::Host(_) => {
-                    let font = Font { family: leaf.font.into(), features: FontFeatures::default(), fallbacks: None, weight: FontWeight::NORMAL, style: FontStyle::Normal };
-                    ts.ascent(ts.resolve_font(&font), px(leaf.font_size))
-                }
-            };
+            let font = Font { family: leaf.font.into(), features: FontFeatures::default(), fallbacks: None, weight: FontWeight::NORMAL, style: FontStyle::Normal };
+            let ascent = ts.ascent(ts.resolve_font(&font), px(leaf.font_size));
             for u in &leaf.underlines {
                 for r in fl.geo.line_rects(&leaf.text, u.bytes.clone()) {
                     let baseline = r.origin.y + ascent;

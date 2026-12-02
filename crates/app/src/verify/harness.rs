@@ -3,8 +3,9 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use duragon_core::model::Appearance;
-use gpui_kit::{px, size, AnyWindowHandle, HeadlessAppContext, Pixels, Size};
+use duragon_core::db::Db;
+use duragon_core::model::{Appearance, ThreadKind};
+use gpui_kit::{px, size, AnyWindowHandle, Entity, HeadlessAppContext, Pixels, Size};
 use gpui_wgpu::CosmicTextSystem;
 use serde_json::Value;
 
@@ -12,9 +13,8 @@ use super::drive::{execute, holds, DriveCommand};
 use super::snapshot::{snapshot, AppSnapshot};
 use crate::dirs::DataDirs;
 use crate::ui::gallery::Gallery;
-use crate::view::Home;
+use crate::views::Workspace;
 use crate::{boot, fonts};
-use duragon_core::db::Db;
 
 /// What the notebook holds before the app starts.
 #[derive(Default)]
@@ -23,6 +23,13 @@ pub struct Fixture {
     pub appearance: Option<Appearance>,
     /// Title and document of each note, oldest first.
     pub notes: Vec<(String, Value)>,
+    /// Optional folders to create before boot.
+    pub folders: Vec<String>,
+    /// Optional `(note_title, quote)` open threads to seed before boot (marks `has_open_question`).
+    pub open_threads: Vec<(String, String)>,
+    /// When true, removes the DB's auto-seeded default note before inserting `notes` so parity
+    /// fixtures match `src/lib/api/mock/fixtures.ts` exactly.
+    pub replace_default_note: bool,
 }
 
 pub struct Harness {
@@ -30,7 +37,8 @@ pub struct Harness {
     pub dirs: DataDirs,
     /// The theme in force when the window opened, before anything ran: the first frame's theme.
     pub first_theme: Arc<crate::theme::Theme>,
-    window: AnyWindowHandle,
+    pub window: AnyWindowHandle,
+    pub workspace: Option<Entity<Workspace>>,
     // Dropped last: the app writes into the directory until it closes.
     _rt: tokio::runtime::Runtime,
     _tmp: tempfile::TempDir,
@@ -51,8 +59,35 @@ pub fn launch_with(fixture: Fixture, root: Root, window_size: Size<Pixels>) -> H
     let tmp = tempfile::tempdir().expect("temp dir");
     let dirs = DataDirs::resolve(Some(tmp.path().to_path_buf())).expect("data dirs");
     let db = Db::open(&dirs.db()).expect("seed db");
-    for (title, doc) in &fixture.notes {
-        db.create_note_with_doc(title, doc.clone()).expect("seed note");
+    if fixture.replace_default_note {
+        let existing = db.list_notes().expect("list default");
+        let trash = duragon_core::trash::Trash::new(
+            db.clone(),
+            dirs.trash(),
+            Arc::new(duragon_core::trash::OsTrash),
+        );
+        for n in existing {
+            if let Ok(id) = n.id.parse() {
+                let _ = trash.delete(&id, duragon_core::model::DeleteMode::Permanent);
+            }
+        }
+    }
+    let mut created_ids = Vec::new();
+    for (i, (title, doc)) in fixture.notes.iter().enumerate() {
+        let note = db.create_note_with_doc(title, doc.clone()).expect("seed note");
+        created_ids.push((title.clone(), note.meta.id.clone()));
+        // Give each seeded note a strictly newer timestamp in order so newest-first sorting is deterministic.
+        if i + 1 < fixture.notes.len() {
+            std::thread::sleep(Duration::from_millis(2));
+        }
+    }
+    for name in &fixture.folders {
+        db.create_folder(name).expect("seed folder");
+    }
+    for (note_title, quote) in &fixture.open_threads {
+        if let Some((_, id)) = created_ids.iter().rev().find(|(t, _)| t == note_title) {
+            db.create_thread(id, ThreadKind::Question, quote).expect("seed thread");
+        }
     }
     if let Some(appearance) = fixture.appearance {
         let mut settings = db.get_settings().expect("settings");
@@ -63,20 +98,23 @@ pub fn launch_with(fixture: Fixture, root: Root, window_size: Size<Pixels>) -> H
 
     let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(1).enable_all().build().expect("runtime");
     let text = Arc::new(CosmicTextSystem::new(fonts::SANS));
-    let mut cx = HeadlessAppContext::with_platform(text, Arc::new(gpui_kit::assets::Assets), gpui_platform::current_headless_renderer);
+    let mut cx = HeadlessAppContext::with_platform(text, Arc::new(crate::assets::Assets), gpui_platform::current_headless_renderer);
     let handle = rt.handle().clone();
     let boot_dirs = dirs.clone();
-    let (window, first_theme) = cx.update(|cx| {
+    let (window, workspace, first_theme) = cx.update(|cx| {
         crate::boot::start(cx, &boot_dirs, handle).expect("boot");
-        let window = match root {
-            Root::App => crate::boot::open_view(cx, window_size, Home::new).expect("window").0,
-            Root::Gallery => crate::boot::open_view(cx, window_size, Gallery::new).expect("window").0,
+        let (window, workspace) = match root {
+            Root::App => {
+                let (w, ws) = crate::boot::open_view_with_window(cx, window_size, Workspace::new).expect("window");
+                (w, Some(ws))
+            }
+            Root::Gallery => (crate::boot::open_view(cx, window_size, Gallery::new).expect("window").0, None),
         };
-        (window, crate::theme::theme(cx))
+        (window, workspace, crate::theme::theme(cx))
     });
     // The baselines are 1x screenshots; the headless window defaults to 2x.
     cx.simulate_window_scale_factor_change(window, 1.0);
-    let mut harness = Harness { cx, dirs, first_theme, window, _rt: rt, _tmp: tmp };
+    let mut harness = Harness { cx, dirs, first_theme, window, workspace, _rt: rt, _tmp: tmp };
     harness.settle();
     harness
 }
@@ -147,6 +185,18 @@ impl Harness {
     }
 }
 
+/// An app with the kit, fonts and theme but no notebook, for tests of one component or one motion.
+pub fn bare() -> HeadlessAppContext {
+    let text = Arc::new(CosmicTextSystem::new(fonts::SANS));
+    let mut cx = HeadlessAppContext::with_platform(text, Arc::new(crate::assets::Assets), gpui_platform::current_headless_renderer);
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        fonts::register(cx).expect("fonts");
+        crate::theme::install(cx, crate::theme::ThemeInputs::default());
+    });
+    cx
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -198,18 +248,6 @@ mod tests {
         });
         assert_eq!((about.as_str(), level), ("I like boats", 0.5));
     }
-}
-
-/// An app with the kit, fonts and theme but no notebook, for tests of one component or one motion.
-pub fn bare() -> HeadlessAppContext {
-    let text = Arc::new(CosmicTextSystem::new(fonts::SANS));
-    let mut cx = HeadlessAppContext::with_platform(text, Arc::new(gpui_kit::assets::Assets), gpui_platform::current_headless_renderer);
-    cx.update(|cx| {
-        gpui_kit::init(cx);
-        fonts::register(cx).expect("fonts");
-        crate::theme::install(cx, crate::theme::ThemeInputs::default());
-    });
-    cx
 }
 
 #[cfg(test)]
@@ -300,7 +338,7 @@ mod theme_tests {
 
         let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(1).enable_all().build().expect("runtime");
         let text = Arc::new(CosmicTextSystem::new(fonts::SANS));
-        let mut cx = HeadlessAppContext::with_platform(text, Arc::new(gpui_kit::assets::Assets), gpui_platform::current_headless_renderer);
+        let mut cx = HeadlessAppContext::with_platform(text, Arc::new(crate::assets::Assets), gpui_platform::current_headless_renderer);
         let handle = rt.handle().clone();
         let boot_result = cx.update(|cx| crate::boot::start(cx, &dirs, handle));
         assert!(boot_result.is_ok(), "boot::start must not abort on settings read error: {boot_result:?}");

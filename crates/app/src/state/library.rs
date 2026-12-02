@@ -1,5 +1,11 @@
+//! Notes, folders, and minds loaded from the notebook, with DB-backed mutations (spec 5.2, design 3.3).
 use duragon_core::model::{Folder, NoteMeta, Riddler};
 use gpui_kit::Context;
+
+use crate::services::Services;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Cycle;
 
 #[derive(Default)]
 pub struct Library {
@@ -9,9 +15,37 @@ pub struct Library {
 }
 
 impl Library {
-    pub(super) fn load(&mut self, notes: Vec<NoteMeta>, folders: Vec<Folder>, minds: Vec<Riddler>, cx: &mut Context<Self>) {
+    pub(super) fn load(&mut self, mut notes: Vec<NoteMeta>, folders: Vec<Folder>, minds: Vec<Riddler>, cx: &mut Context<Self>) {
+        sort_notes(&mut notes);
         (self.notes, self.folders, self.minds) = (notes, folders, minds);
         cx.notify();
+    }
+
+    /// Refreshes notes, folders and minds from the database.
+    pub fn refresh(&mut self, cx: &mut Context<Self>) {
+        let task = Services::query(cx, |s| Ok((s.db.list_notes()?, s.db.list_folders()?, s.db.list_riddlers()?)));
+        cx.spawn(async move |this, cx| {
+            if let Ok((notes, folders, minds)) = task.await {
+                let _ = this.update(cx, |lib, cx| lib.load(notes, folders, minds, cx));
+            }
+        })
+        .detach();
+    }
+
+    /// Inserts or updates a note's metadata and keeps `notes` sorted newest first.
+    pub fn upsert(&mut self, meta: NoteMeta, cx: &mut Context<Self>) {
+        self.notes.retain(|n| n.id != meta.id);
+        self.notes.push(meta);
+        sort_notes(&mut self.notes);
+        cx.notify();
+    }
+
+    pub fn remove(&mut self, id: &str, cx: &mut Context<Self>) {
+        let before = self.notes.len();
+        self.notes.retain(|n| n.id != id);
+        if self.notes.len() != before {
+            cx.notify();
+        }
     }
 
     /// The threads of a note changed: whether any is open decides its marker in the sidebar.
@@ -23,4 +57,102 @@ impl Library {
             }
         }
     }
+
+    /// True when `id` is `ancestor` or sits somewhere inside it (`notes.svelte.ts:40-45`).
+    pub fn folder_within(&self, id: Option<&str>, ancestor: &str) -> bool {
+        let mut at = id;
+        let mut guard = self.folders.len() + 1;
+        while let Some(cur) = at {
+            if cur == ancestor {
+                return true;
+            }
+            if guard == 0 {
+                break;
+            }
+            guard -= 1;
+            at = self.folders.iter().find(|f| f.id == cur).and_then(|f| f.parent_id.as_deref());
+        }
+        false
+    }
+
+    pub fn create_folder(&mut self, name: String, cx: &mut Context<Self>) {
+        let trimmed = name.trim();
+        let name = if trimmed.is_empty() { "New folder".to_string() } else { trimmed.to_string() };
+        let task = Services::query(cx, move |s| s.db.create_folder(&name));
+        cx.spawn(async move |this, cx| {
+            if let Ok(folder) = task.await {
+                let _ = this.update(cx, |lib, cx| {
+                    lib.folders.push(folder);
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
+    }
+
+    pub fn rename_folder(&mut self, id: String, name: String, cx: &mut Context<Self>) {
+        let trimmed = name.trim().to_string();
+        if trimmed.is_empty() {
+            return;
+        }
+        if let Some(f) = self.folders.iter_mut().find(|f| f.id == id) {
+            f.name = trimmed.clone();
+            cx.notify();
+        }
+        let task = Services::query(cx, move |s| s.db.rename_folder(&id, &trimmed));
+        cx.spawn(async move |this, cx| {
+            if task.await.is_err() {
+                let _ = this.update(cx, |lib, cx| lib.refresh(cx));
+            }
+        })
+        .detach();
+    }
+
+    pub fn move_folder(&mut self, id: String, parent_id: Option<String>, cx: &mut Context<Self>) -> Result<(), Cycle> {
+        if let Some(ref parent) = parent_id {
+            if self.folder_within(Some(parent.as_str()), &id) {
+                return Err(Cycle);
+            }
+        }
+        if let Some(f) = self.folders.iter_mut().find(|f| f.id == id) {
+            f.parent_id = parent_id.clone();
+            cx.notify();
+        }
+        let task = Services::query(cx, move |s| s.db.move_folder(&id, parent_id.as_deref()));
+        cx.spawn(async move |this, cx| {
+            if task.await.is_err() {
+                let _ = this.update(cx, |lib, cx| lib.refresh(cx));
+            }
+        })
+        .detach();
+        Ok(())
+    }
+
+    /// Deletes a folder; its subfolders and notes move up to its parent (`notes.svelte.ts:53-58`).
+    pub fn delete_folder(&mut self, id: String, cx: &mut Context<Self>) {
+        let up = self.folders.iter().find(|f| f.id == id).and_then(|f| f.parent_id.clone());
+        self.folders.retain(|f| f.id != id);
+        for f in &mut self.folders {
+            if f.parent_id.as_deref() == Some(id.as_str()) {
+                f.parent_id = up.clone();
+            }
+        }
+        for n in &mut self.notes {
+            if n.folder_id.as_deref() == Some(id.as_str()) {
+                n.folder_id = up.clone();
+            }
+        }
+        cx.notify();
+        let task = Services::query(cx, move |s| s.db.delete_folder(&id));
+        cx.spawn(async move |this, cx| {
+            if task.await.is_err() {
+                let _ = this.update(cx, |lib, cx| lib.refresh(cx));
+            }
+        })
+        .detach();
+    }
+}
+
+fn sort_notes(notes: &mut [NoteMeta]) {
+    notes.sort_by_key(|a| std::cmp::Reverse(a.updated_at));
 }

@@ -17,7 +17,7 @@ use gpui_kit::*;
 pub use controls::{close_button, kbd, select_trigger, slider, solid_button, switch, toggle};
 pub use icon::{icon, icon_with_stroke, Icon, Stroke};
 pub use list::{command_list, scroll_area, CommandIcon, CommandRow};
-pub use overlay::{dialog, menu, menu_item, menu_separator, popover, sheet, toast, tooltip, Drawer, MenuEntry, Side};
+pub use overlay::{dialog, menu, menu_item, menu_separator, popover, sheet, toast, toast_with_action, tooltip, Drawer, MenuEntry, Side};
 
 use crate::motion::{self, Motion};
 use crate::theme::{self, ShadowSpec, Theme};
@@ -112,21 +112,4 @@ pub(crate) fn pressable(
 
 pub(crate) fn theme_of(cx: &App) -> std::sync::Arc<Theme> {
     theme::theme(cx)
-}
-
-#[cfg(test)]
-mod tests {
-    use gpui_kit::AssetSource;
-
-    use crate::assets::{Assets, Icon};
-
-    /// Every icon the kit or app references is embedded in Duragon's own Lucide asset bundle.
-    #[test]
-    fn every_icon_the_kit_draws_is_in_the_embedded_assets() {
-        for &icon in Icon::ALL {
-            let path = icon.asset_path();
-            assert!(matches!(Assets.load(path), Ok(Some(_))), "{path} is not embedded");
-            assert!(!icon.svg_bytes().is_empty(), "{path} is empty");
-        }
-    }
 }

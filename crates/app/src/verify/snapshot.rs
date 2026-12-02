@@ -10,9 +10,19 @@ pub struct AppSnapshot {
     pub ready: bool,
     /// Why the notebook could not be read.
     pub failure: Option<String>,
+    pub open_note_id: Option<String>,
+    pub open_note_title: Option<String>,
     pub notes: Vec<NoteRow>,
-    pub folders: Vec<String>,
+    pub folders: Vec<FolderRow>,
     pub minds: Vec<String>,
+    pub layers: Vec<String>,
+    pub sidebar: Option<String>,
+    pub toast: Option<String>,
+    pub toast_action: Option<String>,
+    pub scrolled: bool,
+    pub page_width: f32,
+    pub just_my_words: bool,
+    pub last_action: Option<String>,
     pub theme: ThemeSnap,
     pub voice: VoiceSnap,
     /// The open note, once it has drawn a frame.
@@ -38,6 +48,13 @@ pub struct NoteRow {
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct FolderRow {
+    pub id: String,
+    pub name: String,
+    pub parent_id: Option<String>,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 pub struct ThemeSnap {
     pub dark: bool,
     pub switching: bool,
@@ -52,10 +69,24 @@ pub fn snapshot(cx: &App) -> AppSnapshot {
     let models = Models::get(cx);
     let session = models.session.read(cx);
     let library = models.library.read(cx);
+    let settings = models.settings.read(cx).value();
+    let layers = models.layers.read(cx);
+    let toasts = models.toasts.read(cx);
+    let layout = models.layout.read(cx);
+    let keymap = models.keymap.read(cx);
     let t = theme(cx);
+    let (open_note_id, open_note_title) = match session.scope() {
+        Some(scope) => {
+            let n = &scope.note.read(cx).note;
+            (Some(scope.id.clone()), Some(n.meta.title.clone()))
+        }
+        None => (None, None),
+    };
     AppSnapshot {
         ready: session.ready(),
         failure: session.failure().map(String::from),
+        open_note_id,
+        open_note_title,
         notes: library
             .notes
             .iter()
@@ -66,8 +97,20 @@ pub fn snapshot(cx: &App) -> AppSnapshot {
                 has_open_question: n.has_open_question,
             })
             .collect(),
-        folders: library.folders.iter().map(|f| f.name.clone()).collect(),
+        folders: library
+            .folders
+            .iter()
+            .map(|f| FolderRow { id: f.id.clone(), name: f.name.clone(), parent_id: f.parent_id.clone() })
+            .collect(),
         minds: library.minds.iter().map(|m| m.name.clone()).collect(),
+        layers: layers.stack().map(|l| l.snap_name()).collect(),
+        sidebar: layers.sidebar().map(|m| m.as_str().to_string()),
+        toast: toasts.text().map(String::from),
+        toast_action: toasts.action_label().map(String::from),
+        scrolled: layout.scrolled,
+        page_width: layout.page_width(settings),
+        just_my_words: settings.just_my_words,
+        last_action: keymap.last_dispatched().map(|a| a.id().to_string()),
         theme: ThemeSnap { dark: t.dark, switching: t.switching },
         voice: VoiceSnap { listening: models.voice.read(cx).status.as_ref().is_some_and(|s| s.listening) },
         editor: editor_snapshot(cx),

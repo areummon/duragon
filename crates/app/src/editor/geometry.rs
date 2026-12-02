@@ -8,29 +8,19 @@ use gpui_kit::base::text::editor_host::{Caret, LeafGeometry};
 use gpui_kit::{point, px, size, Bounds, Pixels, Point};
 
 use super::leafmap::LeafMap;
-use super::tracked::TrackedGeometry;
 
-/// One leaf's geometry, from gpui-base for paragraph and code text and from our own text for the tracked kind.
+/// One leaf's geometry from gpui-base's `editor_host`.
 #[derive(Clone)]
-pub enum LeafGeo {
-    Host(LeafGeometry),
-    Tracked(TrackedGeometry),
-}
+pub struct LeafGeo(pub LeafGeometry);
 
 impl LeafGeo {
     pub fn bounds(&self) -> Bounds<Pixels> {
-        match self {
-            LeafGeo::Host(g) => g.bounds(),
-            LeafGeo::Tracked(g) => g.bounds(),
-        }
+        self.0.bounds()
     }
 
     /// The leaf's length in bytes, atoms included.
     pub fn len(&self) -> usize {
-        match self {
-            LeafGeo::Host(g) => g.len(),
-            LeafGeo::Tracked(g) => g.len(),
-        }
+        self.0.len()
     }
 
     pub fn is_empty(&self) -> bool {
@@ -38,67 +28,51 @@ impl LeafGeo {
     }
 
     pub fn line_height(&self) -> Pixels {
-        match self {
-            LeafGeo::Host(g) => g.line_height(),
-            LeafGeo::Tracked(g) => g.line_height(),
-        }
+        self.0.line_height()
     }
 
     pub fn caret_height(&self) -> Pixels {
-        match self {
-            LeafGeo::Host(g) => g.caret_height(),
-            LeafGeo::Tracked(g) => g.caret_height(),
-        }
+        self.0.caret_height()
     }
 
     /// The top of the line box a caret at leaf byte `index` sits on. The caret box starts `caret_pad` lower.
     pub fn position_for_index(&self, index: usize) -> Point<Pixels> {
-        match self {
-            LeafGeo::Host(g) => g.position_for_index(index),
-            LeafGeo::Tracked(g) => g.position_for_index(index),
-        }
+        self.0.position_for_index(index)
     }
 
     /// The byte index of the caret position nearest `at`.
     pub fn index_for_position(&self, at: Point<Pixels>) -> usize {
-        match self {
-            LeafGeo::Host(g) => g.index_for_position(at),
-            LeafGeo::Tracked(g) => g.index_for_position(at),
-        }
+        self.0.index_for_position(at)
     }
 
     /// One rectangle per visual line that `range` touches, each the height of a caret.
     pub fn line_rects(&self, text: &str, range: Range<usize>) -> Vec<Bounds<Pixels>> {
-        match self {
-            LeafGeo::Tracked(g) => g.line_rects(range),
-            LeafGeo::Host(g) => {
-                // Walk the range one character at a time. A character that ends a visual line has its right edge at
-                // the upstream caret, which `position_for_index` would put on the next line.
-                let height = g.caret_height();
-                let mut rects: Vec<Bounds<Pixels>> = Vec::new();
-                let end = range.end.min(g.len());
-                let mut at = range.start.min(end);
-                while at < end {
-                    let next = (at + text[at..].chars().next().map_or(1, char::len_utf8)).min(end);
-                    let left = g.position_for_caret(Caret::new(at));
-                    let right = g.position_for_caret(Caret::upstream(next));
-                    if (right.y - left.y).abs() < px(1.) {
-                        match rects.last_mut() {
-                            Some(last) if (last.origin.y - left.y).abs() < px(1.) && (last.right() - left.x).abs() < px(0.75) => {
-                                last.size.width = right.x - last.origin.x;
-                            }
-                            _ => rects.push(Bounds::new(point(left.x, left.y), size((right.x - left.x).max(px(0.)), height))),
-                        }
+        let g = &self.0;
+        // Walk the range one character at a time. A character that ends a visual line has its right edge at
+        // the upstream caret, which `position_for_index` would put on the next line.
+        let height = g.caret_height();
+        let mut rects: Vec<Bounds<Pixels>> = Vec::new();
+        let end = range.end.min(g.len());
+        let mut at = range.start.min(end);
+        while at < end {
+            let next = (at + text[at..].chars().next().map_or(1, char::len_utf8)).min(end);
+            let left = g.position_for_caret(Caret::new(at));
+            let right = g.position_for_caret(Caret::upstream(next));
+            if (right.y - left.y).abs() < px(1.) {
+                match rects.last_mut() {
+                    Some(last) if (last.origin.y - left.y).abs() < px(1.) && (last.right() - left.x).abs() < px(0.75) => {
+                        last.size.width = right.x - last.origin.x;
                     }
-                    at = next;
+                    _ => rects.push(Bounds::new(point(left.x, left.y), size((right.x - left.x).max(px(0.)), height))),
                 }
-                let pad = self.caret_pad();
-                for r in &mut rects {
-                    r.origin.y += pad;
-                }
-                rects
             }
+            at = next;
         }
+        let pad = self.caret_pad();
+        for r in &mut rects {
+            r.origin.y += pad;
+        }
+        rects
     }
 
     /// The gap between a line box's top and its caret box: the leading, split above and below.

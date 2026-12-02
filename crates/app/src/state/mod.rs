@@ -1,16 +1,23 @@
 //! App-wide state: a few `Entity` models reached through one `Models` global. Each has one owner and one job.
-//! P2 has the four the boot needs. Layers, Toasts, Keymap and Saves arrive with the shell (P4, P6, E3).
+pub mod keymap;
+pub mod layers;
+pub mod layout;
 mod library;
-mod session;
+pub mod session;
 mod settings;
+pub mod toasts;
 mod voice;
 
-use duragon_core::model::{Folder, NoteMeta, Riddler, Settings};
+use duragon_core::model::{Folder, Note, NoteMeta, Riddler, Settings};
 use gpui_kit::{App, AppContext, Entity, Global};
 
-pub use library::Library;
-pub use session::Session;
+pub use keymap::{AppAction, Chord, Keymap, APP_ACTIONS, KEYMAP};
+pub use layers::{CustomizePage, Layer, Layers, LayersEvent, MindTarget, Modal, SidebarMode};
+pub use layout::{DragSide, Layout};
+pub use library::{Cycle, Library};
+pub use session::{NoteScope, OpenNote, Session};
 pub use settings::SettingsStore;
+pub use toasts::{ToastAction, Toasts};
 pub use voice::Voice;
 
 use crate::services::Services;
@@ -20,6 +27,10 @@ pub struct Models {
     pub session: Entity<Session>,
     pub library: Entity<Library>,
     pub settings: Entity<SettingsStore>,
+    pub layers: Entity<Layers>,
+    pub toasts: Entity<Toasts>,
+    pub keymap: Entity<Keymap>,
+    pub layout: Entity<Layout>,
     pub voice: Entity<Voice>,
 }
 
@@ -31,6 +42,7 @@ struct Loaded {
     folders: Vec<Folder>,
     minds: Vec<Riddler>,
     settings: Settings,
+    initial_note: Option<Note>,
 }
 
 impl Models {
@@ -40,26 +52,56 @@ impl Models {
             session: cx.new(|_| Session::default()),
             library: cx.new(|_| Library::default()),
             settings: cx.new(|_| SettingsStore::default()),
+            layers: cx.new(|_| Layers::default()),
+            toasts: cx.new(|_| Toasts::default()),
+            keymap: cx.new(|_| Keymap::default()),
+            layout: cx.new(|_| Layout::default()),
             voice: cx.new(|_| Voice::default()),
         };
         cx.set_global(models.clone());
 
+        let keymap_path = cx.global::<Services>().dirs.keymap();
+        models.keymap.update(cx, |k, cx| k.load_from_path(&keymap_path, cx));
+
+        // When Escape closes a pinned sidebar, persist `sidebar_open = false`.
+        let settings_for_layers = models.settings.clone();
+        cx.subscribe(&models.layers, move |_, event, cx| {
+            if let LayersEvent::Closed(Layer::Sidebar(SidebarMode::Pinned)) = event {
+                settings_for_layers.update(cx, |s, cx| {
+                    if s.value().sidebar_open {
+                        s.update(|v| v.sidebar_open = false, cx);
+                    }
+                });
+            }
+        })
+        .detach();
+
         let loading = Services::query(cx, |s| {
-            Ok(Loaded {
-                notes: s.db.list_notes()?,
-                folders: s.db.list_folders()?,
-                minds: s.db.list_riddlers()?,
-                settings: s.db.get_settings()?,
-            })
+            let mut notes = s.db.list_notes()?;
+            let folders = s.db.list_folders()?;
+            let minds = s.db.list_riddlers()?;
+            let settings = s.db.get_settings()?;
+            let initial_note = if let Some(first) = notes.first() {
+                Some(s.db.get_note(&first.id)?)
+            } else {
+                let created = s.db.create_note(None)?;
+                notes.push(created.meta.clone());
+                Some(created)
+            };
+            Ok(Loaded { notes, folders, minds, settings, initial_note })
         });
         let m = models.clone();
         cx.spawn(async move |cx| {
             let loaded = loading.await;
             cx.update(|cx| match loaded {
                 Ok(l) => {
+                    let sidebar_open = l.settings.sidebar_open;
                     m.library.update(cx, |lib, cx| lib.load(l.notes, l.folders, l.minds, cx));
                     m.settings.update(cx, |s, cx| s.load(l.settings, cx));
-                    m.session.update(cx, |s, cx| s.loaded(Ok(()), cx));
+                    if sidebar_open {
+                        m.layers.update(cx, |layers, cx| layers.seed_sidebar_pinned(cx));
+                    }
+                    m.session.update(cx, |s, cx| s.loaded(Ok(l.initial_note), cx));
                 }
                 Err(e) => m.session.update(cx, |s, cx| s.loaded(Err(e.to_string()), cx)),
             });
@@ -70,5 +112,9 @@ impl Models {
 
     pub fn get(cx: &App) -> &Self {
         cx.global::<Models>()
+    }
+
+    pub fn cloned(cx: &App) -> Self {
+        cx.global::<Models>().clone()
     }
 }
