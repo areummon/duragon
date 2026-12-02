@@ -2,7 +2,7 @@
 use gpui_kit::base::{Scrollbar, ScrollbarAxis};
 use gpui_kit::*;
 
-use super::{hover, kbd, r, theme_of};
+use super::{hover, icon, kbd, r, theme_of, Icon};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
 pub enum CommandIcon {
@@ -41,9 +41,9 @@ pub fn command_list(id: impl Into<ElementId>, query: impl Into<SharedString>, ro
         let list = rows.into_iter().enumerate().map(|(i, row)| {
             let rid: ElementId = (id.clone(), SharedString::from(format!("row-{i}"))).into();
             let (hovered, on_hover) = hover(&rid, window, cx);
-            let icon_path = match row.icon {
-                CommandIcon::Note => "icons/file-text.svg",
-                CommandIcon::Create => "icons/plus.svg",
+            let row_icon = match row.icon {
+                CommandIcon::Note => Icon::FileText,
+                CommandIcon::Create => Icon::Plus,
             };
             let mut line = div()
                 .id(rid)
@@ -56,7 +56,7 @@ pub fn command_list(id: impl Into<ElementId>, query: impl Into<SharedString>, ro
                 .text_size(r(14.))
                 .text_color(t.c.ink)
                 .on_hover(on_hover)
-                .child(svg().path(icon_path).size(r(15.)).flex_none().text_color(t.c.faint))
+                .child(icon(row_icon, r(15.)).text_color(t.c.faint))
                 .child(div().flex_1().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().child(row.title));
             if hovered || i == selected {
                 line = line.bg(t.c.riddle_wash);

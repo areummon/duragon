@@ -1,7 +1,7 @@
 //! Popover, menu, tooltip, dialog, sheet and toast: the surfaces that mount and unmount.
 use gpui_kit::*;
 
-use super::{card, close_button, color, hover, pressable, r, shadows, theme_of, ClickHandler};
+use super::{card, close_button, color, hover, icon, pressable, r, shadows, theme_of, ClickHandler, Icon};
 use crate::motion::{presence, tokens, transition_visual, Enter, Visual, VisualExt};
 
 /// A popover card (spec 4.7, `Popover.svelte`, `ui.css:1-14`): paper, 1px rule, radius 10, `lift`, padding 4,
@@ -47,7 +47,7 @@ pub enum MenuEntry {
 
 /// A menu row (spec 4.7, `ui.css:15-29`): min-height 32, padding 6 10, radius 7, gap 10. Hover or keyboard focus
 /// fills `shelf` over 100ms `ease-ui`. A selected choice is marked with a right-aligned check icon (no fill).
-/// Press scales to 0.97 (160ms `ease-step`), disabled under reduced motion.
+/// Svelte's `.menu-item` has no `:active` press scale.
 pub fn menu_item(
     id: impl Into<ElementId>,
     label: impl Into<SharedString>,
@@ -62,7 +62,7 @@ pub fn menu_item(
     let (hovered, on_hover) = hover(&id, window, cx);
     let bg = color((id.clone(), "bg"), if hovered || focused { t.c.shelf } else { crate::theme::with_alpha(t.c.shelf, 0.0) }, tokens::UI_FAST, window, cx);
     let mut row = div()
-        .id(id.clone())
+        .id(id)
         .flex()
         .items_center()
         .gap(r(10.))
@@ -84,10 +84,10 @@ pub fn menu_item(
         has_right = true;
     }
     if checked {
-        let icon = svg().path("icons/check.svg").size(r(15.)).flex_none().text_color(t.c.graphite);
-        row = row.child(if has_right { icon } else { icon.ml_auto() });
+        let check = icon(Icon::Check, r(15.)).text_color(t.c.graphite);
+        row = row.child(if has_right { check } else { check.ml_auto() });
     }
-    pressable(&id, 0.97, tokens::PRESS, true, row, window, cx)
+    row.into_any_element()
 }
 
 pub fn menu_separator(cx: &App) -> Div {
@@ -218,7 +218,7 @@ pub fn toast(id: impl Into<ElementId>, shown: bool, text: impl Into<SharedString
             .text_size(r(13.))
             .cursor_pointer()
             .child(label);
-        body = body.child(pressable(&action_id, 0.97, tokens::PRESS, false, pill, window, cx));
+        body = body.child(pressable(&action_id, 0.97, tokens::PRESS, pill, window, cx));
     }
     Some(body.visual((id, "visual"), v))
 }

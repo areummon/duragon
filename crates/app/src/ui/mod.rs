@@ -8,12 +8,14 @@
 //! (P4). The kit's own stock chrome is not used: its tokens and motion would need overriding piece by piece.
 mod controls;
 pub mod gallery;
+mod icon;
 mod list;
 mod overlay;
 
 use gpui_kit::*;
 
 pub use controls::{close_button, kbd, select_trigger, slider, solid_button, switch, toggle};
+pub use icon::{icon, icon_with_stroke, Icon, Stroke};
 pub use list::{command_list, scroll_area, CommandIcon, CommandRow};
 pub use overlay::{dialog, menu, menu_item, menu_separator, popover, sheet, toast, tooltip, Drawer, MenuEntry, Side};
 
@@ -66,7 +68,6 @@ pub(crate) fn pressable(
     id: &ElementId,
     pressed_scale: f32,
     m: Motion,
-    fill_width: bool,
     el: Stateful<Div>,
     window: &mut Window,
     cx: &mut App,
@@ -103,11 +104,7 @@ pub(crate) fn pressable(
             });
         });
     if (scale - 1.0).abs() > f32::EPSILON {
-        let mut boxed = motion::scale_box((id.clone(), "press-box"), scale, el);
-        if fill_width {
-            boxed = boxed.fill_width();
-        }
-        boxed.into_any_element()
+        motion::scale_box((id.clone(), "press-box"), scale, el).into_any_element()
     } else {
         el.into_any_element()
     }
@@ -121,11 +118,15 @@ pub(crate) fn theme_of(cx: &App) -> std::sync::Arc<Theme> {
 mod tests {
     use gpui_kit::AssetSource;
 
-    /// The kit's embedded asset source holds only a default icon set, so a typo or a missing icon renders as nothing.
+    use crate::assets::{Assets, Icon};
+
+    /// Every icon the kit or app references is embedded in Duragon's own Lucide asset bundle.
     #[test]
     fn every_icon_the_kit_draws_is_in_the_embedded_assets() {
-        for path in ["icons/close.svg", "icons/check.svg", "icons/chevron-down.svg", "icons/file-text.svg", "icons/plus.svg"] {
-            assert!(matches!(gpui_kit::assets::Assets.load(path), Ok(Some(_))), "{path} is not embedded");
+        for &icon in Icon::ALL {
+            let path = icon.asset_path();
+            assert!(matches!(Assets.load(path), Ok(Some(_))), "{path} is not embedded");
+            assert!(!icon.svg_bytes().is_empty(), "{path} is empty");
         }
     }
 }

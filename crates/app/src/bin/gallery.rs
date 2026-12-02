@@ -22,7 +22,7 @@ fn main() {
     drop(db);
     let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(1).enable_all().build().unwrap_or_else(|e| fatal(&e.into()));
     let handle = rt.handle().clone();
-    gpui_kit::application().with_assets(gpui_kit::assets::Assets).run(move |cx| {
+    gpui_kit::application().with_assets(duragon_app::assets::Assets).run(move |cx| {
         if let Err(e) = duragon_app::boot::start(cx, &dirs, handle) {
             fatal(&e);
         }
