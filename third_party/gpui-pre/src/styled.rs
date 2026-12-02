@@ -742,6 +742,13 @@ pub trait Styled: Sized {
         self
     }
 
+    /// Sets the letter spacing of this element and its children: extra space after every
+    /// character. Use `relative(0.01)` for CSS `0.01em`, or `px(..)` / `rems(..)`.
+    fn letter_spacing(mut self, letter_spacing: impl Into<DefiniteLength>) -> Self {
+        self.text_style().letter_spacing = Some(letter_spacing.into());
+        self
+    }
+
     /// Sets the opacity of this element and its children.
     fn opacity(mut self, opacity: f32) -> Self {
         self.style().opacity = Some(opacity);

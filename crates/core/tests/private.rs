@@ -228,7 +228,7 @@ async fn malformed_provider_base_urls_are_rejected_at_save_and_call() {
             });
             let err = credentials::plan_save(&db, settings.clone())
                 .err()
-                .expect(&format!("save_settings should reject {bad} for {kind:?}"));
+                .unwrap_or_else(|| panic!("save_settings should reject {bad} for {kind:?}"));
             assert!(err.to_string().contains("Custom Bad"), "{err}");
 
             let mut req = request(kind);
