@@ -167,3 +167,61 @@ fn the_app_opens_a_note_read_only() {
     h.settle();
     assert!(h.snapshot().editor.is_none());
 }
+
+#[test]
+fn code_block_honours_tab_size_two_and_scrolls_horizontally() {
+    let long_line = format!("    for (x)\n\tletters\n\t    break;\n{}", "long_identifier_name_".repeat(12));
+    let note = doc(
+        "Code",
+        vec![
+            json!({ "type": "codeBlock", "attrs": { "language": null }, "content": [text(&long_line)] }),
+            para(vec![json!({ "type": "noteLink", "attrs": { "id": "empty", "title": "" } })]),
+        ],
+    );
+    let mut h = launch_stage(note, size(px(1280.), px(860.)), false);
+    h.screenshot();
+
+    let (code_key, max_x, left_before, x_for, x_letters, x_break, link_text) = h.cx.update(|cx| {
+        let v = h.view.read(cx);
+        let frame = v.geometry();
+        let frame = frame.borrow();
+        let code_block = &v.state().doc.children()[1];
+        let code_key = code_block.key().get();
+        let handle = v.code_scroll(code_key).expect("code scroll handle");
+        let max_x = f32::from(handle.max_offset().x);
+        let leaf = frame.leaves.get(&code_key).expect("code leaf geometry");
+        let left_before = f32::from(leaf.geo.bounds().origin.x);
+        // Verify tab-size 2 geometry: 'for' is at col 4, 'letters' at col 2, 'break;' at col 6.
+        let x0 = f32::from(leaf.geo.position_for_index(0).x);
+        let i_for = leaf.text.find("for").unwrap();
+        let i_letters = leaf.text.find("letters").unwrap();
+        let i_break = leaf.text.find("break;").unwrap();
+        let x_for = f32::from(leaf.geo.position_for_index(i_for).x) - x0;
+        let x_letters = f32::from(leaf.geo.position_for_index(i_letters).x) - x0;
+        let x_break = f32::from(leaf.geo.position_for_index(i_break).x) - x0;
+        let link_block = &v.state().doc.children()[2];
+        let link_text = frame.leaves.get(&link_block.key().get()).expect("link leaf").text.to_string();
+        (code_key, max_x, left_before, x_for, x_letters, x_break, link_text)
+    });
+
+    assert_eq!(link_text, "Untitled", "empty note link renders as Untitled");
+    // 'for' is at 4 spaces, 'letters' at 2 spaces (ratio ~0.5), 'break;' at 6 spaces (ratio ~1.5).
+    assert!(x_for > 20.0, "4 spaces should advance >20px, got {x_for}");
+    assert!((x_letters - x_for * 0.5).abs() < 1.5, "tab at col 0 must sit at col 2 (half of 4 spaces): letters={x_letters}, for={x_for}");
+    assert!((x_break - x_for * 1.5).abs() < 1.5, "tab + 4 spaces must sit at col 6 (1.5x of 4 spaces): break={x_break}, for={x_for}");
+    assert!(max_x > 200.0, "long code line must overflow horizontally and be scrollable, max_x={max_x}");
+
+    // Scroll horizontally by 120px and verify the leaf shifts left by ~120px.
+    let view = h.view.clone();
+    h.cx.update(|cx| {
+        assert!(view.update(cx, |v, cx| v.scroll_code(0, 120.0, cx)));
+    });
+    h.screenshot();
+    let left_after = h.cx.update(|cx| {
+        let v = h.view.read(cx);
+        let frame = v.geometry();
+        let frame = frame.borrow();
+        f32::from(frame.leaves.get(&code_key).expect("code leaf").geo.bounds().origin.x)
+    });
+    assert!((left_before - left_after - 120.0).abs() < 1.5, "code leaf should shift left by 120px: before={left_before}, after={left_after}");
+}

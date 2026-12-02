@@ -81,6 +81,17 @@ fn action(name: &str, data: Option<&Value>, cx: &mut App) -> Value {
                 None => json!({ "error": "no note is open" }),
             }
         }
+        ("scroll_code", _) => {
+            let index = data.and_then(|d| d["index"].as_u64()).unwrap_or(0) as usize;
+            let x = data.and_then(|d| d["x"].as_f64()).unwrap_or(0.0) as f32;
+            match cx.try_global::<crate::editor::open::ActiveNote>().and_then(|a| a.0.clone()) {
+                Some((_, view)) => {
+                    let ok = view.update(cx, |v, cx| v.scroll_code(index, x, cx));
+                    json!({ "scrolled": ok, "index": index, "x": x })
+                }
+                None => json!({ "error": "no note is open" }),
+            }
+        }
         (other, _) => json!({ "error": format!("unknown action {other:?} or no window to act on") }),
     }
 }

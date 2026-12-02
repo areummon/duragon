@@ -2,7 +2,7 @@
 use gpui_kit::*;
 
 use crate::editor::open::{view_of, ActiveNote};
-use crate::editor::view::NoteView;
+use crate::editor::view::NoteEditor;
 use crate::services::Services;
 use crate::state::Models;
 use crate::theme::theme;
@@ -14,7 +14,7 @@ pub struct HomeHandle(pub WeakEntity<Home>);
 impl Global for HomeHandle {}
 
 pub struct Home {
-    open: Option<(String, Entity<NoteView>)>,
+    open: Option<(String, Entity<NoteEditor>)>,
     error: Option<String>,
 }
 

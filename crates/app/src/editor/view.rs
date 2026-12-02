@@ -1,4 +1,4 @@
-//! `NoteView`: a note's document, read only. Only the blocks in view plus an overscan are projected and rendered: with
+//! `NoteEditor`: a note's document, read only. Only the blocks in view plus an overscan are projected and rendered: with
 //! 2,000 blocks all rendered a frame took 43 ms, with 16 it took 1.1 ms (editor-host spike). Everything above and below
 //! is a height the view remembers or, before the block has been drawn, estimates.
 use std::cell::{Cell, RefCell};
@@ -37,13 +37,15 @@ pub struct BlockRange {
     pub end: usize,
 }
 
-pub struct NoteView {
+pub struct NoteEditor {
     state: EditorState,
     projection: Projection,
     geometry: Rc<RefCell<FrameGeometry>>,
     tracked: Sink,
     heights: HashMap<BlockKey, f32>,
     estimates: HashMap<BlockKey, ((u32, u32), f32)>,
+    /// Per-code-block horizontal scroll handles, keyed by leaf key.
+    code_scrolls: HashMap<u64, ScrollHandle>,
     /// The blocks the last render laid out, and what the last prepaint measured for them.
     rendered: Vec<BlockKey>,
     measured: Rc<RefCell<Vec<(BlockKey, f32)>>>,
@@ -58,7 +60,7 @@ pub struct NoteView {
     pub stats: Rc<RefCell<Stats>>,
 }
 
-impl NoteView {
+impl NoteEditor {
     pub fn new(doc: Node) -> Self {
         Self {
             state: EditorState::new(doc),
@@ -67,6 +69,7 @@ impl NoteView {
             tracked: Rc::default(),
             heights: HashMap::new(),
             estimates: HashMap::new(),
+            code_scrolls: HashMap::new(),
             rendered: Vec::new(),
             measured: Rc::default(),
             viewport: Rc::default(),
@@ -77,6 +80,22 @@ impl NoteView {
             last_doc: None,
             stats: Rc::default(),
         }
+    }
+
+    pub fn code_scroll(&self, leaf_key: u64) -> Option<ScrollHandle> {
+        self.code_scrolls.get(&leaf_key).cloned()
+    }
+
+    /// Sets the horizontal scroll position (`x >= 0`, in pixels scrolled right) of the `index`-th
+    /// code block in document order, returning whether a code block was found.
+    pub fn scroll_code(&mut self, index: usize, x: f32, cx: &mut Context<Self>) -> bool {
+        let mut keys = Vec::new();
+        collect_code_keys(&self.state.doc, &mut keys);
+        let Some(&key) = keys.get(index) else { return false };
+        let handle = self.code_scrolls.entry(key).or_default();
+        handle.set_offset(point(px(-x.max(0.0)), px(0.0)));
+        cx.notify();
+        true
     }
 
     pub fn state(&self) -> &EditorState {
@@ -145,6 +164,17 @@ impl NoteView {
     }
 }
 
+/// Collects leaf keys of all code blocks in `node` (including nested inside quotes/lists) in document order.
+fn collect_code_keys(node: &Node, out: &mut Vec<u64>) {
+    if matches!(node.ty(), duragon_editor::NodeType::CodeBlock { .. }) {
+        out.push(node.key().get());
+    } else {
+        for c in node.children() {
+            collect_code_keys(c, out);
+        }
+    }
+}
+
 /// The layout kind of a top-level node, without projecting its text.
 fn container_of(b: &Node) -> Container {
     use duragon_editor::NodeType;
@@ -176,6 +206,7 @@ struct Draw<'a> {
     leaves: &'a [Leaf],
     rc: &'a RenderContext,
     sink: &'a Sink,
+    code_scrolls: &'a mut HashMap<u64, ScrollHandle>,
     t: &'a Theme,
     window: &'a mut Window,
     cx: &'a mut App,
@@ -210,20 +241,31 @@ impl Draw<'_> {
                     _ => div().w_full().child(el).into_any_element(),
                 }
             }
-            Container::Code { leaf, .. } => div()
-                .w_full()
-                .rounded(px(10.))
-                .bg(t.c.code)
-                .px(px(18.))
-                .py(px(16.))
-                .font_family(t.font.mono)
-                .text_size(px(13.5))
-                .line_height(relative(1.6))
-                .text_color(t.c.ink)
-                .whitespace_nowrap()
-                .overflow_x_hidden()
-                .child(self.leaf(*leaf))
-                .into_any_element(),
+            Container::Code { leaf, .. } => {
+                let key = self.leaves[*leaf].key;
+                let handle = self.code_scrolls.entry(key).or_default().clone();
+                div()
+                    .w_full()
+                    .rounded(px(10.))
+                    .bg(t.c.code)
+                    .overflow_hidden()
+                    .child(
+                        div()
+                            .id(("code-scroll", key))
+                            .w_full()
+                            .flex()
+                            .overflow_x_scroll()
+                            .restrict_scroll_to_axis()
+                            .track_scroll(&handle)
+                            .font_family(t.font.mono)
+                            .text_size(px(13.5))
+                            .line_height(relative(1.6))
+                            .text_color(t.c.ink)
+                            .whitespace_nowrap()
+                            .child(div().flex_none().min_w_full().px(px(18.)).py(px(16.)).child(self.leaf(*leaf))),
+                    )
+                    .into_any_element()
+            }
             Container::Rule => div().w_full().h(px(1.)).bg(t.c.rule).into_any_element(),
             Container::Quote(children) => {
                 let inner = self.stack(children, Ctx::Quote);
@@ -244,7 +286,7 @@ impl Draw<'_> {
                         Some(s) => div()
                             .absolute()
                             .left(px(-size * 1.5))
-                            .w(px(size * 1.5 - 3.))
+                            .w(px(size * 1.5 - 5.))
                             .flex()
                             .justify_end()
                             .text_color(t.c.faint)
@@ -261,7 +303,7 @@ impl Draw<'_> {
     }
 }
 
-impl Render for NoteView {
+impl Render for NoteEditor {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let started = Instant::now();
         let t = theme(cx);
@@ -329,12 +371,16 @@ impl Render for NoteView {
                     font_size: l.font_size,
                 });
             }
-            let mut d = Draw { leaves: &p.leaves, rc: &rc, sink: &self.tracked, t: &t, window, cx };
+            let mut d = Draw { leaves: &p.leaves, rc: &rc, sink: &self.tracked, code_scrolls: &mut self.code_scrolls, t: &t, window, cx };
             items.push(div().id(("block", b.key().get())).mt(px(top_gap)).w_full().child(d.container(&p.tree)).into_any_element());
         }
         if self.last_doc.as_ref().is_none_or(|d| !d.ptr_eq(&self.state.doc)) {
             let live: std::collections::HashSet<BlockKey> = self.state.doc.children().iter().map(Node::key).collect();
             self.projection.retain(|k| live.contains(&k));
+            let mut code_keys = Vec::new();
+            collect_code_keys(&self.state.doc, &mut code_keys);
+            let live_code: std::collections::HashSet<u64> = code_keys.into_iter().collect();
+            self.code_scrolls.retain(|k, _| live_code.contains(k));
             self.last_doc = Some(self.state.doc.clone());
         }
 
@@ -372,7 +418,7 @@ impl Render for NoteView {
 
         let viewport = self.viewport.clone();
         div()
-            .id("note-view")
+            .id("note-editor")
             .size_full()
             .relative()
             .overflow_hidden()

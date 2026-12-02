@@ -7,13 +7,13 @@ use duragon_editor::Node;
 use gpui_kit::{div, px, size, AnyWindowHandle, AppContext, Context, Entity, HeadlessAppContext, IntoElement, ParentElement, Pixels, Render, Size, Styled, Window};
 use gpui_wgpu::CosmicTextSystem;
 
-use super::view::NoteView;
+use super::view::NoteEditor;
 use crate::dirs::DataDirs;
 use crate::fonts;
 use crate::theme::{theme, update_inputs};
 
 pub struct Stage {
-    view: Entity<NoteView>,
+    view: Entity<NoteEditor>,
     left: f32,
     width: f32,
 }
@@ -28,7 +28,7 @@ impl Render for Stage {
 pub struct StageHarness {
     pub cx: HeadlessAppContext,
     pub window: AnyWindowHandle,
-    pub view: Entity<NoteView>,
+    pub view: Entity<NoteEditor>,
     _rt: tokio::runtime::Runtime,
     _tmp: tempfile::TempDir,
 }
@@ -44,7 +44,7 @@ pub fn launch_stage(doc: Node, size_px: Size<Pixels>, dark: bool) -> StageHarnes
     let (_, view) = cx.update(|cx| {
         crate::boot::start(cx, &dirs, handle).expect("boot");
         update_inputs(cx, |i| i.appearance = if dark { Appearance::Dark } else { Appearance::Light });
-        let view = cx.new(|_| NoteView::new(doc).with_bottom_pad(2.0));
+        let view = cx.new(|_| NoteEditor::new(doc).with_bottom_pad(2.0));
         (view.clone(), view)
     });
     let width = 690.0f32.min(f32::from(size_px.width) - 48.0);

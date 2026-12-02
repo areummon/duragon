@@ -5,13 +5,13 @@
 //! A frame is the time from the start of the view's render to the end of its paint, the same span the editor-host
 //! spike measured. `all` draws every block instead of the ones in view, which is what the spike's 43 ms was.
 use duragon_app::dirs::DataDirs;
-use duragon_app::editor::view::NoteView;
+use duragon_app::editor::view::NoteEditor;
 use duragon_editor::parse_doc;
 use gpui_kit::*;
 use serde_json::json;
 
 struct Bench {
-    view: Entity<NoteView>,
+    view: Entity<NoteEditor>,
     frame: usize,
     frames: usize,
 }
@@ -69,7 +69,7 @@ fn main() {
         content.extend(blocks);
         let doc = parse_doc(&json!({ "type": "doc", "content": content }), "Bench").expect("doc");
         let view = cx.new(|_| {
-            let v = NoteView::new(doc).with_bottom_pad(0.34);
+            let v = NoteEditor::new(doc).with_bottom_pad(0.34);
             if all { v.rendering_everything() } else { v }
         });
         let options = WindowOptions {

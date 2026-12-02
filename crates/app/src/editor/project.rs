@@ -138,8 +138,9 @@ pub fn flatten(block: &Node, start: Pos) -> Flat {
                 map.text(1);
             }
             NodeType::NoteLink { title, .. } => {
-                run(&mut text, title, RunStyle { link: true, ..Default::default() });
-                map.opaque(1, title.len());
+                let display = if title.is_empty() { "Untitled" } else { title.as_ref() };
+                run(&mut text, display, RunStyle { link: true, ..Default::default() });
+                map.opaque(1, display.len());
             }
             _ => {
                 run(&mut text, "\u{fffc}", RunStyle::default());
@@ -246,6 +247,47 @@ struct Projector<'a> {
     leaves: Vec<Leaf>,
 }
 
+/// Expands tabs in a code block to the next even column (`tab-size: 2`), recording each tab as an
+/// opaque `LeafMap` run (1 document byte -> 1 or 2 leaf spaces). Also returns `offset_map` indexed by
+/// raw UTF-8 byte offset (`0..=raw.len()`) so syntax-highlight ranges remap into expanded leaf bytes.
+pub fn expand_tabs(raw: &str, start: Pos) -> (String, LeafMap, Vec<usize>) {
+    let mut out = String::with_capacity(raw.len());
+    let mut map = LeafMapBuilder::new(start);
+    let mut offset_map = vec![0usize; raw.len() + 1];
+    let mut col = 0usize;
+    let mut plain_bytes = 0usize;
+    for (i, ch) in raw.char_indices() {
+        offset_map[i] = out.len();
+        match ch {
+            '\t' => {
+                if plain_bytes > 0 {
+                    map.text(plain_bytes);
+                    plain_bytes = 0;
+                }
+                let spaces = 2 - (col % 2);
+                out.push_str(&"  "[..spaces]);
+                map.opaque(1, spaces);
+                col += spaces;
+            }
+            '\n' => {
+                out.push('\n');
+                plain_bytes += 1;
+                col = 0;
+            }
+            _ => {
+                out.push(ch);
+                plain_bytes += ch.len_utf8();
+                col += 1;
+            }
+        }
+    }
+    if plain_bytes > 0 {
+        map.text(plain_bytes);
+    }
+    offset_map[raw.len()] = out.len();
+    (out, map.finish(), offset_map)
+}
+
 impl Projector<'_> {
     fn textblock(&mut self, node: &Node, rel: u32, base: Hsla) -> Container {
         let t = &*self.style.theme;
@@ -275,13 +317,12 @@ impl Projector<'_> {
 
     fn code(&mut self, node: &Node, rel: u32, language: Option<Arc<str>>) -> Container {
         let t = &*self.style.theme;
-        let code: String = node.children().iter().filter_map(|c| c.text()).collect();
-        let mut map = LeafMapBuilder::new(Pos::new(rel + 1));
-        map.text(code.len());
+        let raw: String = node.children().iter().filter_map(|c| c.text()).collect();
+        let (code, map, offset_map) = expand_tabs(&raw, Pos::new(rel + 1));
         let key = node.key().get();
         let mut p = Paragraph::default().with_leaf_key(key);
         // One run per highlighted span, so a comment's italic reaches the text layout as a mark.
-        let spans = super::code::highlight(language.as_deref(), &code);
+        let spans = super::code::highlight(language.as_deref(), &raw);
         let mut foreground = Vec::new();
         let mut at = 0;
         let push = |p: &mut Paragraph, range: Range<usize>, italic: bool| {
@@ -291,7 +332,8 @@ impl Projector<'_> {
             let m = TextMark { italic, ..Default::default() };
             p.push(InlineNode::new(code[range.clone()].to_string()).marks(vec![(0..range.len(), m)]));
         };
-        for (range, role) in &spans {
+        for (raw_range, role) in &spans {
+            let range = offset_map[raw_range.start]..offset_map[raw_range.end];
             push(&mut p, at..range.start, false);
             push(&mut p, range.clone(), *role == super::code::Role::Comment);
             if let Some(c) = role.style(t).color {
@@ -306,7 +348,7 @@ impl Projector<'_> {
             key,
             text: code.as_str().into(),
             kind: LeafKind::Host(BlockNode::Paragraph(p)),
-            map: map.finish(),
+            map,
             foreground,
             underlines: Vec::new(),
             font: t.font.mono,
@@ -443,7 +485,7 @@ mod tests {
                 let level = 1 + rng.below(4) as u8;
                 textblock(rng, NodeType::Heading(HeadingLevel::new(level).unwrap()))
             }
-            2 => Node::branch(NodeType::CodeBlock { language: Some("rust".into()) }, vec![Node::new_text(&words(rng, 12).replace('\t', "  "), MarkSet::new())].into_iter().filter(|t| t.size() > 0).collect()),
+            2 => Node::branch(NodeType::CodeBlock { language: Some("rust".into()) }, vec![Node::new_text(&words(rng, 12), MarkSet::new())].into_iter().filter(|t| t.size() > 0).collect()),
             3 => Node::branch(NodeType::Blockquote, (0..1 + rng.below(3)).map(|_| block(rng, depth + 1)).collect()),
             4 => Node::branch(
                 NodeType::BulletList,
@@ -461,12 +503,43 @@ mod tests {
 
     /// What the leaf byte of document offset `at` (counted from the content start) is, by walking the children.
     fn reference_byte(block: &Node, at: u32) -> usize {
+        if matches!(block.ty(), NodeType::CodeBlock { .. }) {
+            let raw: String = block.children().iter().filter_map(|c| c.text()).collect();
+            let (mut d, mut b, mut col) = (0u32, 0usize, 0usize);
+            for ch in raw.chars() {
+                if at <= d {
+                    break;
+                }
+                let dsz = ch.len_utf8() as u32;
+                let bsz = match ch {
+                    '\t' => {
+                        let spaces = 2 - (col % 2);
+                        col += spaces;
+                        spaces
+                    }
+                    '\n' => {
+                        col = 0;
+                        1
+                    }
+                    _ => {
+                        col += 1;
+                        ch.len_utf8()
+                    }
+                };
+                if at < d + dsz {
+                    return b + (at - d) as usize;
+                }
+                d += dsz;
+                b += bsz;
+            }
+            return b;
+        }
         let (mut d, mut b) = (0u32, 0usize);
         for c in block.children() {
             let (dsz, bsz) = match c.ty() {
                 NodeType::Text => (c.size(), c.size() as usize),
                 NodeType::HardBreak => (1, 1),
-                NodeType::NoteLink { title, .. } => (1, title.len()),
+                NodeType::NoteLink { title, .. } => (1, if title.is_empty() { "Untitled".len() } else { title.len() }),
                 _ => (1, 3),
             };
             if at <= d {
@@ -479,6 +552,25 @@ mod tests {
             b += bsz;
         }
         b
+    }
+
+    /// The expected rendered text of a textblock: core's block text with empty note links shown as
+    /// `"Untitled"` and code block tabs expanded to tab-size 2.
+    fn reference_text(block: &Node) -> String {
+        if matches!(block.ty(), NodeType::CodeBlock { .. }) {
+            let raw: String = block.children().iter().filter_map(|c| c.text()).collect();
+            return expand_tabs(&raw, Pos::new(0)).0;
+        }
+        let mut out = String::new();
+        for c in block.children() {
+            match c.ty() {
+                NodeType::Text => out.push_str(c.text().unwrap_or("")),
+                NodeType::HardBreak => out.push('\n'),
+                NodeType::NoteLink { title, .. } => out.push_str(if title.is_empty() { "Untitled" } else { title }),
+                _ => out.push('\u{fffc}'),
+            }
+        }
+        out
     }
 
     fn textblock_nodes(n: &Node, out: &mut Vec<Node>) {
@@ -505,8 +597,8 @@ mod tests {
                 textblock_nodes(top, &mut nodes);
                 assert_eq!(nodes.len(), projected.leaves.len(), "seed {seed}: one leaf per textblock");
                 for (node, leaf) in nodes.iter().zip(&projected.leaves) {
-                    let want = expected_texts.next().expect("a block text");
-                    assert_eq!(*leaf.text, *want.text, "seed {seed}: the leaf's text is the core's block text");
+                    let _ = expected_texts.next().expect("a block text");
+                    assert_eq!(*leaf.text, reference_text(node), "seed {seed}: the leaf's text matches expected rendered text");
                     let map = leaf.map.shifted(Pos::new(origin));
                     let (s, e) = (map.start().get(), map.end().get());
                     assert_eq!(e - s, node.content_size(), "seed {seed}: the map spans the textblock");
@@ -621,5 +713,42 @@ mod tests {
         let edited = textblock(&mut rng, NodeType::Paragraph);
         cache.get(&edited, &style);
         assert_eq!(cache.projected, first + 1, "a new block is projected once");
+    }
+
+    #[test]
+    fn empty_note_link_title_renders_as_untitled() {
+        let style = Style { theme: test_theme() };
+        let link = Node::leaf(NodeType::NoteLink { id: "n1".into(), title: "".into() });
+        let para = Node::branch(NodeType::Paragraph, vec![Node::new_text("See ", MarkSet::new()), link, Node::new_text(".", MarkSet::new())]);
+        let projected = project(&para, &style);
+        let leaf = &projected.leaves[0];
+        assert_eq!(&*leaf.text, "See Untitled.");
+        // "See " is 4 bytes (pos 1..5), the noteLink is 1 doc pos -> 8 leaf bytes (4..12), "." is pos 6 -> byte 12..13.
+        assert_eq!(leaf.map.opaque_at(Pos::new(5)), Some(4..12));
+        assert_eq!(leaf.map.to_byte(Pos::new(5)), 4);
+        assert_eq!(leaf.map.to_byte(Pos::new(6)), 12);
+        assert_eq!(leaf.map.to_pos(8, Assoc::Before), Pos::new(5));
+        assert_eq!(leaf.map.to_pos(8, Assoc::After), Pos::new(6));
+    }
+
+    #[test]
+    fn code_block_tabs_expand_to_even_columns_and_round_trip_leaf_map() {
+        let style = Style { theme: test_theme() };
+        // Mirrors WebKit measurement: "    for (x)\n\tletters\n\t    break;\na\tb\tab\tc"
+        let raw = "    for (x)\n\tletters\n\t    break;\na\tb\tab\tc";
+        let block = Node::branch(NodeType::CodeBlock { language: Some("cpp".into()) }, vec![Node::new_text(raw, MarkSet::new())]);
+        let projected = project(&block, &style);
+        let leaf = &projected.leaves[0];
+        assert_eq!(&*leaf.text, "    for (x)\n  letters\n      break;\na b ab  c");
+        // First tab is at raw offset 12 (doc pos 13), expands to 2 spaces (bytes 12..14).
+        assert_eq!(leaf.map.opaque_at(Pos::new(13)), Some(12..14));
+        // Tab after 'a' is at col 1 -> expands to 1 space.
+        let tab_after_a = raw.find("a\tb").unwrap() + 1;
+        let expected_byte = leaf.text.find("a b").unwrap() + 1;
+        assert_eq!(leaf.map.opaque_at(Pos::new(1 + tab_after_a as u32)), Some(expected_byte..expected_byte + 1));
+        // Tab after "ab" is at col 6 -> expands to 2 spaces.
+        let tab_after_ab = raw.find("ab\tc").unwrap() + 2;
+        let expected_byte2 = leaf.text.find("ab  c").unwrap() + 2;
+        assert_eq!(leaf.map.opaque_at(Pos::new(1 + tab_after_ab as u32)), Some(expected_byte2..expected_byte2 + 2));
     }
 }
