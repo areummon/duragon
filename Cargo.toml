@@ -7,11 +7,13 @@ lto = "thin"
 codegen-units = 1
 strip = true
 
-# Vendored gpui-pre crates carrying the G1 patches (live-frame readback, custom
-# cursors). See third_party/reapply.sh and third_party/patches/.
+# Vendored gpui-pre and cosmic-text crates carrying the G1/G2/G3 patches
+# (live-frame readback, custom cursors, text-layout parity). See
+# third_party/reapply.sh and third_party/patches/.
 [patch.crates-io]
 gpui-pre = { path = "third_party/gpui-pre" }
 gpui-pre-wgpu = { path = "third_party/gpui-pre-wgpu" }
 gpui-pre-linux = { path = "third_party/gpui-pre-linux" }
 gpui-pre-macos = { path = "third_party/gpui-pre-macos" }
 gpui-pre-windows = { path = "third_party/gpui-pre-windows" }
+cosmic-text = { path = "third_party/cosmic-text" }

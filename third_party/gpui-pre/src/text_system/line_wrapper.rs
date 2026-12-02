@@ -1179,7 +1179,7 @@ mod tests {
             ("aaa required!", "aaa required", 4),
             ("aaa foo/bar", "aaa foo", 4),
             ("aaa foo-bar", "aaa foo-", 8),
-            ("aaa sand-1000", "aaa sand-", 8),
+            ("aaa sand-1000", "aaa sand-", 9),
             ("aaa (hello)", "aaa (hello", 4),
             ("aaa αβγδε", "aaa αβγδ", 4),
             ("aaa a\u{a0}b", "aaa a\u{a0}", 4),

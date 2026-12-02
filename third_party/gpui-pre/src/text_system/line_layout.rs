@@ -390,13 +390,27 @@ impl WrappedLineLayout {
         self._index_for_position(position, line_height, true)
     }
 
+    /// The wrapped row that contains `y`, a distance from the top of this layout.
+    ///
+    /// A row starts at `row as f32 * line_height`. With a fractional line height the quotient
+    /// of that product by `line_height` can land just below `row`, so a plain division truncates
+    /// a row start to the previous row. This takes the last row whose start is at most `y`.
+    pub fn row_for_y(y: Pixels, line_height: Pixels) -> usize {
+        let row = (y / line_height) as usize;
+        if (row + 1) as f32 * line_height.0 <= y.0 {
+            row + 1
+        } else {
+            row
+        }
+    }
+
     fn _index_for_position(
         &self,
         position: Point<Pixels>,
         line_height: Pixels,
         closest: bool,
     ) -> Result<usize, usize> {
-        let wrapped_line_ix = (position.y / line_height) as usize;
+        let wrapped_line_ix = Self::row_for_y(position.y, line_height);
 
         let wrapped_line_start_index;
         let wrapped_line_start_x;
@@ -954,6 +968,21 @@ mod tests {
     use super::*;
     use crate::{GlyphId, NoopTextSystem, TextRun, TextSystem, WindowTextSystem, font};
 
+    #[test]
+    fn row_for_y_returns_the_row_whose_start_is_y() {
+        for line_height in [21.6f32, 28.8, 21.59375, 28.796875, 22.0, 29.0, 1.0 / 3.0] {
+            for row in 0..200usize {
+                let start = row as f32 * line_height;
+                assert_eq!(
+                    WrappedLineLayout::row_for_y(px(start), px(line_height)),
+                    row,
+                    "row start of row {row} at line height {line_height}"
+                );
+            }
+        }
+        assert_eq!(WrappedLineLayout::row_for_y(px(-3.0), px(21.6)), 0);
+        assert_eq!(WrappedLineLayout::row_for_y(px(21.5), px(21.6)), 0);
+    }
     #[test]
     fn shape_line_shares_its_text_with_the_layout_cache() {
         let text_system =
