@@ -32,6 +32,30 @@ pub const CLUSTER_TILE: u32 = 16;
 /// (~0.00%) while the P2 placeholder page against `app-default-light` fails clearly (~3.5%+).
 pub const DEFAULT_ALLOW: f64 = 0.005;
 
+/// Default maximum mismatched pixels allowed in any single contiguous region (`24px`).
+/// Calibrated on the five element-level regressions in `verdicts/p3b-c12634e-repro/` (smallest is
+/// 115px for a recoloured 14px label) while 1px global shifts produce 0 mismatched pixels.
+pub const DEFAULT_MAX_REGION_PX: u64 = 24;
+
+/// Axis-aligned pixel rectangle for regions of interest and per-state masks.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Rect {
+    pub x: u32,
+    pub y: u32,
+    pub width: u32,
+    pub height: u32,
+}
+
+impl Rect {
+    pub const fn new(x: u32, y: u32, width: u32, height: u32) -> Self {
+        Self { x, y, width, height }
+    }
+
+    pub fn contains(&self, x: u32, y: u32) -> bool {
+        x >= self.x && x < self.x.saturating_add(self.width) && y >= self.y && y < self.y.saturating_add(self.height)
+    }
+}
+
 /// Resolves the baseline directory from [`BASELINE_ENV`] or [`DEFAULT_BASELINE_DIR`].
 pub fn baseline_dir() -> PathBuf {
     match std::env::var_os(BASELINE_ENV) {
@@ -69,8 +93,20 @@ impl Report {
         self.mismatched as f64 / self.total.max(1) as f64
     }
 
+    /// Mismatched pixels in the largest contiguous region, or `0` when there are no mismatches.
+    pub fn largest_region(&self) -> u64 {
+        self.regions.first().map_or(0, |r| r.pixels)
+    }
+
+    /// Passes iff sizes match, global mismatch fraction is within `allowed`, and no single region
+    /// exceeds [`DEFAULT_MAX_REGION_PX`].
     pub fn matches(&self, allowed: f64) -> bool {
-        !self.size_differs && self.fraction() <= allowed
+        self.matches_with(allowed, DEFAULT_MAX_REGION_PX)
+    }
+
+    /// Like [`Report::matches`], with an explicit per-region pixel cap.
+    pub fn matches_with(&self, allowed: f64, max_region_px: u64) -> bool {
+        !self.size_differs && self.fraction() <= allowed && self.largest_region() <= max_region_px
     }
 }
 
@@ -215,21 +251,48 @@ fn cluster_tiles(tiles: &[Tile], cols: usize, rows: usize) -> Vec<Region> {
 /// Compares `actual` with `baseline` using [`TOLERANCE`] and [`SHIFT_RADIUS`], returning the report (with
 /// mismatching region clusters) and a diff image showing the baseline in grey with mismatching pixels in red.
 pub fn compare(actual: &RgbaImage, baseline: &RgbaImage) -> (Report, RgbaImage) {
-    compare_with(actual, baseline, TOLERANCE, SHIFT_RADIUS)
+    compare_masked(actual, baseline, None, &[])
+}
+
+/// Compares `actual` with `baseline` within an optional `roi`, skipping every rectangle in `masks`.
+/// Masked pixels are tinted blue in the diff image and excluded from both `total` and `mismatched`.
+pub fn compare_masked(actual: &RgbaImage, baseline: &RgbaImage, roi: Option<Rect>, masks: &[Rect]) -> (Report, RgbaImage) {
+    compare_with_options(actual, baseline, roi, masks, TOLERANCE, SHIFT_RADIUS)
 }
 
 /// Configurable version of [`compare`] for calibration and tests.
 pub fn compare_with(actual: &RgbaImage, baseline: &RgbaImage, tolerance: u8, shift_radius: u32) -> (Report, RgbaImage) {
+    compare_with_options(actual, baseline, None, &[], tolerance, shift_radius)
+}
+
+/// Fully configurable comparison: optional `roi`, excluded `masks`, RGB `tolerance`, and `shift_radius`.
+pub fn compare_with_options(
+    actual: &RgbaImage,
+    baseline: &RgbaImage,
+    roi: Option<Rect>,
+    masks: &[Rect],
+    tolerance: u8,
+    shift_radius: u32,
+) -> (Report, RgbaImage) {
     let (w, h) = (actual.width().max(baseline.width()), actual.height().max(baseline.height()));
     let size_differs = actual.dimensions() != baseline.dimensions();
     let mut diff = RgbaImage::new(w, h);
     let cols = (w as usize).div_ceil(CLUSTER_TILE as usize).max(1);
     let rows = (h as usize).div_ceil(CLUSTER_TILE as usize).max(1);
     let mut tiles = vec![Tile { min_x: 0, min_y: 0, max_x: 0, max_y: 0, pixels: 0 }; cols * rows];
-    let (mut mismatched, mut error) = (0u64, 0u64);
+    let (mut mismatched, mut total, mut error) = (0u64, 0u64, 0u64);
     for y in 0..h {
         for x in 0..w {
             let (a, b) = (actual.get_pixel_checked(x, y), baseline.get_pixel_checked(x, y));
+            if roi.is_some_and(|r| !r.contains(x, y)) {
+                diff.put_pixel(x, y, b.map_or(Rgba([110, 110, 110, 255]), |&b| grey(b)));
+                continue;
+            }
+            if masks.iter().any(|m| m.contains(x, y)) {
+                diff.put_pixel(x, y, Rgba([120, 160, 255, 255]));
+                continue;
+            }
+            total += 1;
             let px = match (a, b) {
                 (Some(&a), Some(&b)) => {
                     if rgb_close(a, b, tolerance) {
@@ -263,7 +326,6 @@ pub fn compare_with(actual: &RgbaImage, baseline: &RgbaImage, tolerance: u8, shi
             diff.put_pixel(x, y, px);
         }
     }
-    let total = w as u64 * h as u64;
     let regions = cluster_tiles(&tiles, cols, rows);
     let report = Report {
         width: w,
@@ -299,6 +361,21 @@ pub fn seed_bad(image: &RgbaImage) -> RgbaImage {
     let (w, h) = bad.dimensions();
     for y in h / 4..h / 2 {
         for x in w / 4..w / 2 {
+            let p = bad.get_pixel_mut(x, y);
+            *p = Rgba([255 - p[0], 255 - p[1], 255 - p[2], 255]);
+        }
+    }
+    bad
+}
+
+/// A small local regression: a 6x6 (36px) patch inverted, well below `DEFAULT_ALLOW` globally on
+/// a full screen yet above `DEFAULT_MAX_REGION_PX` (24px).
+pub fn seed_local(image: &RgbaImage) -> RgbaImage {
+    let mut bad = image.clone();
+    let (w, h) = bad.dimensions();
+    let (x0, y0) = (w / 3, h / 3);
+    for y in y0..(y0 + 6).min(h) {
+        for x in x0..(x0 + 6).min(w) {
             let p = bad.get_pixel_mut(x, y);
             *p = Rgba([255 - p[0], 255 - p[1], 255 - p[2], 255]);
         }
@@ -358,6 +435,144 @@ mod tests {
         assert_eq!(r.mismatched, 32, "every pixel of the missing 1px line must mismatch: {r:?}");
         assert_eq!(r.regions.len(), 1);
         assert_eq!(r.regions[0], Region { x: 32, y: 8, width: 1, height: 32, pixels: 32 });
+        assert!(!r.matches(DEFAULT_ALLOW), "32px region exceeds DEFAULT_MAX_REGION_PX ({DEFAULT_MAX_REGION_PX})");
+    }
+
+    #[test]
+    fn a_small_local_regression_fails_the_region_gate_even_under_the_global_fraction() {
+        let base = RgbaImage::from_pixel(200, 200, Rgba([248, 247, 244, 255]));
+        let local = seed_local(&base);
+        let (r, _) = compare(&local, &base);
+        assert!(r.fraction() < DEFAULT_ALLOW, "fraction {} should be well under DEFAULT_ALLOW", r.fraction());
+        assert_eq!(r.largest_region(), 36);
+        assert!(!r.matches(DEFAULT_ALLOW), "36px local region must fail the {DEFAULT_MAX_REGION_PX}px region gate");
+    }
+
+    #[test]
+    fn masks_and_roi_skip_excluded_pixels() {
+        let base = thin_line_page();
+        let blank = RgbaImage::from_pixel(64, 48, Rgba([248, 247, 244, 255]));
+        let mask = Rect::new(31, 8, 3, 32);
+        let (r, diff) = compare_masked(&blank, &base, None, &[mask]);
+        assert_eq!(r.mismatched, 0);
+        assert!(r.matches(DEFAULT_ALLOW));
+        assert_eq!(diff.get_pixel(32, 16), &Rgba([120, 160, 255, 255]));
+        let roi = Rect::new(0, 0, 20, 48);
+        let (r2, _) = compare_masked(&blank, &base, Some(roi), &[]);
+        assert_eq!(r2.total, 20 * 48);
+        assert_eq!(r2.mismatched, 0);
+        assert!(r2.matches(DEFAULT_ALLOW));
+    }
+
+    /// W1 calibration against the verifier's five seeded element-level regressions in
+    /// `verdicts/p3b-c12634e-repro/` plus global 1px shifts on both baselines.
+    #[test]
+    fn calibration_seeded_element_regressions_all_fail_and_one_pixel_shifts_pass() {
+        let base_dir = baseline_dir();
+        let seed_dir = base_dir
+            .parent()
+            .expect("baseline parent")
+            .join("verdicts/p3b-c12634e-repro/seeded");
+        let load = |p: std::path::PathBuf| image::open(&p).unwrap_or_else(|e| panic!("{}: {e}", p.display())).to_rgba8();
+        let lum = |p: Rgba<u8>| (p[0] as f32 + p[1] as f32 + p[2] as f32) / 3.0;
+        let paste = |dst: &mut RgbaImage, src: &RgbaImage, x0: u32, y0: u32| {
+            for (x, y, p) in src.enumerate_pixels() {
+                dst.put_pixel(x0 + x, y0 + y, Rgba([p[0], p[1], p[2], 255]));
+            }
+        };
+
+        let app = load(base_dir.join("app-default-light.png"));
+        let menu = load(base_dir.join("header-mind-menu-light.png"));
+        let bg = *app.get_pixel(640, 600);
+
+        let check = |name: &str, actual: &RgbaImage, expected: &RgbaImage, expect_pass: bool| {
+            let (r, _) = compare(actual, expected);
+            let pass = r.matches(DEFAULT_ALLOW);
+            eprintln!(
+                "{name:<36} {}  mismatched={:>5}/{} ({:.4}%) largest={:>4}px  {}",
+                if pass { "PASS" } else { "FAIL" },
+                r.mismatched,
+                r.total,
+                r.fraction() * 100.0,
+                r.largest_region(),
+                format_regions(&r.regions, 4),
+            );
+            assert_eq!(
+                pass, expect_pass,
+                "case {name:?}: expected {}, got {} (mismatched={}, largest={}px)",
+                if expect_pass { "PASS" } else { "FAIL" },
+                if pass { "PASS" } else { "FAIL" },
+                r.mismatched,
+                r.largest_region(),
+            );
+        };
+
+        // 1. Heading "Welcome to Duragon" moved down 3px.
+        let mut a = app.clone();
+        for y in 150..222u32 {
+            for x in 285..680u32 {
+                let p = if y >= 153 { *app.get_pixel(x, y - 3) } else { bg };
+                a.put_pixel(x, y, p);
+            }
+        }
+        check("heading-down-3px", &a, &app, false);
+
+        // 2. 14px "Chat" label recoloured ink #1d1c1a -> graphite #5c5953.
+        let (ink, graphite) = ([0x1d as f32, 0x1c as f32, 0x1a as f32], [0x5c as f32, 0x59 as f32, 0x53 as f32]);
+        let mut a = app.clone();
+        for y in 26..50u32 {
+            for x in 1207..1252u32 {
+                let p = *app.get_pixel(x, y);
+                let cov = ((lum(bg) - lum(p)) / (lum(bg) - (ink[0] + ink[1] + ink[2]) / 3.0)).clamp(0.0, 1.0);
+                if cov < 0.05 {
+                    continue;
+                }
+                let c = |i: usize| (bg[i] as f32 + cov * (graphite[i] - bg[i] as f32)).round() as u8;
+                a.put_pixel(x, y, Rgba([c(0), c(1), c(2), 255]));
+            }
+        }
+        check("label-ink-to-graphite(Chat 14px)", &a, &app, false);
+
+        // 3. Mind-menu popover 1px border removed along straight edges.
+        let mut a = menu.clone();
+        let darkest_x = |y: u32, xs: std::ops::Range<u32>| {
+            xs.min_by(|&p, &q| lum(*menu.get_pixel(p, y)).total_cmp(&lum(*menu.get_pixel(q, y)))).unwrap()
+        };
+        let darkest_y = |x: u32, ys: std::ops::Range<u32>| {
+            ys.min_by(|&p, &q| lum(*menu.get_pixel(x, p)).total_cmp(&lum(*menu.get_pixel(x, q)))).unwrap()
+        };
+        let (left, right) = (darkest_x(230, 284..296), darkest_x(230, 574..586));
+        let (top, bottom) = (darkest_y(450, 138..150), darkest_y(450, 279..292));
+        for y in top + 12..bottom - 11 {
+            a.put_pixel(left, y, *menu.get_pixel(left + 1, y));
+            a.put_pixel(right, y, *menu.get_pixel(right - 1, y));
+        }
+        for x in left + 12..right - 11 {
+            a.put_pixel(x, top, *menu.get_pixel(x, top + 1));
+            a.put_pixel(x, bottom, *menu.get_pixel(x, bottom - 1));
+        }
+        check("popover-border-missing", &a, &menu, false);
+
+        // 4. One 16px body line at weight 500 instead of 400.
+        let (w400, w500) = (load(seed_dir.join("text-w400.png")), load(seed_dir.join("text-w500.png")));
+        let (mut b, mut a) = (app.clone(), app.clone());
+        paste(&mut b, &w400, 295, 540);
+        paste(&mut a, &w500, 295, 540);
+        check("text-weight-500-not-400", &a, &b, false);
+
+        // 5. A paragraph wrapped at 650px instead of 690px.
+        let (w690, w650) = (load(seed_dir.join("wrap-690.png")), load(seed_dir.join("wrap-650.png")));
+        let (mut b, mut a) = (app.clone(), app.clone());
+        paste(&mut b, &w690, 295, 520);
+        paste(&mut a, &w650, 295, 520);
+        check("paragraph-wrapped-differently", &a, &b, false);
+
+        // 6. Global 1px shifts on both baselines must PASS.
+        for (name, img) in [("app-default-light", &app), ("header-mind-menu-light", &menu)] {
+            for (dx, dy) in [(1, 0), (0, 1), (1, 1), (-1, -1)] {
+                check(&format!("{name} shift({dx},{dy})"), &shift(img, dx, dy), img, true);
+            }
+        }
     }
 
     #[test]

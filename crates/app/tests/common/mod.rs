@@ -1,6 +1,9 @@
 //! Documents and image helpers the editor view tests share.
+//! Image comparison lives in `duragon_app::verify::parity` (one comparison tool across the repo).
 #![allow(dead_code)]
+use duragon_app::verify::parity::baseline_dir;
 use duragon_editor::{parse_doc, Node};
+use image::RgbaImage;
 use serde_json::{json, Value};
 
 pub fn text(t: &str) -> Value {
@@ -47,69 +50,9 @@ pub fn rich_blocks() -> Vec<Value> {
     ]
 }
 
-use image::{Rgba, RgbaImage};
-
-pub const BASELINE: &str = "/home/moka/.claude/orchestrate/gpui-migration/baseline";
-
 pub fn baseline(name: &str) -> RgbaImage {
-    image::open(format!("{BASELINE}/{name}.png")).unwrap_or_else(|e| panic!("baseline {name}: {e}")).to_rgba8()
-}
-
-#[derive(Clone, Copy, Debug)]
-pub struct Rect {
-    pub x: u32,
-    pub y: u32,
-    pub w: u32,
-    pub h: u32,
-}
-
-impl Rect {
-    pub fn contains(&self, x: u32, y: u32) -> bool {
-        x >= self.x && x < self.x + self.w && y >= self.y && y < self.y + self.h
-    }
-}
-
-pub struct Diff {
-    pub mismatched: u64,
-    pub total: u64,
-    pub mean_error: f64,
-    pub image: RgbaImage,
-}
-
-impl Diff {
-    pub fn fraction(&self) -> f64 {
-        self.mismatched as f64 / self.total.max(1) as f64
-    }
-}
-
-/// Compares `region` of two images, skipping `masks`. A pixel mismatches when a channel differs by more than `tolerance`.
-/// The diff image shows the baseline dimmed, with mismatches red, masked pixels blue.
-pub fn diff(actual: &RgbaImage, expected: &RgbaImage, region: Rect, masks: &[Rect], tolerance: u8) -> Diff {
-    let mut image = RgbaImage::new(expected.width(), expected.height());
-    let (mut mismatched, mut total, mut err) = (0u64, 0u64, 0f64);
-    for y in 0..expected.height() {
-        for x in 0..expected.width() {
-            let e = expected.get_pixel(x, y);
-            let a = actual.get_pixel(x, y);
-            let dim = |c: u8| ((c as u16 + 255 * 3) / 4) as u8;
-            image.put_pixel(x, y, Rgba([dim(e[0]), dim(e[1]), dim(e[2]), 255]));
-            if !region.contains(x, y) {
-                continue;
-            }
-            if masks.iter().any(|m| m.contains(x, y)) {
-                image.put_pixel(x, y, Rgba([120, 160, 255, 255]));
-                continue;
-            }
-            total += 1;
-            let d = (0..3).map(|i| e[i].abs_diff(a[i])).max().unwrap_or(0);
-            err += d as f64 / 255.0;
-            if d > tolerance {
-                mismatched += 1;
-                image.put_pixel(x, y, Rgba([230, 30, 30, 255]));
-            }
-        }
-    }
-    Diff { mismatched, total, mean_error: err / total.max(1) as f64, image }
+    let path = baseline_dir().join(format!("{name}.png"));
+    image::open(&path).unwrap_or_else(|e| panic!("baseline {}: {e}", path.display())).to_rgba8()
 }
 
 /// The first row at or below `from` where a 40px strip around `x` matches `color` (majority within 3 per channel,
