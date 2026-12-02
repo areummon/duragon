@@ -9,7 +9,7 @@
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use gpui_kit::component::animation::cubic_bezier;
+use duragon_app::motion::Ease;
 use gpui_kit::*;
 
 const HAND: u16 = 1;
@@ -120,7 +120,7 @@ impl Render for Demo {
         let alpha = self.fade.as_ref().map(|fade| {
             let raw = (fade.start.elapsed().as_secs_f32() / FADE.as_secs_f32()).min(1.0);
             let t = self.hold.map_or(raw, |hold| raw.min(hold));
-            1.0 - cubic_bezier(0.77, 0., 0.175, 1.)(t)
+            1.0 - Ease::Theme.sample(t)
         });
         match (&self.fade, alpha, self.hold) {
             (Some(_), Some(a), None) if a <= 0.0 => self.end_fade(window),
