@@ -139,8 +139,6 @@ fn usizes(v: &Value) -> Vec<usize> {
     v.as_array().expect("array").iter().map(|x| x.as_u64().expect("number") as usize).collect()
 }
 
-const KNOWN_SHAPING_RESIDUAL: [usize; 1] = [43];
-
 #[test]
 fn gpui_wraps_equal_webkit_on_the_corpus() {
     let wk = webkit();
@@ -168,10 +166,7 @@ fn gpui_wraps_equal_webkit_on_the_corpus() {
         }
     }
     println!("{} of {} paragraphs wrap differently", differ.len(), paras.len());
-    // Paragraph 43 is the one residual: its second line is 688.0px wide in WebKit and 690.16px in gpui, against a 690px
-    // column. The 0.3% is shaping, not layout: gpui drifts about 0.04px a character from WebKit's advances (the
-    // static font instances against the variable font), and the line sits within 2px of the edge.
-    assert_eq!(differ, KNOWN_SHAPING_RESIDUAL, "paragraphs that wrap differently from WebKit");
+    assert!(differ.is_empty(), "paragraphs that wrap differently from WebKit: {differ:?}");
 }
 
 #[test]
@@ -193,7 +188,7 @@ fn body_line_tops_equal_webkit() {
         }
         let h = f32::from(layout.bounds().size.height);
         let want_h = p["height"].as_f64().unwrap() as f32;
-        // Boxes snap to the device pixel grid in gpui (taffy); WebKit keeps fractions. Line tops carry the parity.
+        // gpui no longer ceils measured boxes, so heights agree to a fraction of a pixel.
         assert!((h - want_h).abs() <= 1.0, "height of {:?}: gpui {h} webkit {want_h}", p["t"]);
     }
     println!("body line tops: worst difference from WebKit {worst:.4}px over {} paragraphs", paras.len());
@@ -326,5 +321,33 @@ fn cjk_and_emoji_still_wrap() {
         let width = ts.shape_line("😀😀😀😀".into(), px(16.), &[run("😀😀😀😀".len())], None).width;
         let lines = ts.shape_text(text.into(), px(16.), &[run(text.len())], Some(width + px(0.5)), None).expect("shape");
         assert_eq!(lines[0].wrap_boundaries.len(), 1, "emoji sequences break at an emoji boundary");
+    });
+}
+
+#[test]
+fn row_starts_map_back_to_their_own_row_at_fractional_line_heights() {
+    let mut cx = headless();
+    cx.update(|cx| {
+        let ts = gpui::WindowTextSystem::new(cx.text_system().clone());
+        let text = "word ".repeat(400);
+        let shaped = ts
+            .shape_text(text.clone().into(), px(16.), &[run(text.len())], Some(px(200.)), None)
+            .expect("shape");
+        let line = &shaped[0];
+        let mut starts = vec![0usize];
+        starts.extend(line.wrap_boundaries.iter().map(|b| line.unwrapped_layout.runs[b.run_ix].glyphs[b.glyph_ix].index));
+        assert!(starts.len() >= 80, "need 80 rows, got {}", starts.len());
+        for line_height in [21.6f32, 28.8, 21.59375, 28.796875, 22.0, 29.0] {
+            let wrong: Vec<usize> = starts
+                .iter()
+                .enumerate()
+                .filter(|(_, &ix)| {
+                    let pos = line.position_for_index(ix, px(line_height)).expect("position");
+                    line.closest_index_for_position(pos, px(line_height)).unwrap_or_else(|e| e) != ix
+                })
+                .map(|(row, _)| row)
+                .collect();
+            assert!(wrong.is_empty(), "line height {line_height}: row starts {wrong:?} map back to another row");
+        }
     });
 }

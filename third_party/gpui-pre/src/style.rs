@@ -556,9 +556,10 @@ impl TextStyle {
         }
     }
 
-    /// Returns the line height in pixels. It is not rounded: a line height of 1.35 at 16px is 21.6px.
+    /// Returns the line height in pixels, floored to 1/64px as WebKit's LayoutUnit does: a line
+    /// height of 1.35 at 16px is 21.59375px, not 21.6px.
     pub fn line_height_in_pixels(&self, rem_size: Pixels) -> Pixels {
-        self.line_height.to_pixels(self.font_size, rem_size)
+        floor_to_layout_unit(self.line_height.to_pixels(self.font_size, rem_size))
     }
 
     /// Returns the letter spacing in pixels.
@@ -1538,4 +1539,9 @@ mod tests {
             style.text_style().unwrap().font_weight
         );
     }
+}
+
+/// Floors a length to 1/64px, the unit of WebKit's `LayoutUnit`.
+pub(crate) fn floor_to_layout_unit(length: Pixels) -> Pixels {
+    Pixels((length.0 * 64.0).floor() / 64.0)
 }
