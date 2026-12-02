@@ -1,0 +1,77 @@
+diff -ruN b/gpui-pre/src/platform.rs c/gpui-pre/src/platform.rs
+--- b/gpui-pre/src/platform.rs	2026-12-02 08:31:03.201004884 -0600
++++ c/gpui-pre/src/platform.rs	2026-12-02 08:31:03.205643758 -0600
+@@ -2087,12 +2087,18 @@
+     pub texture_id: AtlasTextureId,
+     /// The unique ID of this tile within its texture.
+     pub tile_id: TileId,
+-    /// Padding around the tile content in pixels.
++    /// Unused by renderers except as a sprite flag: [`AtlasTile::SVG_COVERAGE`] marks a final-coverage mask.
+     pub padding: u32,
+     /// The bounds of this tile within the texture.
+     pub bounds: Bounds<DevicePixels>,
+ }
+ 
++impl AtlasTile {
++    /// Value of [`AtlasTile::padding`] on tiles whose mask is already final coverage (SVG),
++    /// not a glyph mask that renderers may contrast-enhance.
++    pub const SVG_COVERAGE: u32 = 1;
++}
++
+ #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+ #[repr(C)]
+ #[expect(missing_docs)]
+diff -ruN b/gpui-pre/src/window.rs c/gpui-pre/src/window.rs
+--- b/gpui-pre/src/window.rs	2026-12-02 08:31:03.217282541 -0600
++++ c/gpui-pre/src/window.rs	2026-12-02 08:31:03.221066463 -0600
+@@ -5529,7 +5529,7 @@
+             }),
+         };
+ 
+-        let Some(tile) =
++        let Some(mut tile) =
+             self.sprite_atlas
+                 .get_or_insert_with(params.clone().into(), &mut || {
+                     let Some((size, bytes)) = cx.svg_renderer.render_alpha_mask(&params, data)?
+@@ -5541,6 +5541,9 @@
+         else {
+             return Ok(());
+         };
++        // Coverage of an SVG mask is final as rasterised; this marks the tile so renderers
++        // skip the contrast and gamma boost they apply to glyph masks.
++        tile.padding = AtlasTile::SVG_COVERAGE;
+         let content_mask = self.snapped_content_mask();
+         let svg_bounds = Bounds {
+             origin: bounds.center()
+diff -ruN b/gpui-pre-wgpu/src/shaders.wgsl c/gpui-pre-wgpu/src/shaders.wgsl
+--- b/gpui-pre-wgpu/src/shaders.wgsl	2026-12-02 08:31:03.183233236 -0600
++++ c/gpui-pre-wgpu/src/shaders.wgsl	2026-12-02 08:31:03.187967338 -0600
+@@ -1379,6 +1379,7 @@
+     @builtin(position) position: vec4<f32>,
+     @location(0) tile_position: vec2<f32>,
+     @location(1) @interpolate(flat) color: vec4<f32>,
++    @location(4) @interpolate(flat) svg_coverage: u32,
+     @location(3) clip_distances: vec4<f32>,
+ }
+ 
+@@ -1392,6 +1393,7 @@
+ 
+     out.tile_position = to_tile_position(unit_vertex, sprite.tile);
+     out.color = hsla_to_rgba(sprite.color);
++    out.svg_coverage = sprite.tile.padding;
+     out.clip_distances = distance_from_clip_rect_transformed(unit_vertex, sprite.bounds, sprite.content_mask, sprite.transformation);
+     return out;
+ }
+@@ -1399,7 +1401,11 @@
+ @fragment
+ fn fs_mono_sprite(input: MonoSpriteVarying) -> @location(0) vec4<f32> {
+     let sample = textureSample(t_sprite, s_sprite, input.tile_position).r;
+-    let alpha_corrected = apply_contrast_and_gamma_correction(sample, input.color.rgb, gamma_params.grayscale_enhanced_contrast, gamma_params.gamma_ratios);
++    // SVG masks are final coverage; only glyph masks get the text contrast and gamma boost.
++    var alpha_corrected = sample;
++    if (input.svg_coverage == 0u) {
++        alpha_corrected = apply_contrast_and_gamma_correction(sample, input.color.rgb, gamma_params.grayscale_enhanced_contrast, gamma_params.gamma_ratios);
++    }
+ 
+     // Alpha clip after using the derivatives.
+     if (any(input.clip_distances < vec4<f32>(0.0))) {
