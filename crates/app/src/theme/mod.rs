@@ -345,13 +345,14 @@ pub fn theme(cx: &App) -> Arc<Theme> {
 /// and returns the resolved `Theme.reduced_motion` value.
 pub fn sync_reduced_motion(cx: &mut App) -> bool {
     let live = cx.reduce_motion();
-    if cx.has_global::<ThemeState>() {
-        let state = cx.global_mut::<ThemeState>();
+    if let Some(state) = cx.try_global::<ThemeState>() {
+        // `global_mut` notifies global observers, so only take it when something changed.
         if state.current.reduced_motion != live || state.reduced_motion != live {
+            let state = cx.global_mut::<ThemeState>();
             state.reduced_motion = live;
             state.current = Arc::new(Theme { reduced_motion: live, ..(*state.current).clone() });
         }
-        state.current.reduced_motion
+        live
     } else {
         live
     }

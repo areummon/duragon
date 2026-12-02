@@ -116,3 +116,16 @@ pub(crate) fn pressable(
 pub(crate) fn theme_of(cx: &App) -> std::sync::Arc<Theme> {
     theme::theme(cx)
 }
+
+#[cfg(test)]
+mod tests {
+    use gpui_kit::AssetSource;
+
+    /// The kit's embedded asset source holds only a default icon set, so a typo or a missing icon renders as nothing.
+    #[test]
+    fn every_icon_the_kit_draws_is_in_the_embedded_assets() {
+        for path in ["icons/close.svg", "icons/check.svg", "icons/chevron-down.svg", "icons/file-text.svg", "icons/plus.svg"] {
+            assert!(matches!(gpui_kit::assets::Assets.load(path), Ok(Some(_))), "{path} is not embedded");
+        }
+    }
+}

@@ -68,7 +68,7 @@ pub fn close_button(
         .bg(bg)
         .cursor_pointer()
         .on_hover(on_hover)
-        .child(svg().path("icons/x.svg").size(r(17.)).text_color(fg));
+        .child(svg().path("icons/close.svg").size(r(17.)).text_color(fg));
     if let Some(cb) = on_click {
         btn = btn.on_click(move |e, window, cx| cb(e, window, cx));
     }
