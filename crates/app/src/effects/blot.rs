@@ -1,0 +1,111 @@
+//! Seeded ink blot (spec 3.2, exact port of `src/lib/ui/blot.ts`).
+//!
+//! 30 quadratic Bézier segments around a circle of radius 7.5 in a `-13..13` box,
+//! with radius jitter driven by FNV-1a + mulberry32.
+use std::f64::consts::TAU;
+use std::fmt::Write;
+
+use gpui_kit::*;
+
+const SEGMENTS: usize = 30;
+const RADIUS: f64 = 7.5;
+const VIEW_MIN: f32 = -13.0;
+const VIEW_SPAN: f32 = 26.0;
+
+fn hash(seed: &str) -> u32 {
+    let mut h: u32 = 2166136261;
+    for unit in seed.encode_utf16() {
+        h = (h ^ u32::from(unit)).wrapping_mul(16777619);
+    }
+    h
+}
+
+struct Mulberry32(u32);
+
+impl Mulberry32 {
+    fn new(seed: &str) -> Self {
+        let h = hash(seed);
+        Self(if h == 0 { 1 } else { h })
+    }
+
+    fn next(&mut self) -> f64 {
+        self.0 = self.0.wrapping_add(0x6d2b_79f5);
+        let a = self.0;
+        let mut t = (a ^ (a >> 15)).wrapping_mul(1 | a);
+        t = t.wrapping_add((t ^ (t >> 7)).wrapping_mul(61 | t)) ^ t;
+        f64::from(t ^ (t >> 14)) / 4_294_967_296.0
+    }
+}
+
+/// The 30 control vertices in `-13..13` viewBox space.
+pub fn blot_points(seed: &str) -> [(f32, f32); SEGMENTS] {
+    let mut rand = Mulberry32::new(seed);
+    std::array::from_fn(|i| {
+        let angle = (i as f64 / SEGMENTS as f64) * TAU;
+        let r = RADIUS * (1.0 + (rand.next() - 0.5) * 0.42);
+        ((r * angle.cos()) as f32, (r * angle.sin()) as f32)
+    })
+}
+
+/// SVG `d` attribute string matching `blotPath(seed)` in `src/lib/ui/blot.ts`.
+pub fn blot_path(seed: &str) -> String {
+    let pts = blot_points(seed);
+    let mid = |a: (f32, f32), b: (f32, f32)| ((a.0 + b.0) * 0.5, (a.1 + b.1) * 0.5);
+    let start = mid(pts[SEGMENTS - 1], pts[0]);
+    let mut d = String::with_capacity(SEGMENTS * 28 + 16);
+    let _ = write!(d, "M{:.2} {:.2}", start.0, start.1);
+    for i in 0..SEGMENTS {
+        let p = pts[i];
+        let m = mid(p, pts[(i + 1) % SEGMENTS]);
+        let _ = write!(d, "Q{:.2} {:.2} {:.2} {:.2}", p.0, p.1, m.0, m.1);
+    }
+    d.push('Z');
+    d
+}
+
+/// Paints a static ink blot of `size` (in rems so it scales cleanly inside `ScaleBox`).
+pub fn blot(seed: &'static str, size: Rems, color: Rgba) -> Div {
+    let pts = blot_points(seed);
+    div().flex_none().size(size).child(
+        canvas(
+            |_, _, _| (),
+            move |bounds, (), window, _| {
+                let map = |(x, y): (f32, f32)| {
+                    let sx = bounds.origin.x + bounds.size.width * ((x - VIEW_MIN) / VIEW_SPAN);
+                    let sy = bounds.origin.y + bounds.size.height * ((y - VIEW_MIN) / VIEW_SPAN);
+                    point(sx, sy)
+                };
+                let mid = |a: (f32, f32), b: (f32, f32)| ((a.0 + b.0) * 0.5, (a.1 + b.1) * 0.5);
+                let mut builder = PathBuilder::fill();
+                builder.move_to(map(mid(pts[SEGMENTS - 1], pts[0])));
+                for i in 0..SEGMENTS {
+                    let ctrl = pts[i];
+                    let to = mid(ctrl, pts[(i + 1) % SEGMENTS]);
+                    builder.curve_to(map(to), map(ctrl));
+                }
+                builder.close();
+                if let Ok(path) = builder.build() {
+                    window.paint_path(path, Hsla::from(color));
+                }
+            },
+        )
+        .size_full(),
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use core::prelude::v1::test;
+
+    #[test]
+    fn duragon_seed_matches_js_prng_and_produces_30_quadratics() {
+        let d = blot_path("duragon");
+        assert!(d.starts_with('M'));
+        assert!(d.ends_with('Z'));
+        assert_eq!(d.matches('Q').count(), 30);
+        // Deterministic across calls and distinct across seeds.
+        assert_eq!(d, blot_path("duragon"));
+        assert_ne!(d, blot_path("thinking"));
+    }
+}

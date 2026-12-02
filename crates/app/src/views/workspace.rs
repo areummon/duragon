@@ -1,0 +1,250 @@
+//! The root app shell (`src/App.svelte`, spec 4.1).
+//!
+//! Composes Page, Vim pill placeholder, "Hold Alt to speak" hint placeholder, Sidebar, TopBar,
+//! page-width drag cursor cover, and Toast in spec 4 Z-order. Handles bubble-phase Escape so local
+//! fields/drag/popovers take Escape before `Layers::close_top`.
+use gpui_kit::*;
+
+use crate::motion::{tokens, transition_visual, Visual};
+use crate::state::Models;
+use crate::theme::{theme, ThemeState};
+use crate::ui;
+use crate::verify::test_id::{TestId, TestIdExt};
+
+use super::page::Page;
+use super::sidebar::Sidebar;
+use super::top_bar::TopBar;
+
+pub struct Workspace {
+    focus: FocusHandle,
+    pub top_bar: Entity<TopBar>,
+    pub sidebar: Entity<Sidebar>,
+    pub page: Entity<Page>,
+    /// Last non-empty toast text & action so exit animations still show the leaving text.
+    last_toast_text: String,
+    last_toast_action: Option<SharedString>,
+    last_toast_seq: u64,
+}
+
+impl Workspace {
+    pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let models = Models::get(cx).clone();
+        let focus = cx.focus_handle();
+        window.focus(&focus, cx);
+        models.layers.update(cx, |l, _| l.set_default_focus(focus.clone()));
+
+        cx.observe(&models.session, |_, _, cx| cx.notify()).detach();
+        cx.observe(&models.settings, |_, _, cx| cx.notify()).detach();
+        cx.observe(&models.layers, |_, _, cx| cx.notify()).detach();
+        cx.observe(&models.toasts, |_, _, cx| cx.notify()).detach();
+        cx.observe(&models.layout, |_, _, cx| cx.notify()).detach();
+        cx.observe(&models.voice, |_, _, cx| cx.notify()).detach();
+        cx.observe_global::<ThemeState>(|_, cx| cx.notify()).detach();
+
+        Self {
+            focus,
+            top_bar: cx.new(TopBar::new),
+            sidebar: cx.new(Sidebar::new),
+            page: cx.new(Page::new),
+            last_toast_text: String::new(),
+            last_toast_action: None,
+            last_toast_seq: 0,
+        }
+    }
+
+    pub fn focus_handle(&self) -> FocusHandle {
+        self.focus.clone()
+    }
+
+    /// Bubble-phase Escape: cancels active drag, else closes open sidebar popovers/rename, else pops `Layers`.
+    pub fn handle_escape(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if self.sidebar.update(cx, |sb, cx| sb.cancel_drag(cx)) {
+            return true;
+        }
+        if self.sidebar.update(cx, |sb, cx| sb.close_popovers(window, cx)) {
+            return true;
+        }
+        Models::cloned(cx).layers.update(cx, |l, cx| l.close_top(window, cx))
+    }
+}
+
+impl Render for Workspace {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let t = theme(cx);
+        let models = Models::get(cx).clone();
+        let viewport = window.viewport_size();
+        let vw = f32::from(viewport.width);
+        models.layout.update(cx, |l, cx| l.set_viewport_width(vw, cx));
+
+        let session = models.session.read(cx);
+        if !session.ready() {
+            let mut empty = div()
+                .test_id(TestId::Workspace)
+                .size_full()
+                .bg(t.c.paper)
+                .text_color(t.c.graphite)
+                .font_family(t.font.sans)
+                .text_size(t.size.note)
+                .p_8();
+            if let Some(err) = session.failure() {
+                empty = empty.child(format!("Could not read the notebook: {err}"));
+            }
+            return empty.into_any_element();
+        }
+
+        let vim_mode = models.settings.read(cx).value().vim_mode;
+        let layers = models.layers.read(cx);
+        let sidebar_open = layers.sidebar_open();
+        let overlay_open = layers.overlay_open();
+        let dragging_width = models.layout.read(cx).drag_side.is_some();
+
+        // Capture latest toast content so exit transition animates out the text that was shown.
+        let (toast_shown, toast_seq) = {
+            let toasts = models.toasts.read(cx);
+            if let Some(text) = toasts.text() {
+                self.last_toast_text = text.to_string();
+                self.last_toast_action = toasts.action_label().map(|s| SharedString::from(s.to_string()));
+                self.last_toast_seq = toasts.seq();
+                (true, toasts.seq())
+            } else {
+                (false, self.last_toast_seq)
+            }
+        };
+
+        let mut root = div()
+            .test_id(TestId::Workspace)
+            .track_focus(&self.focus)
+            .relative()
+            .size_full()
+            .overflow_hidden()
+            .bg(t.c.paper)
+            .text_color(t.c.ink)
+            .font_family(t.font.sans)
+            .text_size(t.size.note)
+            .on_key_down(cx.listener(|this, e: &KeyDownEvent, window, cx| {
+                if e.keystroke.key.eq_ignore_ascii_case("escape") && this.handle_escape(window, cx) {
+                    cx.stop_propagation();
+                }
+            }))
+            .on_mouse_move(cx.listener(move |this, e: &MouseMoveEvent, window, cx| {
+                if this.page.read(cx).is_dragging_width() {
+                    this.page.update(cx, |p, cx| p.update_width_drag(f32::from(e.position.x), cx));
+                }
+                let pressed = e.pressed_button.is_some();
+                this.sidebar.update(cx, |sb, cx| sb.on_window_mouse_move(e.position, pressed, vw, window, cx));
+            }))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, e: &MouseDownEvent, _, cx| {
+                    this.sidebar.update(cx, |sb, _| sb.on_window_mouse_down(e.position));
+                }),
+            )
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(|this, _, _, cx| {
+                    if this.page.read(cx).is_dragging_width() {
+                        this.page.update(cx, |p, cx| p.finish_width_drag(cx));
+                    }
+                    this.sidebar.update(cx, |sb, cx| sb.on_window_mouse_up(cx));
+                }),
+            )
+            // 1. Page stage (z auto)
+            .child(self.page.clone());
+
+        // 2. Vim mode pill placeholder (z 5, hidden while an overlay is open).
+        if vim_mode {
+            let vim_op = transition_visual(
+                "vim-pill-op",
+                Visual::SHOWN.with_opacity(if overlay_open { 0.0 } else { 1.0 }),
+                tokens::UI,
+                window,
+                cx,
+            )
+            .opacity;
+            root = root.child(
+                div()
+                    .test_id(TestId::VimPill)
+                    .absolute()
+                    .left(px(24.))
+                    .bottom(px(20.))
+                    .px(px(9.))
+                    .py(px(4.))
+                    .rounded_full()
+                    .border_1()
+                    .border_color(t.c.rule)
+                    .bg(t.c.shelf)
+                    .text_size(px(11.5))
+                    .font_weight(FontWeight::MEDIUM)
+                    .line_height(relative(1.3))
+                    .letter_spacing(px(11.5 * 0.04))
+                    .text_color(t.c.ink)
+                    .opacity(vim_op)
+                    .flex()
+                    .items_center()
+                    .gap(px(6.))
+                    .child("NORMAL"),
+            );
+        }
+
+        // 3. Bottom-right voice hint placeholder (`App.svelte:94`, `ui.css:38-47`).
+        root = root.child(
+            div()
+                .test_id(TestId::VoiceHint)
+                .absolute()
+                .right(px(24.))
+                .bottom(px(24.))
+                .text_size(px(12.5))
+                .line_height(relative(1.0))
+                .text_color(t.c.faint)
+                .child("Hold Alt to speak · tap twice for hands-free"),
+        );
+
+        // 4. Sidebar (scrim z 9, drawer z 10, peek strip z 30, popovers, drag ghost z 40).
+        root = root.child(self.sidebar.clone());
+
+        // 5. TopBar (z 20, sits above sidebar's top padding so hamburger/wordmark stay visible).
+        root = root.child(self.top_bar.clone());
+
+        // 6. Page-width drag cursor cover (z 1000).
+        if dragging_width {
+            root = root.child(
+                div()
+                    .id("page-width-drag-cover")
+                    .absolute()
+                    .inset_0()
+                    .cursor(CursorStyle::ResizeLeftRight),
+            );
+        }
+
+        // 7. Toast (z 80, left 24 or 312 beside open sidebar on >= 768px windows).
+        let toast_id = SharedString::from(format!("app-toast-{toast_seq}"));
+        let on_action: Option<ui::ClickHandler> = self.last_toast_action.as_ref().map(|_| {
+            Box::new(|_: &ClickEvent, window: &mut Window, cx: &mut App| {
+                Models::cloned(cx).toasts.update(cx, |t, cx| {
+                    t.trigger_action(window, cx);
+                });
+            }) as ui::ClickHandler
+        });
+        if let Some(toast_el) = ui::toast_with_action(
+            toast_id,
+            toast_shown,
+            self.last_toast_text.clone(),
+            self.last_toast_action.clone(),
+            on_action,
+            window,
+            cx,
+        ) {
+            let toast_left = if sidebar_open && vw >= 768.0 { 312.0 } else { 24.0 };
+            root = root.child(
+                div()
+                    .test_id(TestId::Toast)
+                    .absolute()
+                    .left(px(toast_left))
+                    .bottom(px(20.))
+                    .child(toast_el),
+            );
+        }
+
+        root.into_any_element()
+    }
+}
