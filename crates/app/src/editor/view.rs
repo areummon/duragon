@@ -310,21 +310,42 @@ impl Render for NoteEditor {
         let style = Style { theme: t.clone() };
         let size = style.size();
         let vp = self.viewport.get().unwrap_or_else(|| window.viewport_size());
-
-        // Heights the last prepaint measured replace estimates. If any moved, draw once more with them.
-        let mut moved = false;
-        for (k, h) in self.measured.borrow_mut().drain(..) {
-            if self.heights.insert(k, h).is_none_or(|old| (old - h).abs() > 0.5) {
-                moved = true;
-            }
-        }
-        if moved {
-            cx.notify();
-        }
-
         let width = f32::from(vp.width);
-        let (tops, hs, total) = self.layout(width, size);
         let view_h = f32::from(vp.height);
+
+        // Heights the last prepaint measured replace estimates. Anchor scroll to the first visible
+        // block so measuring a block above the viewport never shifts what is on screen.
+        let batch: Vec<(BlockKey, f32)> = self.measured.borrow_mut().drain(..).collect();
+        let (tops, hs, total) = if batch.is_empty() {
+            self.layout(width, size)
+        } else {
+            let anchor = if self.scroll_y > 0.0 {
+                let (old_tops, old_hs, _) = self.layout(width, size);
+                (0..old_tops.len())
+                    .find(|&i| old_tops[i] >= self.scroll_y)
+                    .or_else(|| (0..old_tops.len()).find(|&i| old_tops[i] + old_hs[i] > self.scroll_y))
+                    .map(|i| (i, old_tops[i]))
+            } else {
+                None
+            };
+            let mut moved = false;
+            for (k, h) in batch {
+                if self.heights.insert(k, h).is_none_or(|old| (old - h).abs() > 0.5) {
+                    moved = true;
+                }
+            }
+            let (tops, hs, total) = self.layout(width, size);
+            if let Some((i, old_top)) = anchor {
+                let delta = tops[i] - old_top;
+                if delta.abs() > 0.01 {
+                    self.scroll_y = (self.scroll_y + delta).max(0.0);
+                }
+            }
+            if moved {
+                cx.notify();
+            }
+            (tops, hs, total)
+        };
         let max_scroll = (total + self.pad_bottom_vh * view_h - view_h).max(0.0);
         self.scroll_y = self.scroll_y.clamp(0.0, max_scroll);
         let (lo, hi) = (self.scroll_y - OVERSCAN, self.scroll_y + view_h + OVERSCAN);
