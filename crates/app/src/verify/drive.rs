@@ -47,10 +47,52 @@ pub fn execute(cmd: &DriveCommand, window: &mut Window, cx: &mut App) -> Value {
             }
             json!({ "sent": text.chars().count() })
         }
-        DriveCommand::Action { .. } | DriveCommand::Click(_) | DriveCommand::Hover(_) => {
+        DriveCommand::Action { name, data } => action(name, data.as_ref(), cx),
+        DriveCommand::Click(_) | DriveCommand::Hover(_) => {
             json!({ "error": "there is nothing to act on yet: the screens arrive with the shell" })
         }
         DriveCommand::Wait { .. } | DriveCommand::Advance { .. } => json!({ "error": "the caller runs this command" }),
+    }
+}
+
+/// Actions that reach a screen directly. `open_note {id}` and `close_note` drive the placeholder window, `scroll_note {y}`
+/// moves the open note.
+fn action(name: &str, data: Option<&Value>, cx: &mut App) -> Value {
+    let home = cx.try_global::<crate::view::HomeHandle>().and_then(|h| h.0.upgrade());
+    match (name, home) {
+        ("open_note", Some(home)) => match data.and_then(|d| d["id"].as_str()) {
+            Some(id) => {
+                home.update(cx, |h, cx| h.open_note(id.to_string(), cx));
+                json!({ "opening": id })
+            }
+            None => json!({ "error": "open_note needs {\"id\": \"...\"}" }),
+        },
+        ("close_note", Some(home)) => {
+            home.update(cx, |h, cx| h.close_note(cx));
+            json!({})
+        }
+        ("scroll_note", _) => {
+            let y = data.and_then(|d| d["y"].as_f64()).unwrap_or(0.0) as f32;
+            match cx.try_global::<crate::editor::open::ActiveNote>().and_then(|a| a.0.clone()) {
+                Some((_, view)) => {
+                    view.update(cx, |v, cx| v.set_scroll_y(y, cx));
+                    json!({ "scroll_y": y })
+                }
+                None => json!({ "error": "no note is open" }),
+            }
+        }
+        ("scroll_code", _) => {
+            let index = data.and_then(|d| d["index"].as_u64()).unwrap_or(0) as usize;
+            let x = data.and_then(|d| d["x"].as_f64()).unwrap_or(0.0) as f32;
+            match cx.try_global::<crate::editor::open::ActiveNote>().and_then(|a| a.0.clone()) {
+                Some((_, view)) => {
+                    let ok = view.update(cx, |v, cx| v.scroll_code(index, x, cx));
+                    json!({ "scrolled": ok, "index": index, "x": x })
+                }
+                None => json!({ "error": "no note is open" }),
+            }
+        }
+        (other, _) => json!({ "error": format!("unknown action {other:?} or no window to act on") }),
     }
 }
 
@@ -58,6 +100,7 @@ pub fn execute(cmd: &DriveCommand, window: &mut Window, cx: &mut App) -> Value {
 pub fn holds(predicate: &str, cx: &App) -> Result<bool, String> {
     match predicate {
         "ready" => Ok(snapshot(cx).ready),
+        "note_drawn" => Ok(snapshot(cx).editor.is_some_and(|e| e.leaves_with_geometry > 0)),
         other => Err(format!("unknown predicate {other:?}")),
     }
 }

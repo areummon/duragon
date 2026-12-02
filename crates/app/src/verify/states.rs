@@ -4,12 +4,15 @@ use duragon_core::model::Appearance;
 use gpui_kit::{px, size};
 
 use super::harness::{launch_with, Fixture, Harness, Root};
+use super::parity::Rect;
 
 pub struct State {
     pub name: &'static str,
     pub root: Root,
     pub size: (f32, f32),
     pub appearance: Appearance,
+    /// Per-state masks skipped during parity comparison (e.g. surfaces owned by a later unit).
+    pub masks: &'static [Rect],
     /// Runs after boot, before the screenshot.
     pub prepare: fn(&mut Harness),
 }
@@ -23,14 +26,14 @@ fn let_motion_finish(h: &mut Harness) {
 
 /// Every named parity state. Every entry here must map to an existing `<name>.png` in the baseline directory.
 pub const ALL: &[State] = &[
-    State { name: "app-default-light", root: Root::App, size: (1280., 860.), appearance: Appearance::Light, prepare: nothing },
-    State { name: "app-default-dark", root: Root::App, size: (1280., 860.), appearance: Appearance::Dark, prepare: nothing },
+    State { name: "app-default-light", root: Root::App, size: (1280., 860.), appearance: Appearance::Light, masks: &[], prepare: nothing },
+    State { name: "app-default-dark", root: Root::App, size: (1280., 860.), appearance: Appearance::Dark, masks: &[], prepare: nothing },
 ];
 
 /// Kit gallery render states (not baseline-backed screens; rendered via `parity --gallery`).
 pub const GALLERY: &[State] = &[
-    State { name: "gallery-light", root: Root::Gallery, size: (1180., 1080.), appearance: Appearance::Light, prepare: let_motion_finish },
-    State { name: "gallery-dark", root: Root::Gallery, size: (1180., 1080.), appearance: Appearance::Dark, prepare: let_motion_finish },
+    State { name: "gallery-light", root: Root::Gallery, size: (1180., 1080.), appearance: Appearance::Light, masks: &[], prepare: let_motion_finish },
+    State { name: "gallery-dark", root: Root::Gallery, size: (1180., 1080.), appearance: Appearance::Dark, masks: &[], prepare: let_motion_finish },
 ];
 
 pub fn find(name: &str) -> Option<&'static State> {

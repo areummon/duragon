@@ -3,6 +3,7 @@ pub mod args;
 pub mod assets;
 pub mod boot;
 pub mod dirs;
+pub mod editor;
 pub mod events;
 pub mod fonts;
 pub mod motion;

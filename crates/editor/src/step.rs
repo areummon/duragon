@@ -141,7 +141,7 @@ impl Step {
     }
 
     /// The step that undoes this one, given the doc it was applied to.
-    pub fn invert(&self, doc: &Node) -> Step {
+    pub(crate) fn invert(&self, doc: &Node) -> Step {
         match self {
             Step::Replace { from, to, slice, .. } => Step::replace(*from, Pos::new(from.get() + slice.size()), doc.slice(*from, *to).expect("an applied Replace resolved both ends")),
             Step::ReplaceAround { from, to, gap_from, gap_to, slice, insert, structure } => {
