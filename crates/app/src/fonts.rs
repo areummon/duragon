@@ -1,13 +1,36 @@
 //! The two families, as static instances. gpui's Linux text system never sets variable font axes, so each weight is
 //! its own file (`assets/fonts/make_fonts.py`).
 use std::borrow::Cow;
+use std::sync::OnceLock;
 
 use gpui_kit::App;
 
 pub const SANS: &str = "Instrument Sans";
 pub const SERIF: &str = "Newsreader";
-/// The note's monospace. The spec names a platform stack, so this is the generic family.
-pub const MONO: &str = "monospace";
+/// Fallback when `register` has not run (pure unit tests).
+pub const MONO: &str = "DejaVu Sans Mono";
+
+/// CSS `ui-monospace, 'SF Mono', 'JetBrains Mono', Menlo, Consolas, monospace` (spec 1.5),
+/// followed by common concrete monospace families because `CosmicTextSystem` matches exact family
+/// names in fontdb and does not expand the generic `"monospace"` alias.
+const MONO_STACK: &[&str] = &[
+    "SF Mono",
+    "JetBrains Mono",
+    "Menlo",
+    "Consolas",
+    "DejaVu Sans Mono",
+    "Liberation Mono",
+    "Noto Sans Mono",
+    "Ubuntu Mono",
+    "Fira Code",
+    "Courier New",
+];
+
+static RESOLVED_MONO: OnceLock<&'static str> = OnceLock::new();
+
+pub fn mono() -> &'static str {
+    RESOLVED_MONO.get().copied().unwrap_or(MONO)
+}
 
 macro_rules! fonts {
     ($($file:literal),+ $(,)?) => {
@@ -29,7 +52,13 @@ fonts![
 ];
 
 pub fn register(cx: &App) -> anyhow::Result<()> {
-    cx.text_system().add_fonts(FILES.iter().map(|f| Cow::Borrowed(*f)).collect())
+    let ts = cx.text_system();
+    ts.add_fonts(FILES.iter().map(|f| Cow::Borrowed(*f)).collect())?;
+    let available = ts.all_font_names();
+    if let Some(&chosen) = MONO_STACK.iter().find(|&&name| available.iter().any(|a| a == name)) {
+        let _ = RESOLVED_MONO.set(chosen);
+    }
+    Ok(())
 }
 
 #[cfg(test)]

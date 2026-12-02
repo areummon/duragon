@@ -38,6 +38,8 @@ futures = "0.3"
 gpui-kit = "0.12"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+syntect = { version = "5.3", default-features = false, features = ["parsing", "regex-fancy"] }
+two-face = { version = "0.4.5", default-features = false, features = ["syntect-fancy"] }
 tokio = { version = "1", features = ["rt-multi-thread"] }
 image = "0.25"
 gpui-pre = { version = "=0.3.15", optional = true }
@@ -58,3 +60,8 @@ path = "examples/g1_demo.rs"
 [[example]]
 name = "g1_diff"
 path = "examples/g1_diff.rs"
+
+[[example]]
+name = "e2_bench"
+path = "examples/e2_bench.rs"
+required-features = ["test-support"]

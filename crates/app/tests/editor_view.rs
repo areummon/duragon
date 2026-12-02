@@ -1,0 +1,169 @@
+//! Renders notes through the real element and reads what came out.
+mod common;
+
+use std::collections::HashSet;
+
+use common::*;
+use duragon_app::editor::stage::launch_stage;
+use duragon_app::verify::drive::DriveCommand;
+use duragon_app::verify::harness::{launch, Fixture};
+use duragon_editor::{text::textblocks, Node};
+use gpui_kit::{px, size};
+use serde_json::{json, Value};
+
+fn out_dir() -> std::path::PathBuf {
+    let d = std::env::var_os("E2_OUT").map(std::path::PathBuf::from).unwrap_or_else(|| std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR")));
+    std::fs::create_dir_all(&d).unwrap();
+    d
+}
+
+fn textblock_keys(n: &Node, out: &mut HashSet<u64>) {
+    if n.ty().is_textblock() {
+        out.insert(n.key().get());
+    } else {
+        n.children().iter().for_each(|c| textblock_keys(c, out));
+    }
+}
+
+fn kitchen_sink() -> Node {
+    use serde_json::json;
+    let bold = json!([{ "type": "bold" }]);
+    let italic = json!([{ "type": "italic" }]);
+    let both = json!([{ "type": "bold" }, { "type": "italic" }]);
+    let strike = json!([{ "type": "strike" }]);
+    let under = json!([{ "type": "underline" }]);
+    let code = json!([{ "type": "code" }]);
+    let red = json!([{ "type": "textColor", "attrs": { "color": "red" } }]);
+    let blue = json!([{ "type": "textColor", "attrs": { "color": "blue" } }]);
+    let h = |level: u8, t: &str| json!({ "type": "heading", "attrs": { "level": level }, "content": [text(t)] });
+    let item = |blocks: Vec<Value>| json!({ "type": "listItem", "content": blocks });
+    doc(
+        "A long title that has to wrap onto a second line because it is wider than the column allows it to be",
+        vec![
+            h(1, "Heading one"),
+            h(2, "Heading two"),
+            h(3, "Heading three"),
+            h(4, "Heading four"),
+            para(vec![
+                text("Plain, "),
+                marked("bold", bold.clone()),
+                text(", "),
+                marked("italic", italic),
+                text(", "),
+                marked("bold italic", both),
+                text(", "),
+                marked("struck", strike),
+                text(", "),
+                marked("underlined", under),
+                text(", "),
+                marked("inline code", code),
+                text(", "),
+                marked("red", red),
+                text(" and "),
+                marked("blue bold", json!([{ "type": "bold" }, { "type": "textColor", "attrs": { "color": "blue" } }])),
+                text(". A note link: "),
+                json!({ "type": "noteLink", "attrs": { "id": "x", "title": "Scratch" } }),
+                text(" then a hard"),
+                json!({ "type": "hardBreak" }),
+                text("break, and enough text after it to wrap the paragraph across a second line of the column."),
+            ]),
+            json!({ "type": "bulletList", "content": [
+                item(vec![p("one"), json!({ "type": "bulletList", "content": [item(vec![p("nested a")]), item(vec![p("nested b"), json!({ "type": "orderedList", "attrs": { "start": 3, "type": null }, "content": [item(vec![p("third")]), item(vec![p("fourth")])] })])] })]),
+                item(vec![p("two"), p("a second paragraph in the item")]),
+            ] }),
+            json!({ "type": "blockquote", "content": [p("Quoted text in graphite"), json!({ "type": "bulletList", "content": [item(vec![para(vec![text("a list in a quote with a "), marked("blue", blue)])])] }), p("after the list")] }),
+            json!({ "type": "codeBlock", "attrs": { "language": null }, "content": [text("no label, so plain text\n  second line")] }),
+            json!({ "type": "codeBlock", "attrs": { "language": "typescript" }, "content": [text("// comment\nconst n: number = 3;\nfunction f(a: string): void { return; }")] }),
+            json!({ "type": "horizontalRule" }),
+            p("The end."),
+        ],
+    )
+}
+
+#[test]
+fn kitchen_sink_picture() {
+    for dark in [false, true] {
+        let mut h = launch_stage(kitchen_sink(), size(px(1280.), px(1700.)), dark);
+        let img = h.screenshot();
+        img.save(out_dir().join(format!("sink-{}.png", if dark { "dark" } else { "light" }))).unwrap();
+    }
+}
+
+#[test]
+fn every_visible_leaf_reports_geometry() {
+    let mut h = launch_stage(kitchen_sink(), size(px(1280.), px(1700.)), false);
+    h.screenshot();
+    let (stats, geometry, state) = h.cx.update(|cx| {
+        let v = h.view.read(cx);
+        (v.stats.borrow().clone(), v.geometry(), v.state().clone())
+    });
+    let blocks = &state.doc.children()[stats.rendered.first..stats.rendered.end];
+    let mut expected = HashSet::new();
+    blocks.iter().for_each(|b| textblock_keys(b, &mut expected));
+    let frame = geometry.borrow();
+    let got: HashSet<u64> = frame.leaves.keys().copied().collect();
+    assert_eq!(got, expected, "each textblock of each rendered block has geometry");
+    assert!(expected.len() >= 20, "the note has enough textblocks to mean something: {}", expected.len());
+    for (key, leaf) in &frame.leaves {
+        let b = leaf.geo.bounds();
+        assert!(b.size.height > px(8.) && b.size.width > px(0.), "leaf {key} has an extent: {b:?}");
+        let caret = frame.caret(leaf.map.start()).unwrap_or_else(|| panic!("leaf {key} places a caret at its start"));
+        assert!(b.top() - px(3.) <= caret.top() && caret.bottom() <= b.bottom() + px(3.), "leaf {key} {:?}: the caret box {caret:?} lies in {b:?}", leaf.text);
+        let hit = frame.pos_at(gpui_kit::point(b.left() + px(2.), b.top() + b.size.height / 2.)).expect("a hit");
+        assert!(leaf.map.contains(hit), "leaf {key}: a click inside it lands in it");
+    }
+    let texts: Vec<String> = textblocks(&state.doc).into_iter().map(|b| b.text).collect();
+    assert!(texts.iter().any(|t| t.contains("Scratch")));
+}
+
+#[test]
+fn only_the_blocks_in_view_are_rendered() {
+    let blocks: Vec<Value> = (0..2000).map(|i| p(&format!("Block {i}. {}", "lorem ipsum dolor sit amet ".repeat(6)))).collect();
+    let mut h = launch_stage(doc("Generated", blocks), size(px(1280.), px(860.)), false);
+    h.screenshot();
+    let read = |h: &mut duragon_app::editor::stage::StageHarness| {
+        h.cx.update(|cx| {
+            let v = h.view.read(cx);
+            let s = v.stats.borrow().clone();
+            (s, v.geometry().borrow().leaves.len())
+        })
+    };
+    let (s, leaves) = read(&mut h);
+    assert_eq!(s.blocks, 2002, "title, 2000 paragraphs and the trailing line");
+    assert!(s.rendered.end - s.rendered.first < 40, "{:?}", s.rendered);
+    assert_eq!(leaves, s.rendered.end - s.rendered.first);
+    assert!(s.projected < 40, "{} blocks were projected", s.projected);
+    for y in [50_000.0, 120_000.0, 0.0] {
+        h.scroll_to(y);
+        h.screenshot();
+        let (s, leaves) = read(&mut h);
+        assert!(s.rendered.end - s.rendered.first < 40, "at {y}: {:?}", s.rendered);
+        assert_eq!(leaves, s.rendered.end - s.rendered.first, "at {y}");
+        assert!(s.projected < 120, "at {y}: {} blocks were projected in all", s.projected);
+    }
+}
+
+#[test]
+fn the_app_opens_a_note_read_only() {
+    let stored = json!({ "type": "doc", "content": [
+        { "type": "title", "content": [{ "type": "text", "text": "Opened" }] },
+        p("A paragraph of the opened note."),
+        { "type": "codeBlock", "attrs": { "language": "rust" }, "content": [{ "type": "text", "text": "let x = 1;" }] },
+    ] });
+    let mut h = launch(Fixture { notes: vec![("Opened".into(), stored)], ..Fixture::default() });
+    let id = h.snapshot().notes.iter().find(|n| n.title == "Opened").expect("seeded note").id.clone();
+    assert!(h.snapshot().editor.is_none(), "nothing is open at first");
+    let reply = h.drive(&DriveCommand::Action { name: "open_note".into(), data: Some(json!({ "id": id })) });
+    assert_eq!(reply["opening"], id.as_str());
+    h.settle();
+    h.screenshot(&out_dir().join("opened-note.png")).unwrap();
+    let snap = h.snapshot();
+    let editor = snap.editor.expect("the note is open");
+    assert_eq!(editor.note_id, id);
+    assert_eq!(editor.blocks, 4, "title, paragraph, code and the trailing line");
+    assert_eq!(editor.leaves_with_geometry, 4, "{editor:?}");
+    let reply = h.drive(&DriveCommand::Action { name: "close_note".into(), data: None });
+    assert!(reply.get("error").is_none());
+    h.settle();
+    assert!(h.snapshot().editor.is_none());
+}

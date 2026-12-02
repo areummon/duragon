@@ -6,6 +6,14 @@
    "inline": false,
    "textblock": true,
    "leaf": false,
+   "marks": [
+    "bold",
+    "code",
+    "italic",
+    "strike",
+    "underline",
+    "textColor"
+   ],
    "dfa": [
     {
      "validEnd": true,
@@ -32,6 +40,7 @@
    "inline": false,
    "textblock": false,
    "leaf": false,
+   "marks": [],
    "dfa": [
     {
      "validEnd": false,
@@ -107,6 +116,7 @@
    "inline": false,
    "textblock": false,
    "leaf": false,
+   "marks": [],
    "dfa": [
     {
      "validEnd": false,
@@ -134,6 +144,7 @@
    "inline": true,
    "textblock": false,
    "leaf": true,
+   "marks": [],
    "dfa": [
     {
      "validEnd": true,
@@ -147,6 +158,14 @@
    "inline": false,
    "textblock": true,
    "leaf": false,
+   "marks": [
+    "bold",
+    "code",
+    "italic",
+    "strike",
+    "underline",
+    "textColor"
+   ],
    "dfa": [
     {
      "validEnd": true,
@@ -173,6 +192,7 @@
    "inline": false,
    "textblock": false,
    "leaf": true,
+   "marks": [],
    "dfa": [
     {
      "validEnd": true,
@@ -186,6 +206,7 @@
    "inline": false,
    "textblock": false,
    "leaf": false,
+   "marks": [],
    "dfa": [
     {
      "validEnd": false,
@@ -237,6 +258,7 @@
    "inline": false,
    "textblock": false,
    "leaf": false,
+   "marks": [],
    "dfa": [
     {
      "validEnd": false,
@@ -264,6 +286,7 @@
    "inline": true,
    "textblock": false,
    "leaf": true,
+   "marks": [],
    "dfa": [
     {
      "validEnd": true,
@@ -277,6 +300,7 @@
    "inline": false,
    "textblock": false,
    "leaf": false,
+   "marks": [],
    "dfa": [
     {
      "validEnd": false,
@@ -361,6 +385,7 @@
    "inline": false,
    "textblock": true,
    "leaf": false,
+   "marks": [],
    "dfa": [
     {
      "validEnd": true,
@@ -379,6 +404,7 @@
    "inline": false,
    "textblock": true,
    "leaf": false,
+   "marks": [],
    "dfa": [
     {
      "validEnd": true,
@@ -397,6 +423,7 @@
    "inline": true,
    "textblock": false,
    "leaf": true,
+   "marks": [],
    "dfa": [
     {
      "validEnd": true,

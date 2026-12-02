@@ -1,0 +1,625 @@
+//! Projection: a top-level block of the document becomes our own container tree plus the text leaves that gpui-base lays
+//! out. The tree owns spacing, list markers, the quote rule, the rule and the code box. Leaves own only their text.
+//!
+//! A projected block is cached on its node, so a block an edit did not touch is not projected again. It is cached without
+//! its place in the document: leaf maps are relative to the block and the view shifts them to where the block is now.
+use std::collections::HashMap;
+use std::ops::Range;
+use std::rc::Rc;
+use std::sync::Arc;
+
+use duragon_editor::{BlockKey, Mark, Node, NodeType, Pos, TextColor as DocColor};
+use gpui_kit::base::text::editor_host::{BlockNode, InlineNode, Paragraph, TextMark};
+use gpui_kit::Hsla;
+
+use super::leafmap::{LeafMap, LeafMapBuilder};
+use super::tracked::TrackedText;
+use crate::theme::{TextColor, Theme};
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum TextRole {
+    Title,
+    Paragraph,
+    Heading(u8),
+}
+
+/// Our layout of one block. Children are in document order.
+#[derive(Clone, Debug)]
+pub enum Container {
+    Text { leaf: usize, role: TextRole },
+    Code { leaf: usize, language: Option<Arc<str>> },
+    Quote(Vec<Container>),
+    List { start: Option<u32>, items: Vec<Vec<Container>> },
+    Rule,
+    /// A stored node the schema does not know. It keeps its place and draws nothing.
+    Unknown,
+}
+
+/// What paints a leaf. Paragraph and code text go through gpui-base's text layout. The title and headings are tracked
+/// text (spec 1.5 letter-spacing), which gpui-base cannot do.
+pub enum LeafKind {
+    Host(BlockNode),
+    Tracked(TrackedText),
+}
+
+/// A line painted over or under the leaf's text from its geometry, which gpui-base has no style for.
+#[derive(Clone, Debug)]
+pub struct Underline {
+    pub bytes: Range<usize>,
+    pub color: Hsla,
+    /// Distance from the baseline to the line's top, in pixels (`text-underline-offset`).
+    pub offset: f32,
+    /// `None` is the font's own (the text's underline).
+    pub thickness: Option<f32>,
+}
+
+pub struct Leaf {
+    pub key: u64,
+    pub text: Arc<str>,
+    pub kind: LeafKind,
+    /// Relative to the top-level block; see `LeafMap::shifted`.
+    pub map: LeafMap,
+    /// Colours of ranges, in leaf bytes (`with_foreground_ranges`).
+    pub foreground: Vec<(Range<usize>, Hsla)>,
+    pub underlines: Vec<Underline>,
+    /// The text's own font and size, for its baseline.
+    pub font: &'static str,
+    pub font_size: f32,
+    pub role: TextRole,
+}
+
+pub struct Projected {
+    pub tree: Container,
+    pub leaves: Vec<Leaf>,
+}
+
+/// What a projection depends on besides the node. Rebuilt when the theme or the note size changes.
+#[derive(Clone)]
+pub struct Style {
+    pub theme: Arc<Theme>,
+}
+
+impl Style {
+    pub fn size(&self) -> f32 {
+        f32::from(self.theme.size.note)
+    }
+}
+
+/// One run of a textblock's text and how it is marked.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct RunStyle {
+    pub bold: bool,
+    pub italic: bool,
+    pub strike: bool,
+    pub underline: bool,
+    pub code: bool,
+    pub color: Option<DocColor>,
+    pub link: bool,
+}
+
+#[derive(Clone, Debug)]
+pub struct Run {
+    pub bytes: Range<usize>,
+    pub style: RunStyle,
+}
+
+/// A textblock as leaf text: the string, its runs and the map between its bytes and document positions.
+pub struct Flat {
+    pub text: String,
+    pub runs: Vec<Run>,
+    pub map: LeafMap,
+}
+
+/// Flattens a textblock. `start` is the position of its content start (relative to its top-level block).
+pub fn flatten(block: &Node, start: Pos) -> Flat {
+    let mut text = String::new();
+    let mut runs: Vec<Run> = Vec::new();
+    let mut map = LeafMapBuilder::new(start);
+    let mut run = |text: &mut String, piece: &str, style: RunStyle| {
+        let from = text.len();
+        text.push_str(piece);
+        if piece.is_empty() {
+            return;
+        }
+        match runs.last_mut() {
+            Some(last) if last.style == style && last.bytes.end == from => last.bytes.end = text.len(),
+            _ => runs.push(Run { bytes: from..text.len(), style }),
+        }
+    };
+    for child in block.children() {
+        match child.ty() {
+            NodeType::Text => {
+                let piece = child.text().unwrap_or("");
+                run(&mut text, piece, style_of(child));
+                map.text(piece.len());
+            }
+            NodeType::HardBreak => {
+                run(&mut text, "\n", RunStyle::default());
+                map.text(1);
+            }
+            NodeType::NoteLink { title, .. } => {
+                run(&mut text, title, RunStyle { link: true, ..Default::default() });
+                map.opaque(1, title.len());
+            }
+            _ => {
+                run(&mut text, "\u{fffc}", RunStyle::default());
+                map.opaque(child.size(), "\u{fffc}".len());
+            }
+        }
+    }
+    Flat { text, runs, map: map.finish() }
+}
+
+fn style_of(text: &Node) -> RunStyle {
+    let mut s = RunStyle::default();
+    for m in text.marks().iter() {
+        match m {
+            Mark::Bold => s.bold = true,
+            Mark::Italic => s.italic = true,
+            Mark::Strike => s.strike = true,
+            Mark::Underline => s.underline = true,
+            Mark::Code => s.code = true,
+            Mark::TextColor(c) => s.color = Some(*c),
+            Mark::Opaque(_) => {}
+        }
+    }
+    s
+}
+
+pub fn text_color_of(c: DocColor) -> TextColor {
+    match c {
+        DocColor::Gray => TextColor::Gray,
+        DocColor::Brown => TextColor::Brown,
+        DocColor::Red => TextColor::Red,
+        DocColor::Orange => TextColor::Orange,
+        DocColor::Green => TextColor::Green,
+        DocColor::Blue => TextColor::Blue,
+        DocColor::Purple => TextColor::Purple,
+    }
+}
+
+/// The colour a run is drawn in, when it is not the block's own: a colour mark, or a note link's ink.
+fn run_color(style: &RunStyle, t: &Theme) -> Option<Hsla> {
+    match (style.link, style.color) {
+        (true, _) => Some(t.c.ink.into()),
+        (_, Some(c)) => Some(t.c.text(text_color_of(c)).into()),
+        _ => None,
+    }
+}
+
+/// The lines a run asks for: its underline in the run's own colour, a note link's in `rule`.
+fn underlines_of(flat: &Flat, t: &Theme, base: Hsla) -> Vec<Underline> {
+    flat.runs
+        .iter()
+        .filter_map(|r| {
+            if r.style.link {
+                Some(Underline { bytes: r.bytes.clone(), color: t.c.rule.into(), offset: 3.0, thickness: Some(1.0) })
+            } else if r.style.underline {
+                Some(Underline { bytes: r.bytes.clone(), color: run_color(&r.style, t).unwrap_or(base), offset: 3.0, thickness: None })
+            } else {
+                None
+            }
+        })
+        .collect()
+}
+
+fn foreground_of(flat: &Flat, t: &Theme, base: Hsla) -> Vec<(Range<usize>, Hsla)> {
+    let ink: Hsla = t.c.ink.into();
+    let mut out = Vec::new();
+    if base != ink && !flat.text.is_empty() {
+        out.push((0..flat.text.len(), base));
+    }
+    out.extend(flat.runs.iter().filter_map(|r| Some((r.bytes.clone(), run_color(&r.style, t)?))));
+    out
+}
+
+fn paragraph_node(flat: &Flat, key: u64) -> BlockNode {
+    let mut p = Paragraph::default().with_leaf_key(key);
+    for r in &flat.runs {
+        let m = TextMark {
+            bold: r.style.bold,
+            italic: r.style.italic,
+            strikethrough: r.style.strike,
+            code: r.style.code,
+            ..Default::default()
+        };
+        let text = &flat.text[r.bytes.clone()];
+        p.push(InlineNode::new(text.to_string()).marks(vec![(0..text.len(), m)]));
+    }
+    BlockNode::Paragraph(p)
+}
+
+/// The font size, weight and tracking (all in em of the size) a heading is set in (spec 1.5).
+pub fn heading_metrics(level: u8) -> (f32, f32, f32) {
+    match level {
+        1 => (1.75, 500.0, -0.02),
+        2 => (1.4, 500.0, -0.02),
+        3 => (1.15, 500.0, -0.02),
+        _ => (1.0, 600.0, -0.004),
+    }
+}
+
+pub const TITLE_SIZE: f32 = 39.0;
+
+struct Projector<'a> {
+    style: &'a Style,
+    leaves: Vec<Leaf>,
+}
+
+impl Projector<'_> {
+    fn textblock(&mut self, node: &Node, rel: u32, base: Hsla) -> Container {
+        let t = &*self.style.theme;
+        let size = self.style.size();
+        let flat = flatten(node, Pos::new(rel + 1));
+        let key = node.key().get();
+        let (role, font) = match node.ty() {
+            NodeType::Title => (TextRole::Title, t.font.sans),
+            NodeType::Heading(level) => (TextRole::Heading(level.get()), t.font.sans),
+            _ => (TextRole::Paragraph, t.font.sans),
+        };
+        let foreground = foreground_of(&flat, t, base);
+        let underlines = underlines_of(&flat, t, base);
+        let (kind, font_size) = match role {
+            TextRole::Paragraph => (LeafKind::Host(paragraph_node(&flat, key)), size),
+            TextRole::Title => (LeafKind::Tracked(TrackedText::new(&flat, t, TITLE_SIZE, 500.0, -0.032 * TITLE_SIZE, 1.15, base)), TITLE_SIZE),
+            TextRole::Heading(level) => {
+                let (em, weight, tracking) = heading_metrics(level);
+                let px = em * size;
+                (LeafKind::Tracked(TrackedText::new(&flat, t, px, weight, tracking * px, 1.3, base)), px)
+            }
+        };
+        let leaf = self.leaves.len();
+        self.leaves.push(Leaf { key, text: flat.text.into(), kind, map: flat.map, foreground, underlines, font, font_size, role });
+        Container::Text { leaf, role }
+    }
+
+    fn code(&mut self, node: &Node, rel: u32, language: Option<Arc<str>>) -> Container {
+        let t = &*self.style.theme;
+        let code: String = node.children().iter().filter_map(|c| c.text()).collect();
+        let mut map = LeafMapBuilder::new(Pos::new(rel + 1));
+        map.text(code.len());
+        let key = node.key().get();
+        let mut p = Paragraph::default().with_leaf_key(key);
+        // One run per highlighted span, so a comment's italic reaches the text layout as a mark.
+        let spans = super::code::highlight(language.as_deref(), &code);
+        let mut foreground = Vec::new();
+        let mut at = 0;
+        let push = |p: &mut Paragraph, range: Range<usize>, italic: bool| {
+            if range.is_empty() {
+                return;
+            }
+            let m = TextMark { italic, ..Default::default() };
+            p.push(InlineNode::new(code[range.clone()].to_string()).marks(vec![(0..range.len(), m)]));
+        };
+        for (range, role) in &spans {
+            push(&mut p, at..range.start, false);
+            push(&mut p, range.clone(), *role == super::code::Role::Comment);
+            if let Some(c) = role.style(t).color {
+                foreground.push((range.clone(), c));
+            }
+            at = range.end;
+        }
+        push(&mut p, at..code.len(), false);
+        let leaf = self.leaves.len();
+        let size = 13.5;
+        self.leaves.push(Leaf {
+            key,
+            text: code.as_str().into(),
+            kind: LeafKind::Host(BlockNode::Paragraph(p)),
+            map: map.finish(),
+            foreground,
+            underlines: Vec::new(),
+            font: t.font.mono,
+            font_size: size,
+            role: TextRole::Paragraph,
+        });
+        Container::Code { leaf, language }
+    }
+
+    fn block(&mut self, node: &Node, rel: u32, base: Hsla) -> Container {
+        let t = &*self.style.theme;
+        match node.ty() {
+            NodeType::Title | NodeType::Paragraph | NodeType::Heading(_) => self.textblock(node, rel, base),
+            NodeType::CodeBlock { language } => self.code(node, rel, language.clone()),
+            NodeType::HorizontalRule => Container::Rule,
+            NodeType::Blockquote => Container::Quote(self.children(node, rel, t.c.graphite.into())),
+            NodeType::BulletList => Container::List { start: None, items: self.items(node, rel, base) },
+            NodeType::OrderedList { start, .. } => Container::List { start: Some(*start), items: self.items(node, rel, base) },
+            _ => Container::Unknown,
+        }
+    }
+
+    fn children(&mut self, node: &Node, rel: u32, base: Hsla) -> Vec<Container> {
+        let mut at = rel + 1;
+        let mut out = Vec::new();
+        for c in node.children() {
+            out.push(self.block(c, at, base));
+            at += c.size();
+        }
+        out
+    }
+
+    fn items(&mut self, list: &Node, rel: u32, base: Hsla) -> Vec<Vec<Container>> {
+        let mut at = rel + 1;
+        let mut out = Vec::new();
+        for item in list.children() {
+            out.push(self.children(item, at, base));
+            at += item.size();
+        }
+        out
+    }
+}
+
+/// Projects one top-level block. `rel` is 0: the block's own position is the origin.
+pub fn project(block: &Node, style: &Style) -> Projected {
+    let base: Hsla = style.theme.c.ink.into();
+    let mut p = Projector { style, leaves: Vec::new() };
+    let tree = p.block(block, 0, base);
+    Projected { tree, leaves: p.leaves }
+}
+
+/// Projected blocks by identity. A hit needs the same node and the same theme.
+#[derive(Default)]
+pub struct Projection {
+    cache: HashMap<BlockKey, (Node, Arc<Theme>, Rc<Projected>)>,
+    /// How many blocks the last `get` calls projected, for tests.
+    pub projected: usize,
+}
+
+impl Projection {
+    pub fn get(&mut self, block: &Node, style: &Style) -> Rc<Projected> {
+        if let Some((node, theme, p)) = self.cache.get(&block.key()) {
+            if (node.ptr_eq(block) || node == block) && Arc::ptr_eq(theme, &style.theme) {
+                return p.clone();
+            }
+        }
+        self.projected += 1;
+        let p = Rc::new(project(block, style));
+        self.cache.insert(block.key(), (block.clone(), style.theme.clone(), p.clone()));
+        p
+    }
+
+    /// Forgets the blocks no longer in the document, so the cache does not grow with every edit.
+    pub fn retain(&mut self, keep: impl Fn(BlockKey) -> bool) {
+        self.cache.retain(|k, _| keep(*k));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use duragon_editor::{Assoc, HeadingLevel, MarkSet, Node, NodeType, Pos};
+
+    fn test_theme() -> Arc<Theme> {
+        Arc::new(Theme::resolve(&crate::theme::ThemeInputs::default(), false))
+    }
+
+    struct Rng(u64);
+    impl Rng {
+        fn next(&mut self) -> u64 {
+            self.0 ^= self.0 << 13;
+            self.0 ^= self.0 >> 7;
+            self.0 ^= self.0 << 17;
+            self.0
+        }
+        fn below(&mut self, n: usize) -> usize {
+            (self.next() % n as u64) as usize
+        }
+    }
+
+    const ALPHABET: &[&str] = &["a", "b", " ", "z", "é", "日", "本", "😀", "ß", "\t"];
+
+    fn words(rng: &mut Rng, max: usize) -> String {
+        (0..rng.below(max + 1)).map(|_| ALPHABET[rng.below(ALPHABET.len())]).collect()
+    }
+
+    fn marks(rng: &mut Rng) -> MarkSet {
+        let mut m = MarkSet::new();
+        for mark in [Mark::Bold, Mark::Italic, Mark::Code, Mark::Strike, Mark::Underline, Mark::TextColor(DocColor::Red)] {
+            if rng.below(4) == 0 {
+                m = m.with(&mark);
+            }
+        }
+        m
+    }
+
+    fn textblock(rng: &mut Rng, ty: NodeType) -> Node {
+        let mut kids = Vec::new();
+        for _ in 0..rng.below(6) {
+            match rng.below(5) {
+                0 => kids.push(Node::leaf(NodeType::HardBreak)),
+                1 => kids.push(Node::leaf(NodeType::NoteLink { id: "n".into(), title: words(rng, 6).into() })),
+                _ => kids.push(Node::new_text(&words(rng, 8), marks(rng))),
+            }
+        }
+        let kids = kids.into_iter().filter(|k| !k.is_text() || k.size() > 0).collect();
+        Node::branch(ty, kids)
+    }
+
+    fn block(rng: &mut Rng, depth: usize) -> Node {
+        match rng.below(if depth > 2 { 3 } else { 6 }) {
+            0 => textblock(rng, NodeType::Paragraph),
+            1 => {
+                let level = 1 + rng.below(4) as u8;
+                textblock(rng, NodeType::Heading(HeadingLevel::new(level).unwrap()))
+            }
+            2 => Node::branch(NodeType::CodeBlock { language: Some("rust".into()) }, vec![Node::new_text(&words(rng, 12).replace('\t', "  "), MarkSet::new())].into_iter().filter(|t| t.size() > 0).collect()),
+            3 => Node::branch(NodeType::Blockquote, (0..1 + rng.below(3)).map(|_| block(rng, depth + 1)).collect()),
+            4 => Node::branch(
+                NodeType::BulletList,
+                (0..1 + rng.below(3)).map(|_| Node::branch(NodeType::ListItem, vec![textblock(rng, NodeType::Paragraph), block(rng, depth + 1)])).collect(),
+            ),
+            _ => Node::leaf(NodeType::HorizontalRule),
+        }
+    }
+
+    fn random_doc(rng: &mut Rng) -> Node {
+        let mut kids = vec![textblock(rng, NodeType::Title)];
+        kids.extend((0..1 + rng.below(6)).map(|_| block(rng, 0)));
+        Node::branch(NodeType::Doc, kids)
+    }
+
+    /// What the leaf byte of document offset `at` (counted from the content start) is, by walking the children.
+    fn reference_byte(block: &Node, at: u32) -> usize {
+        let (mut d, mut b) = (0u32, 0usize);
+        for c in block.children() {
+            let (dsz, bsz) = match c.ty() {
+                NodeType::Text => (c.size(), c.size() as usize),
+                NodeType::HardBreak => (1, 1),
+                NodeType::NoteLink { title, .. } => (1, title.len()),
+                _ => (1, 3),
+            };
+            if at <= d {
+                break;
+            }
+            if at < d + dsz {
+                return b + (at - d) as usize;
+            }
+            d += dsz;
+            b += bsz;
+        }
+        b
+    }
+
+    fn textblock_nodes(n: &Node, out: &mut Vec<Node>) {
+        if n.ty().is_textblock() {
+            out.push(n.clone());
+        } else {
+            n.children().iter().for_each(|c| textblock_nodes(c, out));
+        }
+    }
+
+    #[test]
+    fn leaf_maps_round_trip_bytes_and_positions_over_random_docs() {
+        let style = Style { theme: test_theme() };
+        let (mut leaves_seen, mut atoms_seen, mut multibyte_seen) = (0, 0, 0);
+        for seed in 1..=300u64 {
+            let mut rng = Rng(seed.wrapping_mul(0x9E3779B97F4A7C15) | 1);
+            let doc = random_doc(&mut rng);
+            let blocks = duragon_editor::text::textblocks(&doc);
+            let mut origin = 0u32;
+            let mut expected_texts = blocks.iter();
+            for top in doc.children() {
+                let projected = project(top, &style);
+                let mut nodes = Vec::new();
+                textblock_nodes(top, &mut nodes);
+                assert_eq!(nodes.len(), projected.leaves.len(), "seed {seed}: one leaf per textblock");
+                for (node, leaf) in nodes.iter().zip(&projected.leaves) {
+                    let want = expected_texts.next().expect("a block text");
+                    assert_eq!(*leaf.text, *want.text, "seed {seed}: the leaf's text is the core's block text");
+                    let map = leaf.map.shifted(Pos::new(origin));
+                    let (s, e) = (map.start().get(), map.end().get());
+                    assert_eq!(e - s, node.content_size(), "seed {seed}: the map spans the textblock");
+                    assert_eq!(doc.resolve(map.start()).expect("start").parent().key(), node.key(), "seed {seed}: the map starts inside its textblock");
+                    leaves_seen += 1;
+                    atoms_seen += map.opaques().count();
+                    multibyte_seen += leaf.text.chars().filter(|c| c.len_utf8() > 1).count();
+                    let text = &*leaf.text;
+                    for p in s..=e {
+                        let at = p - s;
+                        let byte = map.to_byte(Pos::new(p));
+                        assert_eq!(byte, reference_byte(node, at), "seed {seed}: to_byte({at})");
+                        if map.opaques().any(|(q, r)| r.is_empty() && (q.get() == p || q.get() + 1 == p)) {
+                            continue;
+                        }
+                        let (lo, hi) = (map.to_pos(byte, Assoc::Before).get(), map.to_pos(byte, Assoc::After).get());
+                        assert!(lo <= p && p <= hi, "seed {seed}: position {at} is among those that byte {byte} stands for ({lo}..{hi})");
+                        if map.opaques().all(|(q, r)| !(r.start <= byte && byte <= r.end) || r.is_empty() || q.get() == p || q.get() + 1 == p) {
+                            assert_eq!(lo, p, "seed {seed}: {at} survives bytes and back");
+                        }
+                    }
+                    for byte in 0..=text.len() {
+                        if !text.is_char_boundary(byte) {
+                            continue;
+                        }
+                        for assoc in [Assoc::Before, Assoc::After] {
+                            let p = map.to_pos(byte, assoc);
+                            assert!(map.contains(p), "seed {seed}: byte {byte} lands in the textblock");
+                            let back = map.to_byte(p);
+                            let inside_opaque = map.opaques().find(|(_, r)| r.start < byte && byte < r.end);
+                            match inside_opaque {
+                                None => assert_eq!(back, byte, "seed {seed}: byte {byte} {assoc:?}"),
+                                Some((_, r)) => assert!(back == r.start || back == r.end, "seed {seed}: a byte inside an atom snaps to its edge"),
+                            }
+                        }
+                    }
+                }
+                origin += top.size();
+            }
+        }
+        eprintln!("leaf map property: {leaves_seen} leaves, {atoms_seen} note links, {multibyte_seen} multibyte chars over 300 random docs");
+        assert!(leaves_seen > 500 && atoms_seen > 100 && multibyte_seen > 500, "the generator covers what it claims");
+    }
+
+    #[test]
+    fn hidden_and_opaque_runs_round_trip_against_a_naive_model() {
+        use super::super::leafmap::LeafMapBuilder;
+        for seed in 1..=400u64 {
+            let mut rng = Rng(seed.wrapping_mul(0xD1B54A32D192ED03) | 1);
+            let mut b = LeafMapBuilder::new(Pos::new(7));
+            // Per document position: the leaf byte a caret there sits at.
+            let mut byte_at: Vec<usize> = vec![0];
+            let mut bytes = 0usize;
+            for _ in 0..rng.below(10) {
+                match rng.below(3) {
+                    0 => {
+                        let n = 1 + rng.below(5);
+                        b.text(n);
+                        for _ in 0..n {
+                            bytes += 1;
+                            byte_at.push(bytes);
+                        }
+                    }
+                    1 => {
+                        let n = rng.below(6);
+                        b.opaque(1, n);
+                        bytes += n;
+                        byte_at.push(bytes);
+                    }
+                    _ => {
+                        let n = 1 + rng.below(5);
+                        b.hidden(n as u32);
+                        for _ in 0..n {
+                            byte_at.push(bytes);
+                        }
+                    }
+                }
+            }
+            let map = b.finish();
+            assert_eq!(map.byte_len(), bytes);
+            for (at, want) in byte_at.iter().enumerate() {
+                let p = Pos::new(7 + at as u32);
+                assert_eq!(map.to_byte(p), *want, "seed {seed}: position {at}");
+                let (lo, hi) = (map.to_pos(*want, Assoc::Before).get() - 7, map.to_pos(*want, Assoc::After).get() - 7);
+                assert!(lo <= at as u32 && at as u32 <= hi, "seed {seed}: position {at} is among those byte {want} stands for");
+            }
+            for byte in 0..=bytes {
+                for assoc in [Assoc::Before, Assoc::After] {
+                    let p = map.to_pos(byte, assoc);
+                    let back = map.to_byte(p);
+                    let in_opaque = map.opaques().any(|(_, r)| r.start < byte && byte < r.end);
+                    assert!(back == byte || in_opaque, "seed {seed}: byte {byte} {assoc:?} came back as {back}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn an_unchanged_block_is_not_projected_again() {
+        let style = Style { theme: test_theme() };
+        let mut rng = Rng(42);
+        let doc = random_doc(&mut rng);
+        let mut cache = Projection::default();
+        for b in doc.children() {
+            cache.get(b, &style);
+        }
+        let first = cache.projected;
+        for b in doc.children() {
+            cache.get(b, &style);
+        }
+        assert_eq!(cache.projected, first, "a second pass over the same blocks projects nothing");
+        let edited = textblock(&mut rng, NodeType::Paragraph);
+        cache.get(&edited, &style);
+        assert_eq!(cache.projected, first + 1, "a new block is projected once");
+    }
+}
