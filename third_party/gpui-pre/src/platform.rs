@@ -2087,10 +2087,16 @@ pub struct AtlasTile {
     pub texture_id: AtlasTextureId,
     /// The unique ID of this tile within its texture.
     pub tile_id: TileId,
-    /// Padding around the tile content in pixels.
+    /// Unused by renderers except as a sprite flag: [`AtlasTile::SVG_COVERAGE`] marks a final-coverage mask.
     pub padding: u32,
     /// The bounds of this tile within the texture.
     pub bounds: Bounds<DevicePixels>,
+}
+
+impl AtlasTile {
+    /// Value of [`AtlasTile::padding`] on tiles whose mask is already final coverage (SVG),
+    /// not a glyph mask that renderers may contrast-enhance.
+    pub const SVG_COVERAGE: u32 = 1;
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]

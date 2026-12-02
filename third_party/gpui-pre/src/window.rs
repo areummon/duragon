@@ -5529,7 +5529,7 @@ impl Window {
             }),
         };
 
-        let Some(tile) =
+        let Some(mut tile) =
             self.sprite_atlas
                 .get_or_insert_with(params.clone().into(), &mut || {
                     let Some((size, bytes)) = cx.svg_renderer.render_alpha_mask(&params, data)?
@@ -5541,6 +5541,9 @@ impl Window {
         else {
             return Ok(());
         };
+        // Coverage of an SVG mask is final as rasterised; this marks the tile so renderers
+        // skip the contrast and gamma boost they apply to glyph masks.
+        tile.padding = AtlasTile::SVG_COVERAGE;
         let content_mask = self.snapped_content_mask();
         let svg_bounds = Bounds {
             origin: bounds.center()
