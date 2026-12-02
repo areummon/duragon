@@ -55,23 +55,18 @@ pub fn execute(cmd: &DriveCommand, window: &mut Window, cx: &mut App) -> Value {
     }
 }
 
-/// Actions that reach a screen directly. `open_note {id}` and `close_note` drive the placeholder window, `scroll_note {y}`
-/// moves the open note.
+/// Actions that reach a screen directly: `open_note {id}` switches the open note in `Session`,
+/// `scroll_note {y}` and `scroll_code {index, x}` scroll the active `NoteEditor`.
 fn action(name: &str, data: Option<&Value>, cx: &mut App) -> Value {
-    let home = cx.try_global::<crate::view::HomeHandle>().and_then(|h| h.0.upgrade());
-    match (name, home) {
-        ("open_note", Some(home)) => match data.and_then(|d| d["id"].as_str()) {
+    match name {
+        "open_note" => match data.and_then(|d| d["id"].as_str()) {
             Some(id) => {
-                home.update(cx, |h, cx| h.open_note(id.to_string(), cx));
+                crate::state::Models::cloned(cx).session.update(cx, |s, cx| s.open_note(id.to_string(), cx));
                 json!({ "opening": id })
             }
             None => json!({ "error": "open_note needs {\"id\": \"...\"}" }),
         },
-        ("close_note", Some(home)) => {
-            home.update(cx, |h, cx| h.close_note(cx));
-            json!({})
-        }
-        ("scroll_note", _) => {
+        "scroll_note" => {
             let y = data.and_then(|d| d["y"].as_f64()).unwrap_or(0.0) as f32;
             match cx.try_global::<crate::editor::open::ActiveNote>().and_then(|a| a.0.clone()) {
                 Some((_, view)) => {
@@ -81,7 +76,7 @@ fn action(name: &str, data: Option<&Value>, cx: &mut App) -> Value {
                 None => json!({ "error": "no note is open" }),
             }
         }
-        ("scroll_code", _) => {
+        "scroll_code" => {
             let index = data.and_then(|d| d["index"].as_u64()).unwrap_or(0) as usize;
             let x = data.and_then(|d| d["x"].as_f64()).unwrap_or(0.0) as f32;
             match cx.try_global::<crate::editor::open::ActiveNote>().and_then(|a| a.0.clone()) {
@@ -92,7 +87,7 @@ fn action(name: &str, data: Option<&Value>, cx: &mut App) -> Value {
                 None => json!({ "error": "no note is open" }),
             }
         }
-        (other, _) => json!({ "error": format!("unknown action {other:?} or no window to act on") }),
+        other => json!({ "error": format!("unknown action {other:?}") }),
     }
 }
 

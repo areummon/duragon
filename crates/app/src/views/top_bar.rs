@@ -1,0 +1,261 @@
+//! Top bar (`src/lib/components/TopBar.svelte`, spec 4.2).
+//!
+//! Fixed 72px header with the brand pill (hamburger + 14px duragon blot + wordmark) on the left and
+//! the Chat pill button on the right. Transforms to a bordered pill once the page scrolls past 40px.
+use std::f32::consts::FRAC_PI_4;
+
+use gpui_kit::*;
+
+use crate::effects;
+use crate::motion::{tokens, transition_visual, Ease, Motion, Visual};
+use crate::state::{AppAction, Models};
+use crate::theme::{theme, with_alpha, ThemeState};
+use crate::ui::{self, icon_with_stroke, r, Icon, Stroke};
+use crate::verify::test_id::{TestId, TestIdExt};
+
+const SWAP_OPACITY: Motion = Motion::new(200, Ease::Ui);
+const SWAP_TRANSFORM: Motion = Motion::new(280, Ease::Step);
+const CHAT_PRESS: Motion = Motion::new(200, Ease::Ui);
+
+pub struct TopBar;
+
+impl TopBar {
+    pub fn new(cx: &mut Context<Self>) -> Self {
+        let models = Models::get(cx).clone();
+        cx.observe(&models.layers, |_, _, cx| cx.notify()).detach();
+        cx.observe(&models.layout, |_, _, cx| cx.notify()).detach();
+        cx.observe(&models.keymap, |_, _, cx| cx.notify()).detach();
+        cx.observe_global::<ThemeState>(|_, cx| cx.notify()).detach();
+        Self
+    }
+}
+
+impl Render for TopBar {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let t = theme(cx);
+        let models = Models::get(cx).clone();
+        let sidebar_open = models.layers.read(cx).sidebar_open();
+        let chat_open = models.layers.read(cx).chat_open();
+        let scrolled = models.layout.read(cx).scrolled;
+        let _chat_hint = models.keymap.read(cx).label_for(AppAction::ToggleChat);
+
+        // Brand pill transition on scroll (200ms ease-ui; padding snaps under reduced motion).
+        let pill_border = ui::color(
+            "topbar-brand-border",
+            if scrolled { t.c.rule } else { with_alpha(t.c.rule, 0.0) },
+            tokens::PILL,
+            window,
+            cx,
+        );
+        let pill_bg = ui::color(
+            "topbar-brand-bg",
+            if scrolled { t.c.paper } else { with_alpha(t.c.paper, 0.0) },
+            tokens::PILL,
+            window,
+            cx,
+        );
+        let pill_pad = transition_visual(
+            "topbar-brand-pad",
+            Visual::SHOWN.with_offset(if scrolled { 16.0 } else { 0.0 }, if scrolled { 4.0 } else { 0.0 }),
+            tokens::PILL,
+            window,
+            cx,
+        );
+
+        // Hamburger hover + icon swap (Menu <-> X).
+        let ham_id = TestId::TopBarSidebar.element_id();
+        let (ham_hover, on_ham_hover) = ui::hover(&ham_id, window, cx);
+        let ham_opacity = transition_visual(
+            "topbar-ham-opacity",
+            Visual::SHOWN.with_opacity(if ham_hover { 0.7 } else { 1.0 }),
+            tokens::UI,
+            window,
+            cx,
+        )
+        .opacity;
+
+        let menu_op = transition_visual(
+            "topbar-menu-op",
+            Visual::SHOWN.with_opacity(if sidebar_open { 0.0 } else { 1.0 }),
+            SWAP_OPACITY,
+            window,
+            cx,
+        )
+        .opacity;
+        let menu_tr = transition_visual(
+            "topbar-menu-tr",
+            Visual {
+                rotate: if sidebar_open { -FRAC_PI_4 } else { 0.0 },
+                scale: if sidebar_open { 0.8 } else { 1.0 },
+                ..Visual::SHOWN
+            },
+            SWAP_TRANSFORM,
+            window,
+            cx,
+        );
+        let close_op = transition_visual(
+            "topbar-close-op",
+            Visual::SHOWN.with_opacity(if sidebar_open { 1.0 } else { 0.0 }),
+            SWAP_OPACITY,
+            window,
+            cx,
+        )
+        .opacity;
+        let close_tr = transition_visual(
+            "topbar-close-tr",
+            Visual {
+                rotate: if sidebar_open { 0.0 } else { -FRAC_PI_4 },
+                scale: if sidebar_open { 1.0 } else { 0.8 },
+                ..Visual::SHOWN
+            },
+            SWAP_TRANSFORM,
+            window,
+            cx,
+        );
+
+        let hamburger_el = div()
+            .test_id(TestId::TopBarSidebar)
+            .relative()
+            .flex_none()
+            .size(r(32.))
+            .mr(r(2.))
+            .ml(pill_pad.offset.y)
+            .text_color(t.c.graphite)
+            .opacity(ham_opacity)
+            .cursor_pointer()
+            .on_hover(on_ham_hover)
+            .on_click(|_, window, cx| {
+                Models::cloned(cx).session.update(cx, |s, cx| s.toggle_sidebar(window, cx));
+            })
+            .child(
+                div()
+                    .absolute()
+                    .inset_0()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .opacity(menu_op)
+                    .child(
+                        icon_with_stroke(Icon::Menu, r(18. * menu_tr.scale), Stroke::W16)
+                            .text_color(t.c.graphite)
+                            .with_transformation(Transformation::rotate(radians(menu_tr.rotate))),
+                    ),
+            )
+            .child(
+                div()
+                    .absolute()
+                    .inset_0()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .opacity(close_op)
+                    .child(
+                        icon_with_stroke(Icon::X, r(18. * close_tr.scale), Stroke::W16)
+                            .text_color(t.c.graphite)
+                            .with_transformation(Transformation::rotate(radians(close_tr.rotate))),
+                    ),
+            );
+        let hamburger = ui::pressable(&ham_id, 0.97, tokens::PRESS, hamburger_el, window, cx);
+
+        let brand = div()
+            .flex()
+            .items_start()
+            .gap(px(7.))
+            .h(px(32.))
+            .ml(px(-1.))
+            .pl(px(1.))
+            .pr(pill_pad.offset.x)
+            .rounded_full()
+            .border_1()
+            .border_color(pill_border)
+            .bg(pill_bg)
+            .child(hamburger)
+            .child(div().mt(px(8.)).flex().child(effects::blot("duragon", r(14.), t.c.riddle)))
+            .child(
+                div()
+                    .font_family(t.font.voice)
+                    .text_size(px(17.))
+                    .line_height(px(32.))
+                    .letter_spacing(px(17. * 0.005))
+                    .ml(px(3.))
+                    .text_color(t.c.ink)
+                    .child("duragon."),
+            );
+
+        // Chat button (right): 36px pill, 0.97 press (200ms ease-ui), hides to opacity 0 / scale 0.9 when chat opens.
+        let chat_id = TestId::TopBarChat.element_id();
+        let (chat_hover, on_chat_hover) = ui::hover(&chat_id, window, cx);
+        let chat_bg = ui::color(
+            "topbar-chat-bg",
+            if chat_open { t.c.riddle_wash } else { with_alpha(t.c.riddle_wash, 0.0) },
+            tokens::UI,
+            window,
+            cx,
+        );
+        let chat_target_opacity = if chat_open {
+            0.0
+        } else if chat_hover {
+            0.75
+        } else {
+            1.0
+        };
+        let chat_v = transition_visual(
+            "topbar-chat-state",
+            Visual::SHOWN
+                .with_opacity(chat_target_opacity)
+                .with_scale(if chat_open { 0.9 } else { 1.0 }),
+            CHAT_PRESS,
+            window,
+            cx,
+        );
+        let mut chat_btn = div()
+            .test_id(TestId::TopBarChat)
+            .flex()
+            .flex_none()
+            .items_center()
+            .gap(r(8.))
+            .h(r(36.))
+            .px(r(14.))
+            .rounded_full()
+            .border_1()
+            .border_color(t.c.rule)
+            .bg(chat_bg)
+            .text_size(r(14.))
+            .text_color(t.c.ink)
+            .opacity(chat_v.opacity)
+            .child(effects::blot("duragon", r(13.), t.c.riddle))
+            .child("Chat");
+        if !chat_open {
+            chat_btn = chat_btn.cursor_pointer().on_hover(on_chat_hover).on_click(|_, window, cx| {
+                Models::cloned(cx).session.update(cx, |s, cx| s.toggle_chat(window, cx));
+            });
+        }
+        let chat_el = if chat_open {
+            if (chat_v.scale - 1.0).abs() > f32::EPSILON {
+                crate::motion::scale_box("topbar-chat-away-scale", chat_v.scale, chat_btn).into_any_element()
+            } else {
+                chat_btn.into_any_element()
+            }
+        } else {
+            ui::pressable(&chat_id, 0.97, CHAT_PRESS, chat_btn, window, cx)
+        };
+
+        let mut bar = div()
+            .absolute()
+            .top_0()
+            .left_0()
+            .right_0()
+            .h(t.size.top_bar)
+            .pt(px(20.))
+            .pr(px(23.))
+            .pl(px(24.))
+            .flex()
+            .items_start()
+            .gap(px(7.))
+            .child(brand);
+        if chat_v.opacity > 0.001 || !chat_open {
+            bar = bar.child(div().ml_auto().child(chat_el));
+        }
+        bar
+    }
+}

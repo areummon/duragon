@@ -15,8 +15,7 @@ use gpui_kit::*;
 use super::element::{EditorElement, LeafInfo};
 use super::geometry::FrameGeometry;
 use super::layout::{estimate, gap, Ctx, ITEM_GAP};
-use super::project::{Container, Leaf, LeafKind, Projected, Projection, Style, TextRole};
-use super::tracked::{Sink, TrackedEl};
+use super::project::{heading_metrics, Container, Leaf, Projected, Projection, Style, TextRole, TITLE_SIZE};
 use crate::theme::{theme, Theme};
 
 /// How far past the viewport blocks are rendered, so a scroll does not show unrendered space.
@@ -41,7 +40,6 @@ pub struct NoteEditor {
     state: EditorState,
     projection: Projection,
     geometry: Rc<RefCell<FrameGeometry>>,
-    tracked: Sink,
     heights: HashMap<BlockKey, f32>,
     estimates: HashMap<BlockKey, ((u32, u32), f32)>,
     /// Per-code-block horizontal scroll handles, keyed by leaf key.
@@ -51,6 +49,8 @@ pub struct NoteEditor {
     measured: Rc<RefCell<Vec<(BlockKey, f32)>>>,
     viewport: Rc<Cell<Option<Size<Pixels>>>>,
     scroll_y: f32,
+    /// When embedded inside `Page`'s scroll container, `Page` owns scrolling and this view sizes to `total`.
+    embedded: bool,
     /// Below the last block, so the end of a note can scroll up to the middle of the screen (spec 1.6: 34vh).
     pad_bottom_vh: f32,
     /// Draw every block, for the benchmark that shows what virtualization saves.
@@ -66,7 +66,6 @@ impl NoteEditor {
             state: EditorState::new(doc),
             projection: Projection::default(),
             geometry: Rc::default(),
-            tracked: Rc::default(),
             heights: HashMap::new(),
             estimates: HashMap::new(),
             code_scrolls: HashMap::new(),
@@ -74,12 +73,18 @@ impl NoteEditor {
             measured: Rc::default(),
             viewport: Rc::default(),
             scroll_y: 0.0,
+            embedded: false,
             pad_bottom_vh: 0.0,
             render_all: false,
             render_context: None,
             last_doc: None,
             stats: Rc::default(),
         }
+    }
+
+    pub fn embedded(mut self) -> Self {
+        self.embedded = true;
+        self
     }
 
     pub fn code_scroll(&self, leaf_key: u64) -> Option<ScrollHandle> {
@@ -205,7 +210,6 @@ fn render_context(t: &Theme) -> RenderContext {
 struct Draw<'a> {
     leaves: &'a [Leaf],
     rc: &'a RenderContext,
-    sink: &'a Sink,
     code_scrolls: &'a mut HashMap<u64, ScrollHandle>,
     t: &'a Theme,
     window: &'a mut Window,
@@ -215,10 +219,7 @@ struct Draw<'a> {
 impl Draw<'_> {
     fn leaf(&mut self, i: usize) -> AnyElement {
         let leaf = &self.leaves[i];
-        match &leaf.kind {
-            LeafKind::Host(node) => node.render_with_id(("leaf", leaf.key), FlowPosition::at(&[node], 0, true), self.rc, self.window, self.cx),
-            LeafKind::Tracked(text) => TrackedEl::new(leaf.key, text.clone(), self.sink.clone()).into_any_element(),
-        }
+        leaf.node.render_with_id(("leaf", leaf.key), FlowPosition::at(&[&leaf.node], 0, true), self.rc, self.window, self.cx)
     }
 
     fn stack(&mut self, children: &[Container], ctx: Ctx) -> Vec<AnyElement> {
@@ -237,8 +238,35 @@ impl Draw<'_> {
             Container::Text { leaf, role } => {
                 let el = self.leaf(*leaf);
                 match role {
-                    TextRole::Paragraph => div().w_full().font_family(t.font.sans).line_height(relative(1.8)).text_size(px(size)).child(el).into_any_element(),
-                    _ => div().w_full().child(el).into_any_element(),
+                    TextRole::Paragraph => div()
+                        .w_full()
+                        .font_family(t.font.sans)
+                        .line_height(relative(1.8))
+                        .text_size(px(size))
+                        .letter_spacing(relative(-0.004))
+                        .child(el)
+                        .into_any_element(),
+                    TextRole::Title => div()
+                        .w_full()
+                        .font_family(t.font.sans)
+                        .font_weight(FontWeight(500.0))
+                        .text_size(px(TITLE_SIZE))
+                        .line_height(relative(1.15))
+                        .letter_spacing(relative(-0.032))
+                        .child(el)
+                        .into_any_element(),
+                    TextRole::Heading(level) => {
+                        let (em, weight, tracking) = heading_metrics(*level);
+                        div()
+                            .w_full()
+                            .font_family(t.font.sans)
+                            .font_weight(FontWeight(weight))
+                            .text_size(px(em * size))
+                            .line_height(relative(1.3))
+                            .letter_spacing(relative(tracking))
+                            .child(el)
+                            .into_any_element()
+                    }
                 }
             }
             Container::Code { leaf, .. } => {
@@ -260,6 +288,7 @@ impl Draw<'_> {
                             .font_family(t.font.mono)
                             .text_size(px(13.5))
                             .line_height(relative(1.6))
+                            .letter_spacing(px(0.))
                             .text_color(t.c.ink)
                             .whitespace_nowrap()
                             .child(div().flex_none().min_w_full().px(px(18.)).py(px(16.)).child(self.leaf(*leaf))),
@@ -311,7 +340,7 @@ impl Render for NoteEditor {
         let size = style.size();
         let vp = self.viewport.get().unwrap_or_else(|| window.viewport_size());
         let width = f32::from(vp.width);
-        let view_h = f32::from(vp.height);
+        let view_h = if self.embedded { f32::from(window.viewport_size().height) } else { f32::from(vp.height) };
 
         // Heights the last prepaint measured replace estimates. Anchor scroll to the first visible
         // block so measuring a block above the viewport never shifts what is on screen.
@@ -319,7 +348,7 @@ impl Render for NoteEditor {
         let (tops, hs, total) = if batch.is_empty() {
             self.layout(width, size)
         } else {
-            let anchor = if self.scroll_y > 0.0 {
+            let anchor = if !self.embedded && self.scroll_y > 0.0 {
                 let (old_tops, old_hs, _) = self.layout(width, size);
                 (0..old_tops.len())
                     .find(|&i| old_tops[i] >= self.scroll_y)
@@ -346,8 +375,12 @@ impl Render for NoteEditor {
             }
             (tops, hs, total)
         };
-        let max_scroll = (total + self.pad_bottom_vh * view_h - view_h).max(0.0);
-        self.scroll_y = self.scroll_y.clamp(0.0, max_scroll);
+        if self.embedded {
+            self.scroll_y = self.scroll_y.max(0.0);
+        } else {
+            let max_scroll = (total + self.pad_bottom_vh * view_h - view_h).max(0.0);
+            self.scroll_y = self.scroll_y.clamp(0.0, max_scroll);
+        }
         let (lo, hi) = (self.scroll_y - OVERSCAN, self.scroll_y + view_h + OVERSCAN);
         let n = tops.len();
         let first = (0..n).find(|&i| tops[i] + hs[i] >= lo).unwrap_or(n);
@@ -369,7 +402,7 @@ impl Render for NoteEditor {
         let mut rc = self.render_context.as_ref().map(|(_, rc)| rc.clone()).unwrap_or_else(|| render_context(&t));
         for p in &projected {
             for l in &p.leaves {
-                if !l.foreground.is_empty() && matches!(l.kind, LeafKind::Host(_)) {
+                if !l.foreground.is_empty() {
                     rc = rc.with_foreground_ranges(l.key, l.foreground.clone());
                 }
             }
@@ -392,7 +425,7 @@ impl Render for NoteEditor {
                     font_size: l.font_size,
                 });
             }
-            let mut d = Draw { leaves: &p.leaves, rc: &rc, sink: &self.tracked, code_scrolls: &mut self.code_scrolls, t: &t, window, cx };
+            let mut d = Draw { leaves: &p.leaves, rc: &rc, code_scrolls: &mut self.code_scrolls, t: &t, window, cx };
             items.push(div().id(("block", b.key().get())).mt(px(top_gap)).w_full().child(d.container(&p.tree)).into_any_element());
         }
         if self.last_doc.as_ref().is_none_or(|d| !d.ptr_eq(&self.state.doc)) {
@@ -415,7 +448,11 @@ impl Render for NoteEditor {
         let keys = self.rendered.clone();
         let measured = self.measured.clone();
         let geometry = self.geometry.clone();
-        let offset = tops.get(first).copied().unwrap_or(0.0) - self.scroll_y;
+        let offset = if self.embedded {
+            tops.get(first).copied().unwrap_or(0.0)
+        } else {
+            tops.get(first).copied().unwrap_or(0.0) - self.scroll_y
+        };
         let flow = div()
             .w_full()
             .mt(px(offset))
@@ -427,7 +464,7 @@ impl Render for NoteEditor {
                 geometry.borrow_mut().blocks = keys.iter().copied().zip(bounds).collect();
             });
 
-        let mut el = EditorElement::new(flow.into_any_element(), leaf_infos, self.tracked.clone(), self.geometry.clone());
+        let mut el = EditorElement::new(flow.into_any_element(), leaf_infos, self.geometry.clone());
         let stats = self.stats.clone();
         el.frame_done = Some(Rc::new(move || {
             let mut s = stats.borrow_mut();
@@ -438,27 +475,30 @@ impl Render for NoteEditor {
         }));
 
         let viewport = self.viewport.clone();
-        div()
+        let mut root = div()
             .id("note-editor")
-            .size_full()
             .relative()
-            .overflow_hidden()
             .font_family(t.font.sans)
             .text_color(t.c.ink)
             .text_size(px(size))
-            .on_scroll(cx.listener(|this, e: &ScrollEvent, _, cx| {
+            .letter_spacing(relative(-0.004));
+        if self.embedded {
+            root = root.w_full().h(px(total.max(1.0)));
+        } else {
+            root = root.size_full().overflow_hidden().on_scroll(cx.listener(|this, e: &ScrollEvent, _, cx| {
                 let d = e.delta.pixel_delta(px(48.));
                 this.scroll_y = (this.scroll_y - f32::from(d.y)).max(0.0);
                 cx.notify();
-            }))
-            .child(
-                canvas(
-                    move |bounds, _, _| viewport.set(Some(bounds.size)),
-                    |_, _, _, _| {},
-                )
-                .absolute()
-                .size_full(),
+            }));
+        }
+        root.child(
+            canvas(
+                move |bounds, _, _| viewport.set(Some(bounds.size)),
+                |_, _, _, _| {},
             )
-            .child(el)
+            .absolute()
+            .size_full(),
+        )
+        .child(el)
     }
 }

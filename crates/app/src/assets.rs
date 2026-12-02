@@ -174,28 +174,50 @@ impl Icon {
 }
 
 /// Duragon's embedded asset source for `gpui_kit::application().with_assets(Assets)`.
+///
+/// Serves Duragon's spec-stroke Lucide icons first, then chains `gpui_kit::assets::Assets`
+/// so live windows and the headless harness share one consistent asset catalog (P3c F2).
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Assets;
 
-impl AssetSource for Assets {
-    fn load(&self, path: &str) -> Result<Option<Cow<'static, [u8]>>> {
-        let Some(rest) = path.strip_prefix("icons/").and_then(|s| s.strip_suffix(".svg")) else {
-            return Ok(None);
-        };
+impl Assets {
+    fn load_duragon(path: &str) -> Option<Cow<'static, [u8]>> {
+        let rest = path.strip_prefix("icons/")?.strip_suffix(".svg")?;
         if rest == "more-horizontal" {
-            return Ok(Some(Icon::Ellipsis.svg_with_stroke(Stroke::W15)));
+            return Some(Icon::Ellipsis.svg_with_stroke(Stroke::W15));
         }
         if let Some((slug, stroke_str)) = rest.split_once('@') {
             if let (Some(icon), Some(stroke)) = (Icon::from_slug(slug), Stroke::parse(stroke_str)) {
-                return Ok(Some(icon.svg_with_stroke(stroke)));
+                return Some(icon.svg_with_stroke(stroke));
             }
-            return Ok(None);
+            return None;
         }
-        Ok(Icon::from_slug(rest).map(|icon| Cow::Borrowed(icon.svg_bytes())))
+        Icon::from_slug(rest).map(|icon| Cow::Borrowed(icon.svg_bytes()))
+    }
+}
+
+impl AssetSource for Assets {
+    fn load(&self, path: &str) -> Result<Option<Cow<'static, [u8]>>> {
+        if let Some(bytes) = Self::load_duragon(path) {
+            return Ok(Some(bytes));
+        }
+        gpui_kit::assets::Assets.load(path)
     }
 
     fn list(&self, path: &str) -> Result<Vec<SharedString>> {
-        Ok(Icon::ALL.iter().map(|i| i.asset_path()).filter(|p| p.starts_with(path)).map(SharedString::from).collect())
+        let mut seen = std::collections::BTreeSet::new();
+        let mut out = Vec::new();
+        for p in Icon::ALL.iter().map(|i| i.asset_path()).filter(|p| p.starts_with(path)) {
+            if seen.insert(p.to_string()) {
+                out.push(SharedString::from(p));
+            }
+        }
+        for p in gpui_kit::assets::Assets.list(path)? {
+            if seen.insert(p.to_string()) {
+                out.push(p);
+            }
+        }
+        Ok(out)
     }
 }
 
@@ -227,7 +249,14 @@ mod tests {
             }
         }
         assert!(matches!(Assets.load("icons/more-horizontal.svg"), Ok(Some(_))));
-        assert_eq!(Assets.list("icons/").expect("list").len(), Icon::ALL.len());
+        assert!(Assets.list("icons/").expect("list").len() >= Icon::ALL.len());
+        // Chained fallback: an icon only in gpui-kit's catalog still resolves through Assets.
+        let kit_list = gpui_kit::assets::Assets.list("icons/").expect("kit list");
+        if let Some(kit_only) = kit_list.iter().find(|p| Assets::load_duragon(p.as_ref()).is_none()) {
+            let kit_bytes = gpui_kit::assets::Assets.load(kit_only.as_ref()).expect("kit load").expect("kit asset");
+            let ours = Assets.load(kit_only.as_ref()).expect("chained load").expect("fallback asset");
+            assert_eq!(&*ours, &*kit_bytes);
+        }
     }
 
     #[test]

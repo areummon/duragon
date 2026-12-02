@@ -4,9 +4,31 @@ use serde::{Deserialize, Serialize};
 
 #[derive(Clone, PartialEq, Eq, Hash, Debug, Serialize, Deserialize)]
 pub enum TestId {
-    /// The placeholder window's list of notes, until the sidebar replaces it.
+    /// Legacy placeholder ids kept for compatibility.
     NoteList,
     NoteRow(String),
+    /// Shell views (P4).
+    Workspace,
+    TopBarSidebar,
+    TopBarChat,
+    Sidebar,
+    SidebarFind,
+    SidebarNewNote,
+    SidebarAllNotes,
+    SidebarNewFolder,
+    SidebarTrash,
+    SidebarSettings,
+    SidebarRow(String),
+    SidebarRowMenu(String),
+    SidebarFolder(String),
+    SidebarFolderMenu(String),
+    PageStage,
+    PageHandleLeft,
+    PageHandleRight,
+    NoteSlot,
+    VimPill,
+    VoiceHint,
+    Toast,
 }
 
 impl TestId {

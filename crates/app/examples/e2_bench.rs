@@ -51,7 +51,7 @@ fn main() {
     let dirs = DataDirs::resolve(Some(tmp.path().to_path_buf())).expect("data dirs");
     let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(1).enable_all().build().expect("runtime");
     let handle = rt.handle().clone();
-    gpui_kit::application().with_assets(gpui_kit::assets::Assets).run(move |cx| {
+    gpui_kit::application().with_assets(duragon_app::assets::Assets).run(move |cx| {
         duragon_app::boot::start(cx, &dirs, handle).expect("boot");
         let words = "lorem ipsum dolor sit amet consectetur adipiscing elit sed do eiusmod tempor ".repeat(3);
         let blocks: Vec<_> = (0..n)

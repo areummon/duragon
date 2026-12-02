@@ -13,7 +13,6 @@ use gpui_kit::base::text::editor_host::{BlockNode, InlineNode, Paragraph, TextMa
 use gpui_kit::Hsla;
 
 use super::leafmap::{LeafMap, LeafMapBuilder};
-use super::tracked::TrackedText;
 use crate::theme::{TextColor, Theme};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -35,13 +34,6 @@ pub enum Container {
     Unknown,
 }
 
-/// What paints a leaf. Paragraph and code text go through gpui-base's text layout. The title and headings are tracked
-/// text (spec 1.5 letter-spacing), which gpui-base cannot do.
-pub enum LeafKind {
-    Host(BlockNode),
-    Tracked(TrackedText),
-}
-
 /// A line painted over or under the leaf's text from its geometry, which gpui-base has no style for.
 #[derive(Clone, Debug)]
 pub struct Underline {
@@ -56,7 +48,7 @@ pub struct Underline {
 pub struct Leaf {
     pub key: u64,
     pub text: Arc<str>,
-    pub kind: LeafKind,
+    pub node: BlockNode,
     /// Relative to the top-level block; see `LeafMap::shifted`.
     pub map: LeafMap,
     /// Colours of ranges, in leaf bytes (`with_foreground_ranges`).
@@ -301,17 +293,24 @@ impl Projector<'_> {
         };
         let foreground = foreground_of(&flat, t, base);
         let underlines = underlines_of(&flat, t, base);
-        let (kind, font_size) = match role {
-            TextRole::Paragraph => (LeafKind::Host(paragraph_node(&flat, key)), size),
-            TextRole::Title => (LeafKind::Tracked(TrackedText::new(&flat, t, TITLE_SIZE, 500.0, -0.032 * TITLE_SIZE, 1.15, base)), TITLE_SIZE),
-            TextRole::Heading(level) => {
-                let (em, weight, tracking) = heading_metrics(level);
-                let px = em * size;
-                (LeafKind::Tracked(TrackedText::new(&flat, t, px, weight, tracking * px, 1.3, base)), px)
-            }
+        let font_size = match role {
+            TextRole::Paragraph => size,
+            TextRole::Title => TITLE_SIZE,
+            TextRole::Heading(level) => heading_metrics(level).0 * size,
         };
+        let node = paragraph_node(&flat, key);
         let leaf = self.leaves.len();
-        self.leaves.push(Leaf { key, text: flat.text.into(), kind, map: flat.map, foreground, underlines, font, font_size, role });
+        self.leaves.push(Leaf {
+            key,
+            text: flat.text.into(),
+            node,
+            map: flat.map,
+            foreground,
+            underlines,
+            font,
+            font_size,
+            role,
+        });
         Container::Text { leaf, role }
     }
 
@@ -347,7 +346,7 @@ impl Projector<'_> {
         self.leaves.push(Leaf {
             key,
             text: code.as_str().into(),
-            kind: LeafKind::Host(BlockNode::Paragraph(p)),
+            node: BlockNode::Paragraph(p),
             map,
             foreground,
             underlines: Vec::new(),

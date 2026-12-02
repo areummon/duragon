@@ -150,22 +150,33 @@ fn the_app_opens_a_note_read_only() {
         p("A paragraph of the opened note."),
         { "type": "codeBlock", "attrs": { "language": "rust" }, "content": [{ "type": "text", "text": "let x = 1;" }] },
     ] });
-    let mut h = launch(Fixture { notes: vec![("Opened".into(), stored)], ..Fixture::default() });
-    let id = h.snapshot().notes.iter().find(|n| n.title == "Opened").expect("seeded note").id.clone();
-    assert!(h.snapshot().editor.is_none(), "nothing is open at first");
-    let reply = h.drive(&DriveCommand::Action { name: "open_note".into(), data: Some(json!({ "id": id })) });
-    assert_eq!(reply["opening"], id.as_str());
+    let newest = json!({ "type": "doc", "content": [
+        { "type": "title", "content": [{ "type": "text", "text": "Newest" }] },
+        p("Auto-opened at boot."),
+    ] });
+    let mut h = launch(Fixture {
+        notes: vec![("Opened".into(), stored), ("Newest".into(), newest)],
+        replace_default_note: true,
+        ..Fixture::default()
+    });
+    h.draw();
+    let boot_snap = h.snapshot();
+    let newest_id = boot_snap.notes.iter().find(|n| n.title == "Newest").expect("newest note").id.clone();
+    let opened_id = boot_snap.notes.iter().find(|n| n.title == "Opened").expect("opened note").id.clone();
+    let boot_editor = boot_snap.editor.expect("Workspace auto-opens the newest note in NoteEditor");
+    assert_eq!(boot_editor.note_id, newest_id);
+    assert_eq!(boot_editor.blocks, 3, "title, paragraph and trailing line");
+    assert_eq!(boot_editor.leaves_with_geometry, 3, "{boot_editor:?}");
+
+    let reply = h.drive(&DriveCommand::Action { name: "open_note".into(), data: Some(json!({ "id": opened_id })) });
+    assert_eq!(reply["opening"], opened_id.as_str());
     h.settle();
     h.screenshot(&out_dir().join("opened-note.png")).unwrap();
     let snap = h.snapshot();
-    let editor = snap.editor.expect("the note is open");
-    assert_eq!(editor.note_id, id);
+    let editor = snap.editor.expect("the switched note is open in NoteEditor");
+    assert_eq!(editor.note_id, opened_id);
     assert_eq!(editor.blocks, 4, "title, paragraph, code and the trailing line");
     assert_eq!(editor.leaves_with_geometry, 4, "{editor:?}");
-    let reply = h.drive(&DriveCommand::Action { name: "close_note".into(), data: None });
-    assert!(reply.get("error").is_none());
-    h.settle();
-    assert!(h.snapshot().editor.is_none());
 }
 
 #[test]

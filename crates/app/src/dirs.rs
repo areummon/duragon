@@ -40,6 +40,10 @@ impl DataDirs {
     pub fn trash(&self) -> PathBuf {
         self.root.join(".trash")
     }
+
+    pub fn keymap(&self) -> PathBuf {
+        self.root.join("keymap.json")
+    }
 }
 
 #[cfg(target_os = "linux")]
