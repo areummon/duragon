@@ -3,7 +3,7 @@ use std::f32::consts::PI;
 
 use gpui_kit::*;
 
-use super::{color, hover, pressable, r, theme_of, ClickHandler};
+use super::{color, hover, icon, pressable, r, theme_of, ClickHandler, Icon};
 use crate::motion::{tokens, transition_visual, Visual};
 
 /// A solid pill button (spec 4.7, `ui.css:33-36`): height 34, padding 0 16, `ink` fill, `paper` text, 13px.
@@ -38,7 +38,7 @@ pub fn solid_button(
     if let Some(cb) = on_click {
         btn = btn.on_click(move |e, window, cx| cb(e, window, cx));
     }
-    pressable(&id, 0.97, tokens::PRESS, false, btn, window, cx)
+    pressable(&id, 0.97, tokens::PRESS, btn, window, cx)
 }
 
 /// Modal close button (spec 4.7, `CloseButton.svelte`): 30x30, 1px `rule`, radius 8, `shelf` fill, `graphite` X 17px.
@@ -68,11 +68,11 @@ pub fn close_button(
         .bg(bg)
         .cursor_pointer()
         .on_hover(on_hover)
-        .child(svg().path("icons/close.svg").size(r(17.)).text_color(fg));
+        .child(icon(Icon::X, r(17.)).text_color(fg));
     if let Some(cb) = on_click {
         btn = btn.on_click(move |e, window, cx| cb(e, window, cx));
     }
-    pressable(&id, 0.95, tokens::PRESS_CLOSE, false, btn, window, cx)
+    pressable(&id, 0.95, tokens::PRESS_CLOSE, btn, window, cx)
 }
 
 /// Right-aligned shortcut text: 12px `faint`.
@@ -186,5 +186,5 @@ pub fn select_trigger(id: impl Into<ElementId>, label: impl Into<SharedString>, 
         .cursor_pointer()
         .on_hover(on_hover)
         .child(div().flex_1().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().child(label.into()))
-        .child(svg().path("icons/chevron-down.svg").size(r(13.)).flex_none().text_color(chev_color).with_transformation(Transformation::rotate(radians(turn))))
+        .child(icon(Icon::ChevronDown, r(13.)).text_color(chev_color).with_transformation(Transformation::rotate(radians(turn))))
 }

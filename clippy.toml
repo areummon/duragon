@@ -1,6 +1,10 @@
 disallowed-methods = [
     { path = "gpui::AnimationExt::with_animation", reason = "use crate::motion: transition_visual, presence or keyframes, which honour reduced motion" },
     { path = "gpui::AnimationExt::with_animations", reason = "use crate::motion: transition_visual, presence or keyframes, which honour reduced motion" },
+    { path = "gpui::Svg::with_timed_transformation", reason = "use crate::motion: transition_visual, presence or keyframes, which honour reduced motion" },
+    { path = "gpui_base::animation::EffectTransition::new", reason = "use crate::motion: transition_visual, presence or keyframes, which honour reduced motion" },
+    { path = "gpui_base::animation::EffectTransition::apply", reason = "use crate::motion: transition_visual, presence or keyframes, which honour reduced motion" },
+    { path = "gpui_base::animation::cubic_bezier", reason = "use crate::motion::Ease or Bezier (gpui_base::animation::cubic_bezier clamps output to 0..1)" },
     { path = "gpui_base::motion::transition", reason = "use crate::motion::transition_visual or transition_color" },
     { path = "gpui_base::motion::transition_with_status", reason = "use crate::motion::transition_visual or transition_color" },
     { path = "gpui_base::motion::animate_keyframes", reason = "use crate::motion::keyframes" },
@@ -10,10 +14,15 @@ disallowed-methods = [
     { path = "gpui_base::motion::presence::Presence::sample", reason = "use crate::motion::presence" },
     { path = "gpui_base::motion::reveal::MotionReveal::new", reason = "use crate::motion::reveal_box" },
     { path = "gpui_base::motion::keyframes::Keyframes::sample", reason = "use crate::motion::keyframes" },
+    { path = "gpui_base::motion::sequence::Sequence::new", reason = "use crate::motion" },
     { path = "gpui_base::motion::sequence::Sequence::sample", reason = "use crate::motion" },
 ]
 
 disallowed-types = [
+    { path = "gpui::TimedTransformation", reason = "use crate::motion: transition_visual, presence or keyframes, which honour reduced motion" },
+    { path = "gpui_base::animation::EffectTransition", reason = "use crate::motion: transition_visual, presence or keyframes, which honour reduced motion" },
+    { path = "gpui_base::animation::Transition", reason = "deprecated alias of EffectTransition; use crate::motion" },
+    { path = "gpui_base::motion::Spring", reason = "use crate::motion" },
     { path = "gpui_base::motion::TransitionState", reason = "use crate::motion" },
     { path = "gpui_base::motion::presence::Presence", reason = "use crate::motion::presence" },
     { path = "gpui_base::motion::reveal::MotionReveal", reason = "use crate::motion::reveal_box" },
