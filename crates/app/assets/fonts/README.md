@@ -1,6 +1,6 @@
 # Fonts
 
-`static/` holds 16 static TTFs: Newsreader and Instrument Sans, weights 400, 420, 500 and 600, normal and italic.
+`static/` holds 20 static TTFs: Newsreader and Instrument Sans, weights 400, 420, 500, 600 and 700, normal and italic.
 gpui's Linux text system never sets variable font axes, so the weights are instanced ahead of time.
 They are generated, not edited. To regenerate, copy the four `*-latin-wght-*.woff2` files from `node_modules/@fontsource-variable/{newsreader,instrument-sans}/files` (the ones the Tauri app ships) into one directory:
 
