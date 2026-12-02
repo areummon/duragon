@@ -671,6 +671,7 @@ impl TextMeasure {
         } = self;
         let font_size = *font_size;
         let line_height = *line_height;
+        let letter_spacing = text_style.letter_spacing_in_pixels(window.rem_size());
         let wrap_width = if text_style.white_space == WhiteSpace::Normal {
             known_dimensions.width.or(match available_space.width {
                 crate::AvailableSpace::Definite(x) => Some(x),
@@ -724,7 +725,7 @@ impl TextMeasure {
                 )
             } else if let Some(unclipped) = window
                 .text_system()
-                .shape_text(text.clone(), font_size, &runs, None, None)
+                .shape_text_spaced(text.clone(), font_size, &runs, None, None, letter_spacing)
                 .log_err()
                 && unclipped
                     .iter()
@@ -754,12 +755,13 @@ impl TextMeasure {
         // Text that fails to shape is measured as empty.
         let (lines, len) = window
             .text_system()
-            .shape_text(
+            .shape_text_spaced(
                 text,
                 font_size,
                 &runs,
                 wrap_width,            // Wrap if we know the width.
                 text_style.line_clamp, // Limit the number of lines if line_clamp is set.
+                letter_spacing,
             )
             .log_err()
             .map(|lines| (lines, len))
@@ -832,11 +834,9 @@ impl TextLayout {
     ) -> TextMeasure {
         let text_style = window.text_style();
         let font_size = text_style.font_size.to_pixels(window.rem_size());
-        let line_height = window.pixel_snap(
-            text_style
-                .line_height
-                .to_pixels(font_size.into(), window.rem_size()),
-        );
+        let line_height = text_style
+            .line_height
+            .to_pixels(font_size.into(), window.rem_size());
 
         let runs = if let Some(runs) = runs {
             runs

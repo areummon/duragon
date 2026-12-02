@@ -541,9 +541,46 @@ impl LineWrapper {
     }
 
     /// The byte offsets in `text` at which a line break is allowed.
+    ///
+    /// This follows WebKit, so wrapped text matches what the Tauri app drew. Between two
+    /// printable ASCII characters WebKit does not use UAX #14: it looks the pair up in a table
+    /// (see [`ascii_break_after`]). It breaks after `-` and not after `/`. Everything else,
+    /// including spaces, CJK and emoji, keeps the UAX #14 result from ICU.
     pub(crate) fn break_indices(text: &str) -> impl Iterator<Item = usize> {
-        icu_segmenter::LineSegmenter::new_for_non_complex_scripts(Default::default())
+        let mut uax14 = icu_segmenter::LineSegmenter::new_for_non_complex_scripts(Default::default())
             .segment_str(text)
+            .peekable();
+        let mut chars = text.char_indices().peekable();
+        let mut before_last = None;
+        let mut last = None;
+        let mut finished = false;
+        iter::from_fn(move || {
+            while !finished {
+                let (ix, next) = match chars.next() {
+                    Some((ix, c)) => (ix, Some(c)),
+                    None => {
+                        finished = true;
+                        (text.len(), None)
+                    }
+                };
+                while uax14.next_if(|break_ix| *break_ix < ix).is_some() {}
+                let uax14_break = uax14.next_if_eq(&ix).is_some();
+                let is_break = match (last, next) {
+                    (Some(last), Some(next)) if is_ascii_graphic(last) && is_ascii_graphic(next) => {
+                        ascii_break_after(before_last, last, next)
+                    }
+                    _ => uax14_break,
+                };
+                if let Some(next) = next {
+                    before_last = last;
+                    last = Some(next);
+                }
+                if is_break {
+                    return Some(ix);
+                }
+            }
+            None
+        })
     }
 
     #[inline(always)]
@@ -580,6 +617,33 @@ fn width_for_char(
         let width = text_system.layout_width(font_id, font_size, c);
         char_widths.other.insert(c, width);
         width
+    }
+}
+
+fn is_ascii_graphic(c: char) -> bool {
+    c.is_ascii_graphic()
+}
+
+/// Whether WebKit allows a line break between two printable ASCII characters `ch` and
+/// `next`, with `before` the character before `ch`. Measured on WebKitGTK 2.54 by wrapping
+/// every ASCII pair in a 1px column. It is WebKit's `asciiLineBreakTable` plus its rule that
+/// `-` before a digit breaks only after an alphanumeric (`ABCD-1234`, not `x = -1`).
+///
+/// - After `-`: always, except before `,` and `.`.
+/// - After `?`: before anything but `!"'),./:;?]}`.
+/// - After `!"#%&)*+,.:;=>\]|}~`: only before an opening `(`, `<`, `[` or `{`.
+/// - After letters, digits and `$'(/@^_\`<[{`: never.
+pub(crate) fn ascii_break_after(before: Option<char>, ch: char, next: char) -> bool {
+    match ch {
+        '-' if next.is_ascii_digit() => before.is_some_and(|c| c.is_ascii_alphanumeric()),
+        '-' => !matches!(next, ',' | '.'),
+        '?' => !matches!(
+            next,
+            '!' | '"' | '\'' | ')' | ',' | '.' | '/' | ':' | ';' | '?' | ']' | '}'
+        ),
+        '!' | '"' | '#' | '%' | '&' | ')' | '*' | '+' | ',' | '.' | ':' | ';' | '=' | '>'
+        | '\\' | ']' | '|' | '}' | '~' => matches!(next, '(' | '<' | '[' | '{'),
+        _ => false,
     }
 }
 
@@ -1113,7 +1177,9 @@ mod tests {
         let mut wrapper = build_wrapper();
         for (text, fitting_prefix, expected_index) in [
             ("aaa required!", "aaa required", 4),
-            ("aaa foo/bar", "aaa foo/", 8),
+            ("aaa foo/bar", "aaa foo", 4),
+            ("aaa foo-bar", "aaa foo-", 8),
+            ("aaa sand-1000", "aaa sand-", 8),
             ("aaa (hello)", "aaa (hello", 4),
             ("aaa αβγδε", "aaa αβγδ", 4),
             ("aaa a\u{a0}b", "aaa a\u{a0}", 4),

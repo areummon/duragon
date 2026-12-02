@@ -454,6 +454,11 @@ pub struct TextStyle {
     /// The line height to use, in pixels or fractions
     pub line_height: DefiniteLength,
 
+    /// Extra space added after every character, in pixels, rems, or as a fraction of the
+    /// font size (`relative(-0.004)` is CSS `-0.004em`). As in CSS, the last character of a
+    /// line gets it too. A text element applies one value to all of its text.
+    pub letter_spacing: DefiniteLength,
+
     /// The font weight, e.g. bold
     pub font_weight: FontWeight,
 
@@ -492,6 +497,7 @@ impl Default for TextStyle {
             font_fallbacks: None,
             font_size: rems(1.).into(),
             line_height: phi(),
+            letter_spacing: px(0.).into(),
             font_weight: FontWeight::default(),
             font_style: FontStyle::default(),
             background_color: None,
@@ -550,9 +556,15 @@ impl TextStyle {
         }
     }
 
-    /// Returns the rounded line height in pixels.
+    /// Returns the line height in pixels. It is not rounded: a line height of 1.35 at 16px is 21.6px.
     pub fn line_height_in_pixels(&self, rem_size: Pixels) -> Pixels {
-        self.line_height.to_pixels(self.font_size, rem_size).round()
+        self.line_height.to_pixels(self.font_size, rem_size)
+    }
+
+    /// Returns the letter spacing in pixels.
+    pub fn letter_spacing_in_pixels(&self, rem_size: Pixels) -> Pixels {
+        let font_size = self.font_size.to_pixels(rem_size);
+        self.letter_spacing.to_pixels(font_size.into(), rem_size)
     }
 
     /// Convert this text style into a [`TextRun`], for the given length of the text.
