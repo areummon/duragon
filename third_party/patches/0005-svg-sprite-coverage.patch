@@ -1,6 +1,5 @@
-diff -ruN b/gpui-pre/src/platform.rs c/gpui-pre/src/platform.rs
---- b/gpui-pre/src/platform.rs	2026-12-02 08:31:03.201004884 -0600
-+++ c/gpui-pre/src/platform.rs	2026-12-02 08:31:03.205643758 -0600
+--- a/gpui-pre/src/platform.rs
++++ b/gpui-pre/src/platform.rs
 @@ -2087,12 +2087,18 @@
      pub texture_id: AtlasTextureId,
      /// The unique ID of this tile within its texture.
@@ -21,11 +20,27 @@ diff -ruN b/gpui-pre/src/platform.rs c/gpui-pre/src/platform.rs
  #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
  #[repr(C)]
  #[expect(missing_docs)]
-diff -ruN b/gpui-pre/src/window.rs c/gpui-pre/src/window.rs
---- b/gpui-pre/src/window.rs	2026-12-02 08:31:03.217282541 -0600
-+++ c/gpui-pre/src/window.rs	2026-12-02 08:31:03.221066463 -0600
-@@ -5529,7 +5529,7 @@
-             }),
+--- a/gpui-pre/src/window.rs
++++ b/gpui-pre/src/window.rs
+@@ -19,7 +19,7 @@
+     PathHash, Pixels, PlatformAtlas, PlatformDisplay, PlatformInput, PlatformInputHandler,
+     PlatformWindow, Point, PolychromeSprite, Priority, PromptButton, PromptLevel, Quad, Render,
+     RenderGlyphParams, RenderImage, RenderImageParams, RenderSvgParams, Replay, ResizeEdge,
+-    SMOOTH_SVG_SCALE_FACTOR, SUBPIXEL_VARIANTS_X, SUBPIXEL_VARIANTS_Y, ScaledPixels, Scene, Shadow,
++    SUBPIXEL_VARIANTS_X, SUBPIXEL_VARIANTS_Y, ScaledPixels, Scene, Shadow,
+     SharedString, Size, SpriteAnimation, SpriteAnimationId, StrikethroughStyle, Style,
+     SubpixelSprite, Subscription, SystemWindowTab, SystemWindowTabController, TabStopMap, Task,
+     TextInputConfiguration, TextInputStateChange, TextRenderingMode, TextStyle,
+@@ -5524,12 +5524,12 @@
+ 
+         let params = RenderSvgParams {
+             path,
+-            size: bounds.size.map(|pixels| {
+-                DevicePixels::from((pixels.0 * SMOOTH_SVG_SCALE_FACTOR).ceil() as i32)
+-            }),
++            size: bounds
++                .size
++                .map(|pixels| DevicePixels::from(pixels.0.ceil() as i32)),
          };
  
 -        let Some(tile) =
@@ -33,7 +48,7 @@ diff -ruN b/gpui-pre/src/window.rs c/gpui-pre/src/window.rs
              self.sprite_atlas
                  .get_or_insert_with(params.clone().into(), &mut || {
                      let Some((size, bytes)) = cx.svg_renderer.render_alpha_mask(&params, data)?
-@@ -5541,6 +5541,9 @@
+@@ -5541,17 +5541,20 @@
          else {
              return Ok(());
          };
@@ -43,9 +58,22 @@ diff -ruN b/gpui-pre/src/window.rs c/gpui-pre/src/window.rs
          let content_mask = self.snapped_content_mask();
          let svg_bounds = Bounds {
              origin: bounds.center()
-diff -ruN b/gpui-pre-wgpu/src/shaders.wgsl c/gpui-pre-wgpu/src/shaders.wgsl
---- b/gpui-pre-wgpu/src/shaders.wgsl	2026-12-02 08:31:03.183233236 -0600
-+++ c/gpui-pre-wgpu/src/shaders.wgsl	2026-12-02 08:31:03.187967338 -0600
+                 - Point::new(
+-                    ScaledPixels(tile.bounds.size.width.0 as f32 / SMOOTH_SVG_SCALE_FACTOR / 2.),
+-                    ScaledPixels(tile.bounds.size.height.0 as f32 / SMOOTH_SVG_SCALE_FACTOR / 2.),
++                    ScaledPixels(tile.bounds.size.width.0 as f32 / 2.),
++                    ScaledPixels(tile.bounds.size.height.0 as f32 / 2.),
+                 ),
+             size: tile
+                 .bounds
+                 .size
+-                .map(|value| ScaledPixels(value.0 as f32 / SMOOTH_SVG_SCALE_FACTOR)),
++                .map(|value| ScaledPixels(value.0 as f32)),
+         };
+         let final_bounds = svg_bounds
+             .map_origin(|value| ScaledPixels(round_half_toward_zero(value.0)))
+--- a/gpui-pre-wgpu/src/shaders.wgsl
++++ b/gpui-pre-wgpu/src/shaders.wgsl
 @@ -1379,6 +1379,7 @@
      @builtin(position) position: vec4<f32>,
      @location(0) tile_position: vec2<f32>,
