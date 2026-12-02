@@ -187,6 +187,19 @@ pub fn sheet(id: impl Into<ElementId>, open: bool, Drawer { side, width, slide }
 /// optional action pill with 0.97 press scale (160ms `ease-step`, none under reduced motion). Enters and leaves
 /// with `rise` y 6, 200ms.
 pub fn toast(id: impl Into<ElementId>, shown: bool, text: impl Into<SharedString>, action: Option<SharedString>, window: &mut Window, cx: &mut App) -> Option<AnyElement> {
+    toast_with_action(id, shown, text, action, None, window, cx)
+}
+
+/// Interactive toast with an action callback on its pill button.
+pub fn toast_with_action(
+    id: impl Into<ElementId>,
+    shown: bool,
+    text: impl Into<SharedString>,
+    action: Option<SharedString>,
+    on_action: Option<ClickHandler>,
+    window: &mut Window,
+    cx: &mut App,
+) -> Option<AnyElement> {
     let id: ElementId = id.into();
     let t = theme_of(cx);
     let v = presence((id.clone(), "presence"), shown, Enter::Rise { y: 6.0, scale: 1.0, ms: 200 }, window, cx)?;
@@ -205,7 +218,7 @@ pub fn toast(id: impl Into<ElementId>, shown: bool, text: impl Into<SharedString
         .child(div().child(text.into()));
     if let Some(label) = action {
         let action_id: ElementId = (id.clone(), "action").into();
-        let pill = div()
+        let mut pill = div()
             .id(action_id.clone())
             .flex()
             .flex_none()
@@ -218,6 +231,9 @@ pub fn toast(id: impl Into<ElementId>, shown: bool, text: impl Into<SharedString
             .text_size(r(13.))
             .cursor_pointer()
             .child(label);
+        if let Some(cb) = on_action {
+            pill = pill.on_click(move |e, window, cx| cb(e, window, cx));
+        }
         body = body.child(pressable(&action_id, 0.97, tokens::PRESS, pill, window, cx));
     }
     Some(body.visual((id, "visual"), v))
