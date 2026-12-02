@@ -772,3 +772,379 @@ pub fn textblocks_between(doc: &Node, from: Pos, to: Pos) -> Vec<(Pos, Node)> {
     out
 }
 
+// ----- enter, hard break, select all, navigation, word delete -----
+
+/// Enter key: title jumps to first body block, code block inserts newline, list item splits or lifts,
+/// otherwise splits the current block.
+pub fn enter(state: &EditorState, time_ms: u64) -> Cmd {
+    let doc = &state.doc;
+    let sel = state.selection;
+    if let Ok(from) = doc.resolve(sel.from(doc)) {
+        match from.parent().ty().kind() {
+            Kind::Title => {
+                let target = crate::state::near_at(doc, Pos::new(doc.child(0).size()), 1);
+                return run(state, Origin::Input, time_ms, |tr| {
+                    tr.set_selection(target);
+                    true
+                });
+            }
+            Kind::CodeBlock => {
+                return run(state, Origin::Input, time_ms, |tr| tr.insert_text("\n", None).is_ok());
+            }
+            _ => {}
+        }
+        // Inside a list item: lift if empty at end, otherwise split list item.
+        if from.depth() >= 2 && from.node(from.depth() - 1).ty().kind() == Kind::ListItem {
+            let grand = from.node(from.depth() - 1);
+            if sel.is_empty(doc) && from.parent().content_size() == 0 && grand.child_count() == from.index_after(from.depth() - 1) {
+                let lifted = lift_list_item(state, time_ms);
+                if lifted.handled {
+                    return lifted;
+                }
+            }
+            let split = split_list_item(state, time_ms);
+            if split.handled {
+                return split;
+            }
+        }
+    }
+    split_block(state, time_ms)
+}
+
+/// Shift+Enter: inserts a `hardBreak` inline node (or `\n` in code blocks; no-op in title).
+pub fn hard_break(state: &EditorState, time_ms: u64) -> Cmd {
+    let doc = &state.doc;
+    let sel = state.selection;
+    let Ok(from) = doc.resolve(sel.from(doc)) else { return Outcome::nothing() };
+    match from.parent().ty().kind() {
+        Kind::Title => return Outcome { handled: true, tr: None },
+        Kind::CodeBlock => return run(state, Origin::Input, time_ms, |tr| tr.insert_text("\n", None).is_ok()),
+        _ => {}
+    }
+    run(state, Origin::Input, time_ms, |tr| {
+        let marks = tr.stored_marks().or_else(|| tr.doc().resolve(tr.selection().from(tr.doc())).ok().map(|r| r.marks()));
+        let (f, t) = (tr.selection().from(tr.doc()), tr.selection().to(tr.doc()));
+        if tr.replace_with(f, t, vec![Node::leaf(NodeType::HardBreak)]).is_err() {
+            return false;
+        }
+        let after = Pos::new(f.get() + 1);
+        tr.set_selection(Selection::cursor(after));
+        if let Some(m) = marks {
+            tr.ensure_marks(&m);
+        }
+        true
+    })
+}
+
+/// Mod+A: selects the whole document.
+pub fn select_all(state: &EditorState, time_ms: u64) -> Cmd {
+    run(state, Origin::Command, time_ms, |tr| {
+        tr.set_selection(Selection::All);
+        true
+    })
+}
+
+/// All textblocks in document order as `(content_start, content_end)`.
+fn all_textblock_ranges(doc: &Node) -> Vec<(Pos, Pos)> {
+    let mut out = Vec::new();
+    doc.nodes_between(0, doc.content_size(), &mut |node, pos, _, _| {
+        if node.is_textblock() {
+            out.push((Pos::new(pos + 1), Pos::new(pos + 1 + node.content_size())));
+            return false;
+        }
+        true
+    });
+    out
+}
+
+/// Moves `pos` by one character (or inline atom) in `dir` (`-1` left, `+1` right), crossing textblocks.
+pub fn step_char_pos(doc: &Node, pos: Pos, dir: i32) -> Pos {
+    let Ok(r) = doc.resolve(pos) else { return pos };
+    if dir < 0 {
+        if r.parent_offset > 0 {
+            let len = r
+                .node_before()
+                .map_or(1, |n| n.text().and_then(|t| t.chars().next_back()).map_or(n.size(), |c| c.len_utf8() as u32));
+            return Pos::new(pos.get().saturating_sub(len));
+        }
+        let ranges = all_textblock_ranges(doc);
+        if let Some(idx) = ranges.iter().position(|&(s, e)| pos >= s && pos <= e) {
+            if idx > 0 {
+                return ranges[idx - 1].1;
+            }
+        }
+        pos
+    } else {
+        if r.parent_offset < r.parent().content_size() {
+            let len = r
+                .node_after()
+                .map_or(1, |n| n.text().and_then(|t| t.chars().next()).map_or(n.size(), |c| c.len_utf8() as u32));
+            return Pos::new(pos.get() + len);
+        }
+        let ranges = all_textblock_ranges(doc);
+        if let Some(idx) = ranges.iter().position(|&(s, e)| pos >= s && pos <= e) {
+            if idx + 1 < ranges.len() {
+                return ranges[idx + 1].0;
+            }
+        }
+        pos
+    }
+}
+
+pub fn move_char(state: &EditorState, dir: i32, extend: bool) -> Selection {
+    let doc = &state.doc;
+    let sel = state.selection;
+    if !extend && !sel.is_empty(doc) {
+        return Selection::cursor(if dir < 0 { sel.from(doc) } else { sel.to(doc) });
+    }
+    let head = sel.head(doc);
+    let next = step_char_pos(doc, head, dir);
+    if extend {
+        Selection::new(sel.anchor(), next)
+    } else {
+        Selection::cursor(next)
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum CharClass {
+    Space,
+    Word,
+    Punct,
+}
+
+fn char_class(c: char) -> CharClass {
+    if c.is_whitespace() {
+        CharClass::Space
+    } else if c.is_alphanumeric() || c == '_' {
+        CharClass::Word
+    } else {
+        CharClass::Punct
+    }
+}
+
+/// Extracts `(text, pos_for_byte)` for a textblock starting at `start`. Inline atoms become `\u{FFFC}` (3 bytes, 1 doc pos).
+fn textblock_linear(node: &Node, start: Pos) -> (String, Vec<(usize, Pos)>) {
+    let mut s = String::new();
+    let mut map = Vec::new();
+    let mut p = start.get();
+    for c in node.children() {
+        if let Some(t) = c.text() {
+            for (bi, ch) in t.char_indices() {
+                map.push((s.len(), Pos::new(p + bi as u32)));
+                s.push(ch);
+            }
+            p += t.len() as u32;
+        } else {
+            map.push((s.len(), Pos::new(p)));
+            s.push('\u{FFFC}');
+            p += c.size();
+        }
+    }
+    map.push((s.len(), Pos::new(p)));
+    (s, map)
+}
+
+fn byte_for_pos(map: &[(usize, Pos)], pos: Pos) -> usize {
+    match map.binary_search_by_key(&pos, |&(_, p)| p) {
+        Ok(i) => map[i].0,
+        Err(i) => map.get(i).or_else(|| map.last()).map_or(0, |&(b, _)| b),
+    }
+}
+
+fn pos_for_byte(map: &[(usize, Pos)], byte: usize) -> Pos {
+    match map.binary_search_by_key(&byte, |&(b, _)| b) {
+        Ok(i) => map[i].1,
+        Err(i) => map.get(i).or_else(|| map.last()).map_or(Pos::new(0), |&(_, p)| p),
+    }
+}
+
+/// Moves `pos` by one word in `dir` (`-1` left, `+1` right), crossing textblocks when at block edges.
+pub fn step_word_pos(doc: &Node, pos: Pos, dir: i32) -> Pos {
+    let Ok(r) = doc.resolve(pos) else { return pos };
+    let block_start = Pos::new(r.start(r.depth()));
+    let (text, map) = textblock_linear(r.parent(), block_start);
+    let byte = byte_for_pos(&map, pos);
+
+    if dir < 0 {
+        if byte == 0 {
+            return step_char_pos(doc, pos, -1);
+        }
+        let mut chars: Vec<(usize, char)> = text[..byte].char_indices().collect();
+        while let Some(&(_, c)) = chars.last() {
+            if char_class(c) == CharClass::Space {
+                chars.pop();
+            } else {
+                break;
+            }
+        }
+        if let Some(&(_, last)) = chars.last() {
+            let cls = char_class(last);
+            while let Some(&(_, c)) = chars.last() {
+                if char_class(c) == cls {
+                    chars.pop();
+                } else {
+                    break;
+                }
+            }
+        }
+        let target_byte = chars.last().map_or(0, |&(i, c)| i + c.len_utf8());
+        pos_for_byte(&map, target_byte)
+    } else {
+        if byte >= text.len() {
+            return step_char_pos(doc, pos, 1);
+        }
+        let mut iter = text[byte..].char_indices().peekable();
+        while let Some(&(_, c)) = iter.peek() {
+            if char_class(c) == CharClass::Space {
+                iter.next();
+            } else {
+                break;
+            }
+        }
+        if let Some(&(_, first)) = iter.peek() {
+            let cls = char_class(first);
+            while let Some(&(_, c)) = iter.peek() {
+                if char_class(c) == cls {
+                    iter.next();
+                } else {
+                    break;
+                }
+            }
+        }
+        let target_byte = iter.peek().map_or(text.len(), |&(i, _)| byte + i);
+        pos_for_byte(&map, target_byte)
+    }
+}
+
+pub fn move_word(state: &EditorState, dir: i32, extend: bool) -> Selection {
+    let doc = &state.doc;
+    let sel = state.selection;
+    let head = sel.head(doc);
+    let next = step_word_pos(doc, head, dir);
+    if extend {
+        Selection::new(sel.anchor(), next)
+    } else {
+        Selection::cursor(next)
+    }
+}
+
+pub fn move_block_edge(state: &EditorState, end: bool, extend: bool) -> Selection {
+    let doc = &state.doc;
+    let sel = state.selection;
+    let head = sel.head(doc);
+    let target = match doc.resolve(head) {
+        Ok(r) => {
+            if end {
+                Pos::new(r.end(r.depth()))
+            } else {
+                Pos::new(r.start(r.depth()))
+            }
+        }
+        Err(_) => head,
+    };
+    if extend {
+        Selection::new(sel.anchor(), target)
+    } else {
+        Selection::cursor(target)
+    }
+}
+
+pub fn move_doc_edge(state: &EditorState, end: bool, extend: bool) -> Selection {
+    let doc = &state.doc;
+    let sel = state.selection;
+    let target = if end { crate::state::at_end(doc).head(doc) } else { at_start(doc).head(doc) };
+    if extend {
+        Selection::new(sel.anchor(), target)
+    } else {
+        Selection::cursor(target)
+    }
+}
+
+/// Deletes one word backward (`dir < 0`) or forward (`dir > 0`), or deletes the selection if non-empty.
+pub fn delete_word(state: &EditorState, dir: i32, time_ms: u64) -> Cmd {
+    let doc = &state.doc;
+    let sel = state.selection;
+    if !sel.is_empty(doc) {
+        return delete_selection(state, time_ms);
+    }
+    let Some(pos) = sel.cursor_pos() else { return Outcome::nothing() };
+    let Ok(r) = doc.resolve(pos) else { return Outcome::nothing() };
+    // At block edge, delegate to normal Backspace/Delete so title and last-line guards hold.
+    if (dir < 0 && r.parent_offset == 0) || (dir > 0 && r.parent_offset == r.parent().content_size()) {
+        return key(state, if dir < 0 { Key::Backspace } else { Key::Delete }, time_ms);
+    }
+    let target = step_word_pos(doc, pos, dir);
+    let (from, to) = if dir < 0 { (target, pos) } else { (pos, target) };
+    if from == to {
+        return Outcome::nothing();
+    }
+    run(state, Origin::Input, time_ms, |tr| tr.delete(from, to).is_ok())
+}
+
+/// Word range around `pos` within its textblock (for double-click selection).
+pub fn word_range_at(doc: &Node, pos: Pos) -> (Pos, Pos) {
+    let Ok(r) = doc.resolve(pos) else { return (pos, pos) };
+    let block_start = Pos::new(r.start(r.depth()));
+    let (text, map) = textblock_linear(r.parent(), block_start);
+    if text.is_empty() {
+        return (pos, pos);
+    }
+    let byte = byte_for_pos(&map, pos);
+    // Pick the char at `byte`, or immediately before `byte` if at end of text.
+    let (anchor_byte, anchor_char) = if byte < text.len() {
+        (byte, text[byte..].chars().next().unwrap())
+    } else {
+        let (i, c) = text.char_indices().next_back().unwrap();
+        (i, c)
+    };
+    let cls = char_class(anchor_char);
+    let mut start_byte = anchor_byte;
+    for (i, c) in text[..anchor_byte].char_indices().rev() {
+        if char_class(c) == cls {
+            start_byte = i;
+        } else {
+            break;
+        }
+    }
+    let mut end_byte = anchor_byte + anchor_char.len_utf8();
+    for (rel, c) in text[end_byte..].char_indices() {
+        if char_class(c) == cls {
+            end_byte = anchor_byte + anchor_char.len_utf8() + rel + c.len_utf8();
+        } else {
+            break;
+        }
+    }
+    (pos_for_byte(&map, start_byte), pos_for_byte(&map, end_byte))
+}
+
+/// Content range of the textblock containing `pos` (for triple-click selection).
+pub fn block_range_at(doc: &Node, pos: Pos) -> (Pos, Pos) {
+    match doc.resolve(pos) {
+        Ok(r) => (Pos::new(r.start(r.depth())), Pos::new(r.end(r.depth()))),
+        Err(_) => (pos, pos),
+    }
+}
+
+/// Content range of the title block.
+pub fn title_range(doc: &Node) -> (Pos, Pos) {
+    let title = doc.child(0);
+    (Pos::new(1), Pos::new(1 + title.content_size()))
+}
+
+/// Initial selection on opening a note (spec 7.3 Autofocus):
+/// - `select_title`: selects the title text (new note / sidebar Rename).
+/// - untitled note: caret at title start (`Pos(1)`).
+/// - titled note: caret at the end of the document.
+pub fn autofocus_selection(doc: &Node, select_title: bool) -> Selection {
+    let (t_start, t_end) = title_range(doc);
+    if select_title {
+        Selection::new(t_start, t_end)
+    } else if t_start == t_end {
+        Selection::cursor(t_start)
+    } else {
+        crate::state::at_end(doc)
+    }
+}
+
+

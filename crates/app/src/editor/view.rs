@@ -1,25 +1,60 @@
-//! `NoteEditor`: a note's document, read only. Only the blocks in view plus an overscan are projected and rendered: with
-//! 2,000 blocks all rendered a frame took 43 ms, with 16 it took 1.1 ms (editor-host spike). Everything above and below
-//! is a height the view remembers or, before the block has been drawn, estimates.
+//! `NoteEditor`: the interactive note document view.
+//!
+//! Only the blocks in view plus an overscan are projected and rendered. Selection, mouse
+//! interaction (click, drag, shift-click, double/triple click), caret blink (530ms timer with
+//! zero idle animation frames), keyboard actions, clipboard, IME (`ime.rs`), and 600ms debounced
+//! saving via `Saves` all flow through `NoteEditor::dispatch`.
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
+use std::ops::Range;
 use std::rc::Rc;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use duragon_editor::{BlockKey, EditorState, Node, Pos};
+use duragon_editor::clipboard::{self, Copied};
+use duragon_editor::commands::{self, Key};
+use duragon_editor::{to_saved_json, BlockKey, EditorState, Mark, Node, Pos, Selection, Transaction};
 use gpui_kit::base::text::editor_host::{FlowPosition, RenderContext};
 use gpui_kit::base::text::TextViewStyle;
 use gpui_kit::*;
 
+use super::bindings;
 use super::element::{EditorElement, LeafInfo};
 use super::geometry::FrameGeometry;
 use super::layout::{estimate, gap, Ctx, ITEM_GAP};
 use super::project::{heading_metrics, Container, Leaf, Projected, Projection, Style, TextRole, TITLE_SIZE};
+use crate::state::saves::{SaveDoc, SAVE_DEBOUNCE_MS};
+use crate::state::Models;
 use crate::theme::{theme, Theme};
 
 /// How far past the viewport blocks are rendered, so a scroll does not show unrendered space.
 const OVERSCAN: f32 = 300.0;
+
+/// Caret blink half-period in milliseconds (standard 530ms).
+pub const CARET_BLINK_MS: u64 = 530;
+
+/// Events emitted by `NoteEditor` for cross-entity reactions (threads collapse, speech interrupt).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum EditorEvent {
+    Typed,
+    Changed,
+    SelectionChanged,
+}
+
+impl EventEmitter<EditorEvent> for NoteEditor {}
+
+/// Internal clipboard cache holding the last copied ProseMirror slice across note switches.
+#[derive(Default)]
+pub struct EditorClipboard(pub Option<Copied>);
+
+impl Global for EditorClipboard {}
+
+#[derive(Clone, Copy, Debug)]
+enum DragMode {
+    Char,
+    Word(Pos, Pos),
+    Block(Pos, Pos),
+}
 
 /// What a test or a benchmark can read about the last frame.
 #[derive(Default, Clone, Debug)]
@@ -37,9 +72,10 @@ pub struct BlockRange {
 }
 
 pub struct NoteEditor {
-    state: EditorState,
+    note_id: Option<String>,
+    pub(crate) state: EditorState,
     projection: Projection,
-    geometry: Rc<RefCell<FrameGeometry>>,
+    pub(crate) geometry: Rc<RefCell<FrameGeometry>>,
     heights: HashMap<BlockKey, f32>,
     estimates: HashMap<BlockKey, ((u32, u32), f32)>,
     /// Per-code-block horizontal scroll handles, keyed by leaf key.
@@ -51,6 +87,8 @@ pub struct NoteEditor {
     scroll_y: f32,
     /// When embedded inside `Page`'s scroll container, `Page` owns scrolling and this view sizes to `total`.
     embedded: bool,
+    /// V7 scroll-anchoring delta for embedded mode: `Page` consumes and applies this to its scroll handle.
+    page_scroll_delta: Cell<f32>,
     /// Below the last block, so the end of a note can scroll up to the middle of the screen (spec 1.6: 34vh).
     pad_bottom_vh: f32,
     /// Draw every block, for the benchmark that shows what virtualization saves.
@@ -58,12 +96,49 @@ pub struct NoteEditor {
     render_context: Option<(Arc<Theme>, RenderContext)>,
     last_doc: Option<Node>,
     pub stats: Rc<RefCell<Stats>>,
+
+    // --- E3 editing state ---
+    focus: FocusHandle,
+    needs_focus: bool,
+    pub(crate) marked_range: Option<Range<Pos>>,
+    pub(crate) composition_id: i64,
+    goal_x: Option<Pixels>,
+    dragging: Option<DragMode>,
+    caret_visible: bool,
+    blink_task: Option<Task<()>>,
+    was_focused: bool,
+    epoch: Instant,
+    dirty: bool,
+    save_debounce: Option<Task<()>>,
+    pending_scroll_caret: Cell<bool>,
+    caret_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
+}
+
+impl Focusable for NoteEditor {
+    fn focus_handle(&self, _cx: &App) -> FocusHandle {
+        self.focus.clone()
+    }
 }
 
 impl NoteEditor {
-    pub fn new(doc: Node) -> Self {
+    pub fn new(doc: Node, cx: &mut Context<Self>) -> Self {
+        let selection = commands::autofocus_selection(&doc, false);
+        Self::with_selection(None, doc, selection, cx)
+    }
+
+    pub fn for_note(note_id: String, doc: Node, select_title: bool, cx: &mut Context<Self>) -> Self {
+        let selection = commands::autofocus_selection(&doc, select_title);
+        let mut editor = Self::with_selection(Some(note_id), doc, selection, cx);
+        editor.embedded = true;
+        editor.needs_focus = true;
+        editor
+    }
+
+    fn with_selection(note_id: Option<String>, doc: Node, selection: Selection, cx: &mut Context<Self>) -> Self {
+        let focus = cx.focus_handle();
         Self {
-            state: EditorState::new(doc),
+            note_id,
+            state: EditorState::load(doc, selection),
             projection: Projection::default(),
             geometry: Rc::default(),
             heights: HashMap::new(),
@@ -74,17 +149,80 @@ impl NoteEditor {
             viewport: Rc::default(),
             scroll_y: 0.0,
             embedded: false,
+            page_scroll_delta: Cell::new(0.0),
             pad_bottom_vh: 0.0,
             render_all: false,
             render_context: None,
             last_doc: None,
             stats: Rc::default(),
+            focus,
+            needs_focus: false,
+            marked_range: None,
+            composition_id: 0,
+            goal_x: None,
+            dragging: None,
+            caret_visible: true,
+            blink_task: None,
+            was_focused: false,
+            epoch: Instant::now(),
+            dirty: false,
+            save_debounce: None,
+            pending_scroll_caret: Cell::new(false),
+            caret_bounds: Rc::default(),
         }
     }
 
     pub fn embedded(mut self) -> Self {
         self.embedded = true;
         self
+    }
+
+    pub fn note_id(&self) -> Option<&str> {
+        self.note_id.as_deref()
+    }
+
+    pub fn is_dirty(&self) -> bool {
+        self.dirty
+    }
+
+    pub fn marked_range(&self) -> Option<Range<Pos>> {
+        self.marked_range.clone()
+    }
+
+    pub fn caret_visible(&self) -> bool {
+        self.caret_visible
+    }
+
+    pub fn take_needs_focus(&mut self) -> bool {
+        std::mem::take(&mut self.needs_focus)
+    }
+
+    pub fn request_focus(&mut self) {
+        self.needs_focus = true;
+    }
+
+    pub fn select_title(&mut self, cx: &mut Context<Self>) {
+        let (start, end) = commands::title_range(&self.state.doc);
+        let mut tr = self.state.tr(duragon_editor::Origin::Command, self.now_ms());
+        tr.set_selection(Selection::new(start, end));
+        self.dispatch(tr, cx);
+        self.needs_focus = true;
+    }
+
+    /// Consumes any accumulated V7 scroll-anchoring delta for `Page` in embedded mode.
+    pub fn take_page_scroll_delta(&self) -> f32 {
+        self.page_scroll_delta.replace(0.0)
+    }
+
+    /// Consumes the latest measured caret bounds when scroll-into-view was requested.
+    pub fn take_caret_scroll_bounds(&self) -> Option<Bounds<Pixels>> {
+        if self.pending_scroll_caret.get() {
+            if let Some(b) = self.caret_bounds.take() {
+                self.pending_scroll_caret.set(false);
+                return Some(b);
+            }
+        }
+        None
     }
 
     pub fn code_scroll(&self, leaf_key: u64) -> Option<ScrollHandle> {
@@ -130,6 +268,320 @@ impl NoteEditor {
         self
     }
 
+    pub(crate) fn now_ms(&self) -> u64 {
+        self.epoch.elapsed().as_millis() as u64
+    }
+
+    /// The single mutation path: applies `tx`, updates selection/blink/scroll, emits events,
+    /// and schedules a 600ms debounced save via `Saves`.
+    pub fn dispatch(&mut self, tx: Transaction, cx: &mut Context<Self>) {
+        let applied = self.state.apply(tx);
+        self.state = applied.state;
+        self.goal_x = None;
+        self.pending_scroll_caret.set(true);
+        self.reset_blink(cx);
+        if applied.doc_changed {
+            self.dirty = true;
+            self.schedule_save(cx);
+            cx.emit(EditorEvent::Changed);
+            if applied.typing {
+                cx.emit(EditorEvent::Typed);
+            }
+        } else {
+            cx.emit(EditorEvent::SelectionChanged);
+        }
+        cx.notify();
+    }
+
+    fn set_selection(&mut self, sel: Selection, keep_goal_x: bool, cx: &mut Context<Self>) {
+        if sel == self.state.selection {
+            return;
+        }
+        let saved_goal = if keep_goal_x { self.goal_x } else { None };
+        let mut tr = self.state.tr(duragon_editor::Origin::Command, self.now_ms());
+        tr.set_selection(sel);
+        self.dispatch(tr, cx);
+        self.goal_x = saved_goal;
+    }
+
+    fn build_save_doc(&self) -> SaveDoc {
+        let saved = to_saved_json(&self.state.doc);
+        let blocks = duragon_core::doc::blocks(&saved);
+        let title = blocks.first().map(|b| b.text.clone()).unwrap_or_default();
+        let plain = blocks.into_iter().map(|b| b.text).collect::<Vec<_>>().join("\n");
+        let json = serde_json::to_string(&saved).unwrap_or_else(|_| "{}".into());
+        SaveDoc { title, json, plain }
+    }
+
+    fn schedule_save(&mut self, cx: &mut Context<Self>) {
+        if self.note_id.is_none() || cx.try_global::<Models>().is_none() {
+            return;
+        }
+        self.save_debounce = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(Duration::from_millis(SAVE_DEBOUNCE_MS)).await;
+            let _ = this.update(cx, |editor, cx| {
+                editor.commit_save(cx);
+            });
+        }));
+    }
+
+    fn commit_save(&mut self, cx: &mut Context<Self>) {
+        self.save_debounce = None;
+        if !self.dirty {
+            return;
+        }
+        let Some(note_id) = self.note_id.clone() else { return };
+        if cx.try_global::<Models>().is_none() {
+            return;
+        }
+        self.dirty = false;
+        let doc = self.build_save_doc();
+        Models::cloned(cx).saves.update(cx, |saves, cx| saves.put(note_id, doc, cx));
+    }
+
+    /// Synchronous flush for window close so no keystrokes are lost if the process exits immediately.
+    pub fn flush_sync(&mut self, cx: &mut Context<Self>) {
+        self.save_debounce = None;
+        if !self.dirty {
+            return;
+        }
+        let Some(note_id) = self.note_id.clone() else { return };
+        if let Some(services) = cx.try_global::<crate::services::Services>() {
+            let doc = self.build_save_doc();
+            let _ = services.db.save_note_raw(&note_id, &doc.title, &doc.json, &doc.plain);
+            self.dirty = false;
+        }
+    }
+
+    /// Cancels any pending debounce timer, immediately queues any unsaved edit into `Saves`,
+    /// and returns a task that resolves once the write has landed in SQLite.
+    pub fn flush(&mut self, cx: &mut Context<Self>) -> Task<()> {
+        self.commit_save(cx);
+        let Some(note_id) = self.note_id.clone() else {
+            return Task::ready(());
+        };
+        if cx.try_global::<Models>().is_none() {
+            return Task::ready(());
+        }
+        Models::cloned(cx).saves.update(cx, |saves, cx| saves.flushed(&note_id, cx))
+    }
+
+    // --- Caret blink (530ms timer, zero idle animation frames) ---
+
+    fn sync_blink(&mut self, focused: bool, reduced_motion: bool, cx: &mut Context<Self>) {
+        let should_blink = focused && !reduced_motion && self.state.selection.is_empty(&self.state.doc);
+        if !focused {
+            self.was_focused = false;
+            self.blink_task = None;
+            self.caret_visible = false;
+            return;
+        }
+        if !self.was_focused {
+            self.was_focused = true;
+            self.caret_visible = true;
+        }
+        if !should_blink {
+            self.blink_task = None;
+            self.caret_visible = true;
+            return;
+        }
+        if self.blink_task.is_none() {
+            self.start_blink_timer(cx);
+        }
+    }
+
+    fn reset_blink(&mut self, cx: &mut Context<Self>) {
+        self.caret_visible = true;
+        let reduced = theme(cx).reduced_motion;
+        if self.was_focused && !reduced && self.state.selection.is_empty(&self.state.doc) {
+            self.start_blink_timer(cx);
+        } else {
+            self.blink_task = None;
+        }
+    }
+
+    fn start_blink_timer(&mut self, cx: &mut Context<Self>) {
+        self.blink_task = Some(cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor().timer(Duration::from_millis(CARET_BLINK_MS)).await;
+                let keep_going = this
+                    .update(cx, |editor, cx| {
+                        if !editor.was_focused || theme(cx).reduced_motion || !editor.state.selection.is_empty(&editor.state.doc) {
+                            editor.caret_visible = true;
+                            editor.blink_task = None;
+                            return false;
+                        }
+                        editor.caret_visible = !editor.caret_visible;
+                        cx.notify();
+                        true
+                    })
+                    .unwrap_or(false);
+                if !keep_going {
+                    break;
+                }
+            }
+        }));
+    }
+
+    // --- Clipboard ---
+
+    pub fn copy_selection(&self, cx: &mut Context<Self>) {
+        let Some(copied) = clipboard::copy(&self.state) else { return };
+        let item = ClipboardItem::new_string_with_json_metadata(copied.plain.clone(), copied.slice_json.clone());
+        cx.write_to_clipboard(item);
+        cx.set_global(EditorClipboard(Some(copied)));
+    }
+
+    pub fn cut_selection(&mut self, cx: &mut Context<Self>) {
+        if self.state.selection.is_empty(&self.state.doc) {
+            return;
+        }
+        self.copy_selection(cx);
+        let cmd = commands::delete_selection(&self.state, self.now_ms());
+        if let Some(tr) = cmd.tr {
+            self.dispatch(tr, cx);
+        }
+    }
+
+    pub fn paste_clipboard(&mut self, cx: &mut Context<Self>) {
+        let Some(item) = cx.read_from_clipboard() else { return };
+        let plain = item.text().unwrap_or_default();
+        let meta = item.metadata().map(|s| s.to_string());
+
+        let mut slice_json: Option<serde_json::Value> = None;
+        let mut html: Option<String> = None;
+
+        if let Some(m) = meta {
+            if let Ok(v) = serde_json::from_str::<serde_json::Value>(&m) {
+                if v.get("content").and_then(serde_json::Value::as_array).is_some() {
+                    slice_json = Some(v);
+                } else if let Some(h) = v.get("html").and_then(serde_json::Value::as_str) {
+                    html = Some(h.to_string());
+                }
+            } else if m.trim_start().starts_with('<') {
+                html = Some(m);
+            }
+        }
+
+        if slice_json.is_none() && html.is_none() {
+            if let Some(cached) = cx.try_global::<EditorClipboard>().and_then(|c| c.0.as_ref()) {
+                if cached.plain == plain {
+                    slice_json = Some(cached.slice_json.clone());
+                }
+            }
+        }
+
+        if let Some(tr) = clipboard::paste(&self.state, &plain, slice_json.as_ref(), html.as_deref(), self.now_ms()) {
+            self.dispatch(tr, cx);
+        }
+    }
+
+    /// Directly pastes HTML (with plain-text fallback) into the editor.
+    pub fn paste_html(&mut self, html: &str, plain: &str, cx: &mut Context<Self>) {
+        if let Some(tr) = clipboard::paste(&self.state, plain, None, Some(html), self.now_ms()) {
+            self.dispatch(tr, cx);
+        }
+    }
+
+    // --- Keyboard actions ---
+
+    fn run_cmd(&mut self, cmd: commands::Cmd, cx: &mut Context<Self>) {
+        if let Some(tr) = cmd.tr {
+            self.dispatch(tr, cx);
+        }
+    }
+
+    fn move_vertical(&mut self, dir: i32, extend: bool, cx: &mut Context<Self>) {
+        let doc = &self.state.doc;
+        let sel = self.state.selection;
+        let head = if !extend && !sel.is_empty(doc) {
+            if dir < 0 { sel.from(doc) } else { sel.to(doc) }
+        } else {
+            sel.head(doc)
+        };
+        let moved = self.geometry.borrow().move_vertical(head, dir, self.goal_x);
+        if let Some((next_pos, gx)) = moved {
+            self.goal_x = Some(gx);
+            let next_sel = if extend { Selection::new(sel.anchor(), next_pos) } else { Selection::cursor(next_pos) };
+            self.set_selection(next_sel, true, cx);
+        } else {
+            // Fallback when geometry is unavailable (e.g. target block is offscreen): move to doc edge.
+            let next_sel = commands::move_doc_edge(&self.state, dir > 0, extend);
+            self.set_selection(next_sel, false, cx);
+        }
+    }
+
+    fn move_line_edge(&mut self, end: bool, extend: bool, cx: &mut Context<Self>) {
+        let doc = &self.state.doc;
+        let sel = self.state.selection;
+        let head = sel.head(doc);
+        let target = self
+            .geometry
+            .borrow()
+            .visual_line_edge(head, end)
+            .unwrap_or_else(|| commands::move_block_edge(&self.state, end, false).head(doc));
+        let next = if extend { Selection::new(sel.anchor(), target) } else { Selection::cursor(target) };
+        self.set_selection(next, false, cx);
+    }
+
+    // --- Mouse selection ---
+
+    fn on_mouse_down(&mut self, e: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        window.focus(&self.focus, cx);
+        let Some(pos) = self.geometry.borrow().pos_at(e.position) else { return };
+        self.marked_range = None;
+        match e.click_count {
+            0 | 1 => {
+                let sel = if e.modifiers.shift {
+                    Selection::new(self.state.selection.anchor(), pos)
+                } else {
+                    Selection::cursor(pos)
+                };
+                self.dragging = Some(DragMode::Char);
+                self.set_selection(sel, false, cx);
+            }
+            2 => {
+                let (ws, we) = commands::word_range_at(&self.state.doc, pos);
+                self.dragging = Some(DragMode::Word(ws, we));
+                self.set_selection(Selection::new(ws, we), false, cx);
+            }
+            _ => {
+                let (bs, be) = commands::block_range_at(&self.state.doc, pos);
+                self.dragging = Some(DragMode::Block(bs, be));
+                self.set_selection(Selection::new(bs, be), false, cx);
+            }
+        }
+    }
+
+    fn on_mouse_move(&mut self, e: &MouseMoveEvent, _window: &mut Window, cx: &mut Context<Self>) {
+        let Some(mode) = self.dragging else { return };
+        if e.pressed_button != Some(MouseButton::Left) {
+            self.dragging = None;
+            return;
+        }
+        let Some(pos) = self.geometry.borrow().pos_at(e.position) else { return };
+        let sel = match mode {
+            DragMode::Char => Selection::new(self.state.selection.anchor(), pos),
+            DragMode::Word(ws, we) => {
+                let (ps, pe) = commands::word_range_at(&self.state.doc, pos);
+                if pos < ws {
+                    Selection::new(we, ps)
+                } else {
+                    Selection::new(ws, pe.max(we))
+                }
+            }
+            DragMode::Block(bs, be) => {
+                let (ps, pe) = commands::block_range_at(&self.state.doc, pos);
+                if pos < bs {
+                    Selection::new(be, ps)
+                } else {
+                    Selection::new(bs, pe.max(be))
+                }
+            }
+        };
+        self.set_selection(sel, false, cx);
+    }
+
     /// The pixel offset of the top of block `i` from the top of the note, and the total, from remembered heights.
     fn layout(&mut self, width: f32, size: f32) -> (Vec<f32>, Vec<f32>, f32) {
         let blocks = self.state.doc.children();
@@ -152,8 +604,6 @@ impl NoteEditor {
                     }
                 }
             };
-            // A block's gap needs its container kind, which the projection knows. Projecting only for the gap would
-            // defeat the point, so the kind is read from the node.
             let kind = container_of(b);
             y += match (&prev, i) {
                 (_, 0) => super::layout::margin_top(&kind, Ctx::Top),
@@ -336,6 +786,9 @@ impl Render for NoteEditor {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let started = Instant::now();
         let t = theme(cx);
+        let focused = self.focus.is_focused(window);
+        self.sync_blink(focused, t.reduced_motion, cx);
+
         let style = Style { theme: t.clone() };
         let size = style.size();
         let vp = self.viewport.get().unwrap_or_else(|| window.viewport_size());
@@ -343,12 +796,12 @@ impl Render for NoteEditor {
         let view_h = if self.embedded { f32::from(window.viewport_size().height) } else { f32::from(vp.height) };
 
         // Heights the last prepaint measured replace estimates. Anchor scroll to the first visible
-        // block so measuring a block above the viewport never shifts what is on screen.
+        // block so measuring a block above the viewport never shifts what is on screen (V7).
         let batch: Vec<(BlockKey, f32)> = self.measured.borrow_mut().drain(..).collect();
         let (tops, hs, total) = if batch.is_empty() {
             self.layout(width, size)
         } else {
-            let anchor = if !self.embedded && self.scroll_y > 0.0 {
+            let anchor = if self.scroll_y > 0.0 {
                 let (old_tops, old_hs, _) = self.layout(width, size);
                 (0..old_tops.len())
                     .find(|&i| old_tops[i] >= self.scroll_y)
@@ -368,6 +821,9 @@ impl Render for NoteEditor {
                 let delta = tops[i] - old_top;
                 if delta.abs() > 0.01 {
                     self.scroll_y = (self.scroll_y + delta).max(0.0);
+                    if self.embedded {
+                        self.page_scroll_delta.set(self.page_scroll_delta.get() + delta);
+                    }
                 }
             }
             if moved {
@@ -438,6 +894,23 @@ impl Render for NoteEditor {
             self.last_doc = Some(self.state.doc.clone());
         }
 
+        // Build selection background decorations per visible leaf.
+        let mut decorations: HashMap<u64, Vec<(Range<usize>, Hsla)>> = HashMap::new();
+        let sel = self.state.selection;
+        if !sel.is_empty(&self.state.doc) {
+            let (sel_from, sel_to) = (sel.from(&self.state.doc), sel.to(&self.state.doc));
+            let sel_color: Hsla = t.mix.selection.into();
+            for l in &leaf_infos {
+                if l.map.start() < sel_to && l.map.end() > sel_from {
+                    let bs = l.map.to_byte(sel_from.max(l.map.start()));
+                    let be = l.map.to_byte(sel_to.min(l.map.end()));
+                    if bs < be {
+                        decorations.entry(l.key).or_default().push((bs..be, sel_color));
+                    }
+                }
+            }
+        }
+
         {
             let mut s = self.stats.borrow_mut();
             s.blocks = n;
@@ -464,7 +937,17 @@ impl Render for NoteEditor {
                 geometry.borrow_mut().blocks = keys.iter().copied().zip(bounds).collect();
             });
 
-        let mut el = EditorElement::new(flow.into_any_element(), leaf_infos, self.geometry.clone());
+        let mut el = EditorElement::new(flow.into_any_element(), leaf_infos, self.geometry.clone()).with_decorations(decorations);
+        el.input_handler = Some((self.focus.clone(), cx.entity()));
+        if focused && sel.is_empty(&self.state.doc) && self.caret_visible {
+            el.caret = Some((sel.head(&self.state.doc), t.c.ink.into()));
+        }
+        if let Some(marked) = &self.marked_range {
+            el.marked = Some((marked.clone(), t.c.ink.into()));
+        }
+        if self.pending_scroll_caret.get() {
+            el.caret_bounds_out = Some((sel.head(&self.state.doc), self.caret_bounds.clone()));
+        }
         let stats = self.stats.clone();
         el.frame_done = Some(Rc::new(move || {
             let mut s = stats.borrow_mut();
@@ -478,10 +961,133 @@ impl Render for NoteEditor {
         let mut root = div()
             .id("note-editor")
             .relative()
+            .track_focus(&self.focus)
+            .key_context(bindings::CONTEXT)
+            .cursor_text()
             .font_family(t.font.sans)
             .text_color(t.c.ink)
             .text_size(px(size))
-            .letter_spacing(relative(-0.004));
+            .letter_spacing(relative(-0.004))
+            .on_mouse_down(MouseButton::Left, cx.listener(Self::on_mouse_down))
+            .on_mouse_move(cx.listener(Self::on_mouse_move))
+            .on_mouse_up(MouseButton::Left, cx.listener(|this, _, _, _| this.dragging = None))
+            .on_mouse_up_out(MouseButton::Left, cx.listener(|this, _, _, _| this.dragging = None))
+            .on_action(cx.listener(|this, _: &bindings::Enter, _, cx| {
+                let cmd = commands::enter(&this.state, this.now_ms());
+                this.run_cmd(cmd, cx);
+            }))
+            .on_action(cx.listener(|this, _: &bindings::HardBreak, _, cx| {
+                let cmd = commands::hard_break(&this.state, this.now_ms());
+                this.run_cmd(cmd, cx);
+            }))
+            .on_action(cx.listener(|this, _: &bindings::Backspace, _, cx| {
+                let cmd = commands::key(&this.state, Key::Backspace, this.now_ms());
+                this.run_cmd(cmd, cx);
+            }))
+            .on_action(cx.listener(|this, _: &bindings::Delete, _, cx| {
+                let cmd = commands::key(&this.state, Key::Delete, this.now_ms());
+                this.run_cmd(cmd, cx);
+            }))
+            .on_action(cx.listener(|this, _: &bindings::DeleteWordLeft, _, cx| {
+                let cmd = commands::delete_word(&this.state, -1, this.now_ms());
+                this.run_cmd(cmd, cx);
+            }))
+            .on_action(cx.listener(|this, _: &bindings::DeleteWordRight, _, cx| {
+                let cmd = commands::delete_word(&this.state, 1, this.now_ms());
+                this.run_cmd(cmd, cx);
+            }))
+            .on_action(cx.listener(|this, _: &bindings::MoveLeft, _, cx| {
+                let sel = commands::move_char(&this.state, -1, false);
+                this.set_selection(sel, false, cx);
+            }))
+            .on_action(cx.listener(|this, _: &bindings::MoveRight, _, cx| {
+                let sel = commands::move_char(&this.state, 1, false);
+                this.set_selection(sel, false, cx);
+            }))
+            .on_action(cx.listener(|this, _: &bindings::SelectLeft, _, cx| {
+                let sel = commands::move_char(&this.state, -1, true);
+                this.set_selection(sel, false, cx);
+            }))
+            .on_action(cx.listener(|this, _: &bindings::SelectRight, _, cx| {
+                let sel = commands::move_char(&this.state, 1, true);
+                this.set_selection(sel, false, cx);
+            }))
+            .on_action(cx.listener(|this, _: &bindings::MoveUp, _, cx| this.move_vertical(-1, false, cx)))
+            .on_action(cx.listener(|this, _: &bindings::MoveDown, _, cx| this.move_vertical(1, false, cx)))
+            .on_action(cx.listener(|this, _: &bindings::SelectUp, _, cx| this.move_vertical(-1, true, cx)))
+            .on_action(cx.listener(|this, _: &bindings::SelectDown, _, cx| this.move_vertical(1, true, cx)))
+            .on_action(cx.listener(|this, _: &bindings::MoveWordLeft, _, cx| {
+                let sel = commands::move_word(&this.state, -1, false);
+                this.set_selection(sel, false, cx);
+            }))
+            .on_action(cx.listener(|this, _: &bindings::MoveWordRight, _, cx| {
+                let sel = commands::move_word(&this.state, 1, false);
+                this.set_selection(sel, false, cx);
+            }))
+            .on_action(cx.listener(|this, _: &bindings::SelectWordLeft, _, cx| {
+                let sel = commands::move_word(&this.state, -1, true);
+                this.set_selection(sel, false, cx);
+            }))
+            .on_action(cx.listener(|this, _: &bindings::SelectWordRight, _, cx| {
+                let sel = commands::move_word(&this.state, 1, true);
+                this.set_selection(sel, false, cx);
+            }))
+            .on_action(cx.listener(|this, _: &bindings::MoveLineStart, _, cx| this.move_line_edge(false, false, cx)))
+            .on_action(cx.listener(|this, _: &bindings::MoveLineEnd, _, cx| this.move_line_edge(true, false, cx)))
+            .on_action(cx.listener(|this, _: &bindings::SelectLineStart, _, cx| this.move_line_edge(false, true, cx)))
+            .on_action(cx.listener(|this, _: &bindings::SelectLineEnd, _, cx| this.move_line_edge(true, true, cx)))
+            .on_action(cx.listener(|this, _: &bindings::MoveDocStart, _, cx| {
+                let sel = commands::move_doc_edge(&this.state, false, false);
+                this.set_selection(sel, false, cx);
+            }))
+            .on_action(cx.listener(|this, _: &bindings::MoveDocEnd, _, cx| {
+                let sel = commands::move_doc_edge(&this.state, true, false);
+                this.set_selection(sel, false, cx);
+            }))
+            .on_action(cx.listener(|this, _: &bindings::SelectDocStart, _, cx| {
+                let sel = commands::move_doc_edge(&this.state, false, true);
+                this.set_selection(sel, false, cx);
+            }))
+            .on_action(cx.listener(|this, _: &bindings::SelectDocEnd, _, cx| {
+                let sel = commands::move_doc_edge(&this.state, true, true);
+                this.set_selection(sel, false, cx);
+            }))
+            .on_action(cx.listener(|this, _: &bindings::SelectAll, _, cx| {
+                let cmd = commands::select_all(&this.state, this.now_ms());
+                this.run_cmd(cmd, cx);
+            }))
+            .on_action(cx.listener(|this, _: &bindings::Undo, _, cx| {
+                let cmd = commands::undo(&this.state, this.now_ms());
+                this.run_cmd(cmd, cx);
+            }))
+            .on_action(cx.listener(|this, _: &bindings::Redo, _, cx| {
+                let cmd = commands::redo(&this.state, this.now_ms());
+                this.run_cmd(cmd, cx);
+            }))
+            .on_action(cx.listener(|this, _: &bindings::ToggleBold, _, cx| {
+                let cmd = commands::toggle_mark(&this.state, Mark::Bold, this.now_ms());
+                this.run_cmd(cmd, cx);
+            }))
+            .on_action(cx.listener(|this, _: &bindings::ToggleItalic, _, cx| {
+                let cmd = commands::toggle_mark(&this.state, Mark::Italic, this.now_ms());
+                this.run_cmd(cmd, cx);
+            }))
+            .on_action(cx.listener(|this, _: &bindings::ToggleUnderline, _, cx| {
+                let cmd = commands::toggle_mark(&this.state, Mark::Underline, this.now_ms());
+                this.run_cmd(cmd, cx);
+            }))
+            .on_action(cx.listener(|this, _: &bindings::ToggleCode, _, cx| {
+                let cmd = commands::toggle_mark(&this.state, Mark::Code, this.now_ms());
+                this.run_cmd(cmd, cx);
+            }))
+            .on_action(cx.listener(|this, _: &bindings::ToggleStrike, _, cx| {
+                let cmd = commands::toggle_mark(&this.state, Mark::Strike, this.now_ms());
+                this.run_cmd(cmd, cx);
+            }))
+            .on_action(cx.listener(|this, _: &bindings::Copy, _, cx| this.copy_selection(cx)))
+            .on_action(cx.listener(|this, _: &bindings::Cut, _, cx| this.cut_selection(cx)))
+            .on_action(cx.listener(|this, _: &bindings::Paste, _, cx| this.paste_clipboard(cx)));
+
         if self.embedded {
             root = root.w_full().h(px(total.max(1.0)));
         } else {

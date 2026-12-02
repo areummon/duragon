@@ -1,7 +1,9 @@
-//! The read-only note view: projection, leaf maps, geometry and the element that paints them.
+//! The note editor view: projection, leaf maps, geometry, IME, bindings, and the element that paints them.
+pub mod bindings;
 pub mod code;
 pub mod element;
 pub mod geometry;
+pub mod ime;
 pub mod layout;
 pub mod leafmap;
 pub mod open;

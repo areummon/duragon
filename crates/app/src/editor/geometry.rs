@@ -5,7 +5,7 @@ use std::ops::Range;
 
 use duragon_editor::{Assoc, BlockKey, Pos};
 use gpui_kit::base::text::editor_host::{Caret, LeafGeometry};
-use gpui_kit::{point, px, size, Bounds, Pixels, Point};
+use gpui_kit::{point, px, size, Bounds, Pixels, Point, WrappedLineLayout};
 
 use super::leafmap::LeafMap;
 
@@ -102,6 +102,8 @@ impl FrameGeometry {
     }
 
     /// The document position nearest a window point, over the leaves that were laid out.
+    /// Uses `WrappedLineLayout::row_for_y` to clamp `y` to the center of the hit row so
+    /// `gpui-base`'s `editor_host.rs:775` division rounding cannot slip rows.
     pub fn pos_at(&self, at: Point<Pixels>) -> Option<Pos> {
         let dist = |b: Bounds<Pixels>| {
             let dy = if at.y < b.top() { b.top() - at.y } else if at.y > b.bottom() { at.y - b.bottom() } else { px(0.) };
@@ -109,14 +111,80 @@ impl FrameGeometry {
             (dy, dx)
         };
         let leaf = self.leaves.values().min_by(|a, b| dist(a.geo.bounds()).partial_cmp(&dist(b.geo.bounds())).unwrap_or(std::cmp::Ordering::Equal))?;
-        Some(leaf.map.to_pos(leaf.geo.index_for_position(at), Assoc::Before))
+        Some(self.pos_in_leaf(leaf, at))
+    }
+
+    fn pos_in_leaf(&self, leaf: &FrameLeaf, at: Point<Pixels>) -> Pos {
+        let bounds = leaf.geo.bounds();
+        let lh = leaf.geo.line_height();
+        let total_rows = WrappedLineLayout::row_for_y((bounds.size.height - px(0.5)).max(px(0.)), lh) + 1;
+        let clamped_y = (at.y - bounds.top()).clamp(px(0.), (bounds.size.height - px(0.5)).max(px(0.)));
+        let row = WrappedLineLayout::row_for_y(clamped_y, lh).min(total_rows.saturating_sub(1));
+        let probe = point(at.x, bounds.top() + lh * (row as f32 + 0.5));
+        let byte = leaf.geo.index_for_position(probe);
+        leaf.map.to_pos(byte, Assoc::Before)
+    }
+
+    /// Moves one visual line up (`dir < 0`) or down (`dir > 0`) from `pos`, preserving `goal_x`.
+    /// Uses `WrappedLineLayout::row_for_y` for wrapped-line row indexing.
+    pub fn move_vertical(&self, pos: Pos, dir: i32, goal_x: Option<Pixels>) -> Option<(Pos, Pixels)> {
+        let leaf = self.leaf_at_pos(pos)?;
+        let caret_top = leaf.geo.position_for_index(leaf.map.to_byte(pos));
+        let x = goal_x.unwrap_or(caret_top.x);
+        let bounds = leaf.geo.bounds();
+        let lh = leaf.geo.line_height();
+        let row = WrappedLineLayout::row_for_y((caret_top.y - bounds.top()).max(px(0.)), lh);
+        let total_rows = WrappedLineLayout::row_for_y((bounds.size.height - px(0.5)).max(px(0.)), lh) + 1;
+
+        if dir < 0 {
+            if row > 0 {
+                let probe = point(x, bounds.top() + lh * ((row - 1) as f32 + 0.5));
+                return Some((self.pos_in_leaf(leaf, probe), x));
+            }
+            let mut leaves: Vec<&FrameLeaf> = self.leaves.values().collect();
+            leaves.sort_by_key(|l| l.map.start());
+            let idx = leaves.iter().position(|l| l.map.start() == leaf.map.start())?;
+            if idx == 0 {
+                return None;
+            }
+            let prev = leaves[idx - 1];
+            let pb = prev.geo.bounds();
+            let plh = prev.geo.line_height();
+            let probe = point(x, (pb.bottom() - plh * 0.5).max(pb.top()));
+            return Some((self.pos_in_leaf(prev, probe), x));
+        }
+
+        if row + 1 < total_rows {
+            let probe = point(x, bounds.top() + lh * ((row + 1) as f32 + 0.5));
+            return Some((self.pos_in_leaf(leaf, probe), x));
+        }
+        let mut leaves: Vec<&FrameLeaf> = self.leaves.values().collect();
+        leaves.sort_by_key(|l| l.map.start());
+        let idx = leaves.iter().position(|l| l.map.start() == leaf.map.start())?;
+        let next = leaves.get(idx + 1)?;
+        let nb = next.geo.bounds();
+        let nlh = next.geo.line_height();
+        let probe = point(x, nb.top() + nlh * 0.5);
+        Some((self.pos_in_leaf(next, probe), x))
+    }
+
+    /// Start (`end = false`) or end (`end = true`) of the visual row containing `pos`.
+    pub fn visual_line_edge(&self, pos: Pos, end: bool) -> Option<Pos> {
+        let leaf = self.leaf_at_pos(pos)?;
+        let caret_top = leaf.geo.position_for_index(leaf.map.to_byte(pos));
+        let bounds = leaf.geo.bounds();
+        let lh = leaf.geo.line_height();
+        let row = WrappedLineLayout::row_for_y((caret_top.y - bounds.top()).max(px(0.)), lh);
+        let y = bounds.top() + lh * (row as f32 + 0.5);
+        let x = if end { bounds.right() + px(1000.) } else { bounds.left() - px(1000.) };
+        Some(self.pos_in_leaf(leaf, point(x, y)))
     }
 
     /// The caret rectangle at a position, if its leaf is on screen.
     pub fn caret(&self, p: Pos) -> Option<Bounds<Pixels>> {
         let leaf = self.leaf_at_pos(p)?;
         let top = leaf.geo.position_for_index(leaf.map.to_byte(p));
-        Some(Bounds::new(point(top.x, top.y + leaf.geo.caret_pad()), size(px(1.), leaf.geo.caret_height())))
+        Some(Bounds::new(point(top.x, top.y + leaf.geo.caret_pad()), size(px(1.5), leaf.geo.caret_height())))
     }
 
     /// The rectangles of a document range, one per visual line, across the leaves that are on screen.
