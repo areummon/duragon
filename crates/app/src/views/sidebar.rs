@@ -1048,8 +1048,11 @@ impl Sidebar {
                     ))
                     .child(self.render_menu_button(
                         MenuBtnSpec::plain("folder-menu-export", "Export folder…"),
-                        |this, _, cx| {
+                        move |this, _, cx| {
                             this.folder_menu = None;
+                            Models::cloned(cx)
+                                .session
+                                .update(cx, |s, cx| s.export_all_markdown(Some(fid.clone()), cx));
                             cx.notify();
                         },
                         t,
@@ -1131,6 +1134,9 @@ impl Sidebar {
                 MenuBtnSpec::settings("settings-export", "Export this note", Icon::Download, Some(k_export)),
                 |this, _, cx| {
                     this.settings_open = false;
+                    Models::cloned(cx)
+                        .session
+                        .update(cx, |s, cx| s.export_note(crate::state::ExportFormat::Markdown, cx));
                     cx.notify();
                 },
                 t,
@@ -1141,6 +1147,7 @@ impl Sidebar {
                 MenuBtnSpec::settings("settings-import", "Import Markdown…", Icon::Upload, None),
                 |this, _, cx| {
                     this.settings_open = false;
+                    Models::cloned(cx).session.update(cx, |s, cx| s.import_markdown(None, cx));
                     cx.notify();
                 },
                 t,
@@ -1151,6 +1158,7 @@ impl Sidebar {
                 MenuBtnSpec::settings("settings-export-all", "Export all notes…", Icon::FolderOutput, None),
                 |this, _, cx| {
                     this.settings_open = false;
+                    Models::cloned(cx).session.update(cx, |s, cx| s.export_all_markdown(None, cx));
                     cx.notify();
                 },
                 t,

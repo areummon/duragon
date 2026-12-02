@@ -12,6 +12,8 @@ use crate::theme::{theme, Theme, ThemeState};
 use crate::ui;
 use crate::verify::test_id::{TestId, TestIdExt};
 
+use super::note_header::NoteHeaderRow;
+
 #[derive(Clone, Copy)]
 struct ActiveWidthDrag {
     side: DragSide,
@@ -23,6 +25,7 @@ struct ActiveWidthDrag {
 pub struct Page {
     scroll: ScrollHandle,
     drag: Option<ActiveWidthDrag>,
+    pub header: Entity<NoteHeaderRow>,
 }
 
 impl Page {
@@ -33,7 +36,13 @@ impl Page {
         cx.observe(&models.layers, |_, _, cx| cx.notify()).detach();
         cx.observe(&models.layout, |_, _, cx| cx.notify()).detach();
         cx.observe_global::<ThemeState>(|_, cx| cx.notify()).detach();
-        Self { scroll: ScrollHandle::new(), drag: None }
+        let header = cx.new(NoteHeaderRow::new);
+        cx.observe(&header, |_, _, cx| cx.notify()).detach();
+        Self { scroll: ScrollHandle::new(), drag: None, header }
+    }
+
+    pub fn close_header_menu(&mut self, cx: &mut Context<Self>) -> bool {
+        self.header.update(cx, |h, cx| h.close_menu(cx))
     }
 
     /// Programmatically scrolls the page (used by parity states such as `app-scrolled`).
@@ -158,16 +167,18 @@ impl Page {
         handle.into_any_element()
     }
 
-    /// The editor host slot, mounting the open note's `NoteEditor` above the backlinks footer.
-    fn render_note_slot(&self, scope: &NoteScope, vh: f32, t: &Theme, cx: &mut Context<Self>) -> Stateful<Div> {
+    /// The editor host slot, mounting `NoteHeaderRow` and the open note's `NoteEditor` above the backlinks footer.
+    fn render_note_slot(&self, scope: &NoteScope, scrolled: bool, vh: f32, t: &Theme, cx: &mut Context<Self>) -> Stateful<Div> {
         let backlinks = Models::get(cx).session.read(cx).backlinks.clone();
 
-        let mut slot = div()
-            .test_id(TestId::NoteSlot)
-            .flex()
-            .flex_col()
-            // Space reserved for NoteHeaderRow (32px, P5) + title-gap (12px).
-            .pt(px(44.));
+        let mut slot = div().test_id(TestId::NoteSlot).flex().flex_col();
+
+        if scrolled {
+            // Preserve the in-flow height of the header row (32px) + title gap (12px) while the sticky pill floats.
+            slot = slot.child(div().h(px(44.)).flex_none());
+        } else {
+            slot = slot.child(self.header.clone()).child(div().h(px(12.)).flex_none());
+        }
 
         let mut editor_body = div().min_h(px(vh * 0.5)).pb(px(64.)).w_full();
         if let Some(editor) = &scope.editor {
@@ -274,8 +285,9 @@ impl Render for Page {
             .child(self.render_handle(DragSide::Left, rendered_width, &t, window, cx))
             .child(self.render_handle(DragSide::Right, rendered_width, &t, window, cx));
 
+        let scrolled = models.layout.read(cx).scrolled;
         if let Some(scope) = &open_scope {
-            page_col = page_col.child(self.render_note_slot(scope, vh, &t, cx));
+            page_col = page_col.child(self.render_note_slot(scope, scrolled, vh, &t, cx));
         }
 
         let stage = div()
@@ -287,15 +299,43 @@ impl Render for Page {
             .min_h(px(vh))
             .child(page_col);
 
-        div()
-            .id("page-scroller")
+        let mut root = div()
+            .relative()
             .size_full()
-            .overflow_y_scroll()
-            .track_scroll(&self.scroll)
-            .on_scroll(cx.listener(|this, _, _, cx| {
-                let y = (-f32::from(this.scroll.offset().y)).max(0.0);
-                Models::cloned(cx).layout.update(cx, |l, cx| l.set_scroll_y(y, cx));
-            }))
-            .child(stage)
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _, _, cx| {
+                    this.close_header_menu(cx);
+                }),
+            )
+            .child(
+                div()
+                    .id("page-scroller")
+                    .size_full()
+                    .overflow_y_scroll()
+                    .track_scroll(&self.scroll)
+                    .on_scroll(cx.listener(|this, _, _, cx| {
+                        let y = (-f32::from(this.scroll.offset().y)).max(0.0);
+                        Models::cloned(cx).layout.update(cx, |l, cx| l.set_scroll_y(y, cx));
+                    }))
+                    .child(stage),
+            );
+
+        // Sticky centered header pill at top 20 (z 15) while scrolled (`NoteHeaderRow.svelte:179-196`).
+        if scrolled && open_scope.is_some() {
+            root = root.child(
+                div()
+                    .absolute()
+                    .top(px(20.))
+                    .left(stage_v.offset.x)
+                    .w_full()
+                    .opacity(stage_v.opacity)
+                    .flex()
+                    .justify_center()
+                    .child(self.header.clone()),
+            );
+        }
+
+        root
     }
 }

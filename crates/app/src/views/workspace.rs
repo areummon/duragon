@@ -11,15 +11,21 @@ use crate::theme::{theme, ThemeState};
 use crate::ui;
 use crate::verify::test_id::{TestId, TestIdExt};
 
+use super::history::HistoryDialog;
 use super::page::Page;
+use super::palette::CommandPalette;
 use super::sidebar::Sidebar;
 use super::top_bar::TopBar;
+use super::trash::TrashDialog;
 
 pub struct Workspace {
     focus: FocusHandle,
     pub top_bar: Entity<TopBar>,
     pub sidebar: Entity<Sidebar>,
     pub page: Entity<Page>,
+    pub palette: Entity<CommandPalette>,
+    pub trash: Entity<TrashDialog>,
+    pub history: Entity<HistoryDialog>,
     /// Last non-empty toast text & action so exit animations still show the leaving text.
     last_toast_text: String,
     last_toast_action: Option<SharedString>,
@@ -46,6 +52,9 @@ impl Workspace {
             top_bar: cx.new(TopBar::new),
             sidebar: cx.new(Sidebar::new),
             page: cx.new(Page::new),
+            palette: cx.new(|cx| CommandPalette::new(window, cx)),
+            trash: cx.new(|cx| TrashDialog::new(window, cx)),
+            history: cx.new(|cx| HistoryDialog::new(window, cx)),
             last_toast_text: String::new(),
             last_toast_action: None,
             last_toast_seq: 0,
@@ -56,12 +65,18 @@ impl Workspace {
         self.focus.clone()
     }
 
-    /// Bubble-phase Escape: cancels active drag, else closes open sidebar popovers/rename, else pops `Layers`.
+    /// Bubble-phase Escape: cancels active drag/popovers/confirmations before popping `Layers`.
     pub fn handle_escape(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         if self.sidebar.update(cx, |sb, cx| sb.cancel_drag(cx)) {
             return true;
         }
         if self.sidebar.update(cx, |sb, cx| sb.close_popovers(window, cx)) {
+            return true;
+        }
+        if self.page.update(cx, |p, cx| p.close_header_menu(cx)) {
+            return true;
+        }
+        if self.trash.update(cx, |tr, cx| tr.handle_escape(cx)) {
             return true;
         }
         Models::cloned(cx).layers.update(cx, |l, cx| l.close_top(window, cx))
@@ -205,7 +220,13 @@ impl Render for Workspace {
         // 5. TopBar (z 20, sits above sidebar's top padding so hamburger/wordmark stay visible).
         root = root.child(self.top_bar.clone());
 
-        // 6. Page-width drag cursor cover (z 1000).
+        // 6. Modals in spec 4 Z-order: Command Palette (z 50), Trash (z 55), History (z 60).
+        root = root
+            .child(self.palette.clone())
+            .child(self.trash.clone())
+            .child(self.history.clone());
+
+        // 7. Page-width drag cursor cover (z 1000).
         if dragging_width {
             root = root.child(
                 div()
@@ -216,7 +237,7 @@ impl Render for Workspace {
             );
         }
 
-        // 7. Toast (z 80, left 24 or 312 beside open sidebar on >= 768px windows).
+        // 8. Toast (z 80, left 24 or 312 beside open sidebar on >= 768px windows).
         let toast_id = SharedString::from(format!("app-toast-{toast_seq}"));
         let on_action: Option<ui::ClickHandler> = self.last_toast_action.as_ref().map(|_| {
             Box::new(|_: &ClickEvent, window: &mut Window, cx: &mut App| {

@@ -8,7 +8,8 @@ use serde_json::json;
 
 use super::harness::{launch_with, Fixture, Harness, Root};
 use super::parity::Rect;
-use crate::state::{DragSide, Models};
+use crate::state::{DragSide, Layer, Modal, Models};
+use crate::views::note_header::HeaderMenu;
 use crate::views::sidebar::NoteMenuView;
 
 pub struct State {
@@ -143,6 +144,108 @@ fn prep_toast_undo(h: &mut Harness) {
     h.draw().advance(Duration::from_millis(400));
 }
 
+fn prep_palette_open(h: &mut Harness) {
+    h.cx.update_window(h.window, |_, window, cx| {
+        Models::cloned(cx).layers.update(cx, |l, cx| l.open(Layer::Modal(Modal::Palette), window, cx));
+    })
+    .expect("open palette");
+    h.settle();
+    h.draw().advance(Duration::from_millis(200));
+}
+
+fn prep_palette_query(h: &mut Harness) {
+    prep_palette_open(h);
+    let ws = h.workspace.clone().expect("workspace");
+    h.cx.update_window(h.window, |_, _, cx| {
+        let p = ws.read(cx).palette.clone();
+        p.update(cx, |p, cx| p.set_query("Scr", cx));
+    })
+    .expect("palette query");
+    h.settle();
+    h.draw().advance(Duration::from_millis(200));
+}
+
+fn prep_palette_create(h: &mut Harness) {
+    prep_palette_open(h);
+    let ws = h.workspace.clone().expect("workspace");
+    h.cx.update_window(h.window, |_, _, cx| {
+        let p = ws.read(cx).palette.clone();
+        p.update(cx, |p, cx| p.set_query("Brand new idea", cx));
+    })
+    .expect("palette create");
+    h.settle();
+    h.draw().advance(Duration::from_millis(200));
+}
+
+fn prep_trash_dialog(h: &mut Harness) {
+    prep_toast_undo(h);
+    h.cx.update_window(h.window, |_, window, cx| {
+        Models::cloned(cx).layers.update(cx, |l, cx| l.open(Layer::Modal(Modal::Trash), window, cx));
+    })
+    .expect("open trash");
+    h.settle();
+    h.draw().advance(Duration::from_millis(350));
+}
+
+fn prep_trash_dialog_confirm(h: &mut Harness) {
+    prep_trash_dialog(h);
+    let ws = h.workspace.clone().expect("workspace");
+    h.cx.update_window(h.window, |_, _, cx| {
+        let trash = ws.read(cx).trash.clone();
+        if let Some(first) = trash.read(cx).notes().first().map(|n| n.id) {
+            trash.update(cx, |t, cx| t.ask_row(first, cx));
+        }
+    })
+    .expect("trash confirm");
+    h.draw().advance(Duration::from_millis(250));
+}
+
+fn prep_history_dialog(h: &mut Harness) {
+    let note_id = h.snapshot().open_note_id.expect("open note id");
+    let rev_doc = json!({
+        "type": "doc",
+        "content": [
+            { "type": "title", "content": [{ "type": "text", "text": "Welcome to Duragon" }] },
+            { "type": "paragraph", "content": [{ "type": "text", "text": "Duragon is a quiet notebook. You write, and Claude reads along in the margin." }] },
+            { "type": "paragraph", "content": [{ "type": "text", "text": "Your notes live on this machine. Open History whenever you want to look back at an earlier draft." }] }
+        ]
+    });
+    let rev_plain = "Welcome to Duragon\nDuragon is a quiet notebook. You write, and Claude reads along in the margin.\nYour notes live on this machine. Open History whenever you want to look back at an earlier draft.";
+    let now = crate::views::time_fmt::now_ms();
+    h.db()
+        .maybe_snapshot(&note_id, "Welcome to Duragon", &rev_doc.to_string(), rev_plain, now)
+        .expect("seed revision");
+
+    h.cx.update_window(h.window, |_, window, cx| {
+        Models::cloned(cx).layers.update(cx, |l, cx| l.open(Layer::Modal(Modal::History), window, cx));
+    })
+    .expect("open history");
+    h.settle();
+    h.draw().advance(Duration::from_millis(350));
+}
+
+fn prep_header_menu(h: &mut Harness, menu: HeaderMenu) {
+    let ws = h.workspace.clone().expect("workspace");
+    h.cx.update_window(h.window, |_, _, cx| {
+        let header = ws.read(cx).page.read(cx).header.clone();
+        header.update(cx, |hdr, cx| hdr.set_menu(Some(menu), cx));
+    })
+    .expect("header menu");
+    h.draw().advance(Duration::from_millis(350));
+}
+
+fn prep_header_mind_menu(h: &mut Harness) {
+    prep_header_menu(h, HeaderMenu::Mind);
+}
+
+fn prep_header_mode_menu(h: &mut Harness) {
+    prep_header_menu(h, HeaderMenu::Mode);
+}
+
+fn prep_header_export_menu(h: &mut Harness) {
+    prep_header_menu(h, HeaderMenu::Export);
+}
+
 /// Lets the gallery's entrances finish, so the screenshot shows each surface open.
 fn let_motion_finish(h: &mut Harness) {
     h.draw().advance(Duration::from_millis(800));
@@ -168,6 +271,24 @@ pub const ALL: &[State] = &[
     State { name: "sidebar-settings-menu-dark", root: Root::App, size: (1280., 860.), appearance: Appearance::Dark, masks: &[], fixture: mock_fixture, prepare: prep_sidebar_settings_menu },
     State { name: "toast-undo-light", root: Root::App, size: (1280., 860.), appearance: Appearance::Light, masks: &[], fixture: mock_fixture_with_biology, prepare: prep_toast_undo },
     State { name: "toast-undo-dark", root: Root::App, size: (1280., 860.), appearance: Appearance::Dark, masks: &[], fixture: mock_fixture_with_biology, prepare: prep_toast_undo },
+    State { name: "palette-open-light", root: Root::App, size: (1280., 860.), appearance: Appearance::Light, masks: &[], fixture: mock_fixture, prepare: prep_palette_open },
+    State { name: "palette-open-dark", root: Root::App, size: (1280., 860.), appearance: Appearance::Dark, masks: &[], fixture: mock_fixture, prepare: prep_palette_open },
+    State { name: "palette-query-light", root: Root::App, size: (1280., 860.), appearance: Appearance::Light, masks: &[], fixture: mock_fixture, prepare: prep_palette_query },
+    State { name: "palette-query-dark", root: Root::App, size: (1280., 860.), appearance: Appearance::Dark, masks: &[], fixture: mock_fixture, prepare: prep_palette_query },
+    State { name: "palette-create-light", root: Root::App, size: (1280., 860.), appearance: Appearance::Light, masks: &[], fixture: mock_fixture, prepare: prep_palette_create },
+    State { name: "palette-create-dark", root: Root::App, size: (1280., 860.), appearance: Appearance::Dark, masks: &[], fixture: mock_fixture, prepare: prep_palette_create },
+    State { name: "trash-dialog-light", root: Root::App, size: (1280., 860.), appearance: Appearance::Light, masks: &[], fixture: mock_fixture_with_biology, prepare: prep_trash_dialog },
+    State { name: "trash-dialog-dark", root: Root::App, size: (1280., 860.), appearance: Appearance::Dark, masks: &[], fixture: mock_fixture_with_biology, prepare: prep_trash_dialog },
+    State { name: "trash-dialog-confirm-light", root: Root::App, size: (1280., 860.), appearance: Appearance::Light, masks: &[], fixture: mock_fixture_with_biology, prepare: prep_trash_dialog_confirm },
+    State { name: "trash-dialog-confirm-dark", root: Root::App, size: (1280., 860.), appearance: Appearance::Dark, masks: &[], fixture: mock_fixture_with_biology, prepare: prep_trash_dialog_confirm },
+    State { name: "history-dialog-light", root: Root::App, size: (1280., 860.), appearance: Appearance::Light, masks: &[], fixture: mock_fixture, prepare: prep_history_dialog },
+    State { name: "history-dialog-dark", root: Root::App, size: (1280., 860.), appearance: Appearance::Dark, masks: &[], fixture: mock_fixture, prepare: prep_history_dialog },
+    State { name: "header-mind-menu-light", root: Root::App, size: (1280., 860.), appearance: Appearance::Light, masks: &[], fixture: mock_fixture, prepare: prep_header_mind_menu },
+    State { name: "header-mind-menu-dark", root: Root::App, size: (1280., 860.), appearance: Appearance::Dark, masks: &[], fixture: mock_fixture, prepare: prep_header_mind_menu },
+    State { name: "header-mode-menu-light", root: Root::App, size: (1280., 860.), appearance: Appearance::Light, masks: &[], fixture: mock_fixture, prepare: prep_header_mode_menu },
+    State { name: "header-mode-menu-dark", root: Root::App, size: (1280., 860.), appearance: Appearance::Dark, masks: &[], fixture: mock_fixture, prepare: prep_header_mode_menu },
+    State { name: "header-export-menu-light", root: Root::App, size: (1280., 860.), appearance: Appearance::Light, masks: &[], fixture: mock_fixture, prepare: prep_header_export_menu },
+    State { name: "header-export-menu-dark", root: Root::App, size: (1280., 860.), appearance: Appearance::Dark, masks: &[], fixture: mock_fixture, prepare: prep_header_export_menu },
 ];
 
 /// Kit gallery render states (not baseline-backed screens; rendered via `parity --gallery`).

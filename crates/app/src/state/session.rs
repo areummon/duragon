@@ -1,13 +1,17 @@
 //! The open note session and note lifecycle actions (design 3.3, spec 5.1, `src/lib/state/app.svelte.ts`).
-use duragon_core::model::{DeleteMode, Note, NoteId, NoteMeta, NoteMetaPatch};
-use gpui_kit::{AppContext, ClipboardItem, Context, Entity, Task, Window};
+use std::path::PathBuf;
 
-use super::layers::{Layer, SidebarMode};
+use duragon_core::model::{DeleteMode, Note, NoteId, NoteMeta, NoteMetaPatch};
+use gpui_kit::{AppContext, ClipboardItem, Context, Entity, PathPromptOptions, Task, Window};
+
+use super::export::{self, ExportFormat};
+use super::layers::{Layer, Modal, SidebarMode};
 use super::toasts::ToastAction;
 use super::Models;
 use crate::editor::open::{view_of, ActiveNote};
 use crate::editor::view::NoteEditor;
 use crate::services::Services;
+use crate::theme::theme;
 
 /// Metadata and document for the open note. `Threads` and `Chat` join `NoteScope` in E7/P7.
 pub struct OpenNote {
@@ -274,13 +278,264 @@ impl Session {
         }
     }
 
+    pub fn update_meta(&mut self, patch: NoteMetaPatch, cx: &mut Context<Self>) {
+        let Some(scope) = self.scope() else {
+            return;
+        };
+        let note_id = scope.id.clone();
+        // Optimistic update so header switches and pickers reflect immediately.
+        scope.note.update(cx, |open, cx| {
+            if let Some(ref r) = patch.riddler_id {
+                open.note.riddler_id = r.clone();
+            }
+            if let Some(m) = patch.mode {
+                open.note.mode = m;
+            }
+            if let Some(v) = patch.voice_on {
+                open.note.voice_on = v;
+            }
+            if let Some(w) = patch.web_on {
+                open.note.web_on = w;
+            }
+            if let Some(ref b) = patch.brief {
+                open.note.brief = b.clone();
+            }
+            if let Some(ref f) = patch.folder_id {
+                open.note.meta.folder_id = f.clone();
+            }
+            cx.notify();
+        });
+        cx.notify();
+
+        let id_for_db = note_id.clone();
+        let task = Services::query(cx, move |s| s.db.update_note_meta(&id_for_db, &patch));
+        cx.spawn(async move |this, cx| {
+            if let Ok(updated) = task.await {
+                let meta = updated.meta.clone();
+                cx.update(|cx| {
+                    Models::cloned(cx).library.update(cx, |lib, cx| lib.upsert(meta, cx));
+                });
+                let _ = this.update(cx, |s, cx| {
+                    if let Some(scope) = s.scope() {
+                        if scope.id == updated.meta.id {
+                            scope.note.update(cx, |open, cx| {
+                                open.note.meta = updated.meta;
+                                open.note.riddler_id = updated.riddler_id;
+                                open.note.mode = updated.mode;
+                                open.note.voice_on = updated.voice_on;
+                                open.note.web_on = updated.web_on;
+                                open.note.brief = updated.brief;
+                                cx.notify();
+                            });
+                            cx.notify();
+                        }
+                    }
+                });
+            }
+        })
+        .detach();
+    }
+
+    pub fn restore_revision(&mut self, note_id: String, revision_id: String, window: &mut Window, cx: &mut Context<Self>) {
+        let task = Services::query(cx, move |s| s.db.restore_revision(&note_id, &revision_id));
+        let win = window.window_handle();
+        cx.spawn(async move |this, cx| {
+            let outcome = task.await;
+            cx.update(|cx| {
+                let models = Models::get(cx).clone();
+                match outcome {
+                    Ok(note) => {
+                        let meta = note.meta.clone();
+                        models.library.update(cx, |lib, cx| lib.upsert(meta, cx));
+                        let _ = this.update(cx, |s, cx| s.show(note, cx));
+                        let _ = win.update(cx, |_, window, cx| {
+                            models.layers.update(cx, |l, cx| {
+                                l.close(|layer| matches!(layer, Layer::Modal(Modal::History)), window, cx);
+                            });
+                        });
+                        models.toasts.update(cx, |t, cx| t.show("Restored earlier draft", None, cx));
+                    }
+                    Err(_) => {
+                        models.toasts.update(cx, |t, cx| t.show("That draft couldn’t be restored.", None, cx));
+                    }
+                }
+            });
+        })
+        .detach();
+    }
+
     pub fn copy_note(&self, cx: &mut Context<Self>) {
         let Some(scope) = self.scope() else {
             return;
         };
         let doc = scope.note.read(cx).note.doc.clone();
-        let text = duragon_core::doc::plain_text(&doc);
-        cx.write_to_clipboard(ClipboardItem::new_string(text));
+        let md = duragon_core::export::to_markdown(&doc);
+        cx.write_to_clipboard(ClipboardItem::new_string(md));
+        Models::cloned(cx).toasts.update(cx, |t, cx| t.show("Copied note", None, cx));
+    }
+
+    /// Exports the open note to an explicit path (used by file-dialog callback and harness tests).
+    pub fn export_note_to_path(&self, format: ExportFormat, path: PathBuf, cx: &mut Context<Self>) {
+        let Some(scope) = self.scope() else {
+            return;
+        };
+        let note_id = scope.id.clone();
+        let task = Services::query(cx, move |s| {
+            let note = s.db.get_note(&note_id)?;
+            match format {
+                ExportFormat::Markdown => export::export_note_markdown(&note.doc, &path),
+                ExportFormat::Docx => export::export_note_docx(&note.doc, &path),
+                ExportFormat::Pdf => Ok(()),
+            }
+        });
+        cx.spawn(async move |_, cx| {
+            if task.await.is_err() {
+                cx.update(|cx| {
+                    Models::cloned(cx).toasts.update(cx, |t, cx| t.show("That note couldn’t be exported.", None, cx));
+                });
+            }
+        })
+        .detach();
+    }
+
+    /// Opens the native save dialog (or browser print dialog for PDF) to export the open note.
+    pub fn export_note(&self, format: ExportFormat, cx: &mut Context<Self>) {
+        if format == ExportFormat::Pdf {
+            self.export_pdf(cx);
+            return;
+        }
+        let Some(scope) = self.scope() else {
+            return;
+        };
+        let title = scope.note.read(cx).note.meta.title.clone();
+        let default_name = format!("{}.{}", export::sanitize_filename(&title), format.extension());
+        let dir = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_else(|| PathBuf::from("."));
+        let receiver = cx.prompt_for_new_path(&dir, Some(&default_name));
+        cx.spawn(async move |this, cx| {
+            if let Ok(Ok(Some(path))) = receiver.await {
+                let _ = this.update(cx, |s, cx| s.export_note_to_path(format, path, cx));
+            }
+        })
+        .detach();
+    }
+
+    /// Writes styled HTML for the open note to a temp `.html` file and opens it in the browser print dialog.
+    pub fn export_pdf(&self, cx: &mut Context<Self>) {
+        let Some(scope) = self.scope() else {
+            return;
+        };
+        let note = scope.note.read(cx).note.clone();
+        let t = theme(cx);
+        let title = note.meta.title.clone();
+        let doc = note.doc.clone();
+        let task = Services::query(cx, move |_| export::write_pdf_html_temp(&title, &doc, &t));
+        cx.spawn(async move |_, cx| match task.await {
+            Ok(path) => {
+                cx.update(|cx| {
+                    let url = format!("file://{}", path.display());
+                    cx.open_url(&url);
+                });
+            }
+            Err(_) => {
+                cx.update(|cx| {
+                    Models::cloned(cx).toasts.update(cx, |t, cx| t.show("That note couldn’t be exported.", None, cx));
+                });
+            }
+        })
+        .detach();
+    }
+
+    /// Imports a Markdown/text file from `path` into SQLite, opens it, and shows a toast.
+    pub fn import_markdown_from_path(&mut self, path: PathBuf, folder_id: Option<String>, cx: &mut Context<Self>) {
+        let task = Services::query(cx, move |s| {
+            duragon_core::export::import_markdown_file(&s.db, &path, folder_id.as_deref())
+        });
+        cx.spawn(async move |this, cx| {
+            let outcome = task.await;
+            cx.update(|cx| {
+                let models = Models::get(cx).clone();
+                match outcome {
+                    Ok(note) => {
+                        let title = if note.meta.title.is_empty() {
+                            "Untitled".to_string()
+                        } else {
+                            note.meta.title.clone()
+                        };
+                        let meta = note.meta.clone();
+                        models.library.update(cx, |lib, cx| lib.upsert(meta, cx));
+                        let _ = this.update(cx, |s, cx| s.show(note, cx));
+                        models.toasts.update(cx, |t, cx| t.show(format!("Imported “{title}”"), None, cx));
+                    }
+                    Err(_) => {
+                        models.toasts.update(cx, |t, cx| t.show("That file couldn’t be imported.", None, cx));
+                    }
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// Prompts for a Markdown file and imports it into `folder_id`.
+    pub fn import_markdown(&mut self, folder_id: Option<String>, cx: &mut Context<Self>) {
+        let receiver = cx.prompt_for_paths(PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: false,
+            prompt: Some("Import Markdown".into()),
+        });
+        cx.spawn(async move |this, cx| {
+            if let Ok(Ok(Some(mut paths))) = receiver.await {
+                if let Some(path) = paths.pop() {
+                    let _ = this.update(cx, |s, cx| s.import_markdown_from_path(path, folder_id, cx));
+                }
+            }
+        })
+        .detach();
+    }
+
+    /// Exports all notes (or a folder subtree) as Markdown into `dir` and shows a toast.
+    pub fn export_all_markdown_to_dir(&self, dir: PathBuf, folder_id: Option<String>, cx: &mut Context<Self>) {
+        let task = Services::query(cx, move |s| {
+            duragon_core::export::export_notebook_markdown(&s.db, &dir, folder_id.as_deref())
+        });
+        cx.spawn(async move |_, cx| {
+            let outcome = task.await;
+            cx.update(|cx| {
+                let models = Models::get(cx).clone();
+                match outcome {
+                    Ok(count) => {
+                        let msg = if count == 1 {
+                            "Exported 1 note".to_string()
+                        } else {
+                            format!("Exported {count} notes")
+                        };
+                        models.toasts.update(cx, |t, cx| t.show(msg, None, cx));
+                    }
+                    Err(_) => {
+                        models.toasts.update(cx, |t, cx| t.show("Notes couldn’t be exported.", None, cx));
+                    }
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// Prompts for a destination folder and exports all notes (or `folder_id`) as Markdown.
+    pub fn export_all_markdown(&self, folder_id: Option<String>, cx: &mut Context<Self>) {
+        let receiver = cx.prompt_for_paths(PathPromptOptions {
+            files: false,
+            directories: true,
+            multiple: false,
+            prompt: Some("Export notes to folder".into()),
+        });
+        cx.spawn(async move |this, cx| {
+            if let Ok(Ok(Some(mut paths))) = receiver.await {
+                if let Some(dir) = paths.pop() {
+                    let _ = this.update(cx, |s, cx| s.export_all_markdown_to_dir(dir, folder_id, cx));
+                }
+            }
+        })
+        .detach();
     }
 
     /// Sets sidebar pinned state (`app.svelte.ts:176-180`). Persists `sidebar_open` only when pinned changes.

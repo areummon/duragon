@@ -412,7 +412,7 @@ pub fn dispatch(action: AppAction, window: &mut Window, cx: &mut App) -> bool {
             true
         }
         AppAction::ExportNote => {
-            // File-dialog Markdown export arrives in P5; record the dispatch so bindings and listeners observe it now.
+            models.session.update(cx, |s, cx| s.export_note(super::ExportFormat::Markdown, cx));
             models.keymap.update(cx, |k, cx| k.record_dispatch(action, cx));
             true
         }

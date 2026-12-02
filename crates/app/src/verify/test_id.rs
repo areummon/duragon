@@ -29,6 +29,28 @@ pub enum TestId {
     VimPill,
     VoiceHint,
     Toast,
+    /// P5: Palette, NoteHeaderRow, Trash & History dialogs.
+    PaletteScrim,
+    PaletteBox,
+    PaletteInput,
+    PaletteItem(usize),
+    HeaderRow,
+    HeaderMind,
+    HeaderTell,
+    HeaderMode,
+    HeaderVoice,
+    HeaderWeb,
+    HeaderHistory,
+    HeaderExport,
+    TrashDialog,
+    TrashRestore(String),
+    TrashDelete(String),
+    TrashConfirmDelete(String),
+    TrashKeep(String),
+    TrashEmpty,
+    HistoryDialog,
+    HistoryRevision(String),
+    HistoryRestore,
 }
 
 impl TestId {

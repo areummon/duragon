@@ -1,0 +1,550 @@
+//! Trash dialog (`src/lib/components/TrashDialog.svelte`, spec 4.19).
+//!
+//! Lists trashed notes from `duragon-core`, supports Restore (returns note to library),
+//! Delete for good (with inline confirmation), and Empty trash (with footer confirmation).
+use duragon_core::model::{NoteId, TrashedNote};
+use gpui_kit::*;
+
+use crate::motion::{presence, tokens, Enter, VisualExt};
+use crate::services::Services;
+use crate::state::{Layer, LayersEvent, Modal, Models};
+use crate::theme::{theme, TextColor, Theme, ThemeState};
+use crate::ui::{self, icon_with_stroke, r, Icon, Stroke};
+use crate::verify::test_id::{TestId, TestIdExt};
+
+use super::time_fmt::{format_trash_when, local_utc_offset_secs, now_ms};
+
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub enum TrashAsk {
+    Row(NoteId),
+    All(Vec<NoteId>),
+}
+
+pub struct TrashDialog {
+    notes: Vec<TrashedNote>,
+    unreadable: usize,
+    loaded: bool,
+    asking: Option<TrashAsk>,
+    busy: bool,
+    load_seq: u64,
+    scroll: ScrollHandle,
+}
+
+impl TrashDialog {
+    pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let models = Models::get(cx).clone();
+        cx.observe(&models.layers, |_, _, cx| cx.notify()).detach();
+        cx.observe_global::<ThemeState>(|_, cx| cx.notify()).detach();
+
+        cx.subscribe_in(&models.layers, window, |this, _, event, _, cx| match event {
+            LayersEvent::Opened(Layer::Modal(Modal::Trash)) => {
+                this.asking = None;
+                this.loaded = false;
+                this.notes.clear();
+                this.unreadable = 0;
+                this.load_trash(cx);
+            }
+            LayersEvent::Closed(Layer::Modal(Modal::Trash)) => {
+                this.asking = None;
+            }
+            _ => {}
+        })
+        .detach();
+
+        Self {
+            notes: Vec::new(),
+            unreadable: 0,
+            loaded: false,
+            asking: None,
+            busy: false,
+            load_seq: 0,
+            scroll: ScrollHandle::new(),
+        }
+    }
+
+    pub fn notes(&self) -> &[TrashedNote] {
+        &self.notes
+    }
+
+    pub fn loaded(&self) -> bool {
+        self.loaded
+    }
+
+    pub fn asking(&self) -> Option<&TrashAsk> {
+        self.asking.as_ref()
+    }
+
+    /// Escape cancels an active confirmation prompt before closing the dialog (spec 4.19).
+    pub fn handle_escape(&mut self, cx: &mut Context<Self>) -> bool {
+        if self.asking.is_some() {
+            self.asking = None;
+            cx.notify();
+            return true;
+        }
+        false
+    }
+
+    pub fn ask_row(&mut self, id: NoteId, cx: &mut Context<Self>) {
+        self.asking = Some(TrashAsk::Row(id));
+        cx.notify();
+    }
+
+    pub fn ask_all(&mut self, cx: &mut Context<Self>) {
+        let ids: Vec<NoteId> = self.notes.iter().map(|n| n.id).collect();
+        if !ids.is_empty() {
+            self.asking = Some(TrashAsk::All(ids));
+            cx.notify();
+        }
+    }
+
+    pub fn cancel_ask(&mut self, cx: &mut Context<Self>) {
+        self.asking = None;
+        cx.notify();
+    }
+
+    pub fn load_trash(&mut self, cx: &mut Context<Self>) {
+        self.load_seq = self.load_seq.wrapping_add(1);
+        let seq = self.load_seq;
+        let task = Services::query(cx, |s| s.trash.list());
+        cx.spawn(async move |this, cx| {
+            let res = task.await;
+            let _ = this.update(cx, |d, cx| {
+                if d.load_seq != seq {
+                    return;
+                }
+                match res {
+                    Ok(list) => {
+                        d.notes = list.notes;
+                        d.unreadable = list.unreadable;
+                        d.loaded = true;
+                    }
+                    Err(_) => {
+                        d.loaded = true;
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub fn restore(&mut self, id: NoteId, cx: &mut Context<Self>) {
+        if self.busy {
+            return;
+        }
+        self.busy = true;
+        cx.notify();
+        let task = Services::query(cx, move |s| s.trash.restore(&id));
+        cx.spawn(async move |this, cx| {
+            let outcome = task.await;
+            cx.update(|cx| {
+                let models = Models::get(cx).clone();
+                match outcome {
+                    Ok(meta) => {
+                        models.library.update(cx, |lib, cx| lib.upsert(meta, cx));
+                    }
+                    Err(_) => {
+                        models.toasts.update(cx, |t, cx| t.show("That note couldn’t be restored.", None, cx));
+                    }
+                }
+            });
+            let _ = this.update(cx, |d, cx| {
+                d.busy = false;
+                d.asking = None;
+                d.load_trash(cx);
+            });
+        })
+        .detach();
+    }
+
+    pub fn delete_forever(&mut self, ids: Vec<NoteId>, cx: &mut Context<Self>) {
+        if self.busy || ids.is_empty() {
+            return;
+        }
+        self.busy = true;
+        cx.notify();
+        let task = Services::query(cx, move |s| s.trash.delete_forever(&ids));
+        cx.spawn(async move |this, cx| {
+            let outcome = task.await;
+            if outcome.is_err() {
+                cx.update(|cx| {
+                    Models::cloned(cx).toasts.update(cx, |t, cx| t.show("That note couldn’t be deleted.", None, cx));
+                });
+            }
+            let _ = this.update(cx, |d, cx| {
+                d.busy = false;
+                d.asking = None;
+                d.load_trash(cx);
+            });
+        })
+        .detach();
+    }
+
+    fn close(&self, window: &mut Window, cx: &mut Context<Self>) {
+        Models::cloned(cx).layers.update(cx, |l, cx| {
+            l.close(|layer| matches!(layer, Layer::Modal(Modal::Trash)), window, cx);
+        });
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn render_quiet_btn(
+        &self,
+        test_id: TestId,
+        label: impl Into<SharedString>,
+        danger: bool,
+        emphasized: bool,
+        on_click: impl Fn(&mut Self, &mut Window, &mut Context<Self>) + 'static,
+        t: &Theme,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        let id = test_id.element_id();
+        let (hovered, on_hover) = ui::hover(&id, window, cx);
+        let fg_target = if danger {
+            t.c.text(TextColor::Red)
+        } else if hovered || emphasized {
+            t.c.ink
+        } else {
+            t.c.graphite
+        };
+        let bg_target = if hovered || emphasized {
+            t.c.riddle_wash
+        } else {
+            crate::theme::with_alpha(t.c.riddle_wash, 0.0)
+        };
+        let fg = ui::color((id.clone(), "fg"), fg_target, tokens::UI, window, cx);
+        let bg = ui::color((id, "bg"), bg_target, tokens::UI, window, cx);
+        let disabled = self.busy;
+        let mut btn = div()
+            .test_id(test_id)
+            .flex()
+            .flex_none()
+            .items_center()
+            .justify_center()
+            .h(px(30.))
+            .px(px(10.))
+            .rounded(px(8.))
+            .bg(bg)
+            .text_size(px(13.5))
+            .line_height(relative(1.0))
+            .text_color(fg)
+            .on_hover(on_hover)
+            .child(label.into());
+        if disabled {
+            btn = btn.opacity(0.45);
+        } else {
+            btn = btn.cursor_pointer().on_click(cx.listener(move |this, _, window, cx| {
+                on_click(this, window, cx);
+            }));
+        }
+        btn
+    }
+}
+
+impl Render for TrashDialog {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let open = Models::get(cx).layers.read(cx).has(|l| matches!(l, Layer::Modal(Modal::Trash)));
+        let Some(scrim_v) = presence("trash-scrim", open, Enter::Veil { ms: 200 }, window, cx) else {
+            return div().into_any_element();
+        };
+        let card_v = presence("trash-card", open, Enter::Pop { from: 0.98, ms: 200 }, window, cx);
+
+        let t = theme(cx);
+        let viewport = window.viewport_size();
+        let vw = f32::from(viewport.width);
+        let vh = f32::from(viewport.height);
+        let card_w = 560.0f32.min(vw - 48.0).max(280.0);
+        let max_h = (vh - 48.0).max(200.0);
+        let now = now_ms();
+        let offset = local_utc_offset_secs();
+
+        let mut layer = div()
+            .absolute()
+            .inset_0()
+            .flex()
+            .items_center()
+            .justify_center()
+            .p(px(24.))
+            .child(
+                div()
+                    .id("trash-scrim-bg")
+                    .absolute()
+                    .inset_0()
+                    .bg(t.mix.frosted)
+                    .opacity(scrim_v.opacity)
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|this, _, window, cx| {
+                            this.close(window, cx);
+                        }),
+                    ),
+            );
+
+        if let Some(cv) = card_v {
+            // 28x28 close button at top 16 / right 16 (TrashDialog.svelte:135-141).
+            let close_id = ElementId::Name("trash-close".into());
+            let (close_hov, on_close_hov) = ui::hover(&close_id, window, cx);
+            let close_bg = ui::color("trash-close-bg", if close_hov { t.c.riddle_wash } else { t.c.shelf }, tokens::UI, window, cx);
+            let close_border = ui::color(
+                "trash-close-border",
+                if close_hov { t.mix.close_hover_border } else { t.c.rule },
+                tokens::UI,
+                window,
+                cx,
+            );
+            let close_fg = ui::color("trash-close-fg", if close_hov { t.c.ink } else { t.c.graphite }, tokens::UI, window, cx);
+            let close_btn = div()
+                .id(close_id)
+                .absolute()
+                .top(px(16.))
+                .right(px(16.))
+                .size(px(28.))
+                .rounded(px(8.))
+                .border_1()
+                .border_color(close_border)
+                .bg(close_bg)
+                .flex()
+                .items_center()
+                .justify_center()
+                .cursor_pointer()
+                .on_hover(on_close_hov)
+                .on_click(cx.listener(|this, _, window, cx| this.close(window, cx)))
+                .child(icon_with_stroke(Icon::X, r(16.), Stroke::W15).text_color(close_fg));
+
+            let mut card = div()
+                .test_id(TestId::TrashDialog)
+                .relative()
+                .w(px(card_w))
+                .max_h(px(max_h))
+                .pt(px(26.))
+                .rounded(px(14.))
+                .bg(t.c.paper)
+                .shadow(ui::shadows(&t.shadow.lift))
+                .text_size(px(14.))
+                .line_height(relative(1.4))
+                .text_color(t.c.ink)
+                .flex()
+                .flex_col()
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .child(
+                    div()
+                        .px(px(32.))
+                        .text_size(px(19.))
+                        .line_height(relative(1.3))
+                        .font_weight(FontWeight::MEDIUM)
+                        .child("Trash"),
+                )
+                .child(
+                    div()
+                        .mt(px(4.))
+                        .px(px(32.))
+                        .pb(px(18.))
+                        .text_size(px(13.5))
+                        .line_height(relative(1.45))
+                        .text_color(t.c.faint)
+                        .child("Deleted notes stay here until you restore them or delete them for good."),
+                );
+
+            if self.loaded && self.notes.is_empty() {
+                card = card.child(
+                    div()
+                        .pt(px(14.))
+                        .px(px(32.))
+                        .pb(px(30.))
+                        .text_color(t.c.graphite)
+                        .child("The trash is empty."),
+                );
+            } else if !self.notes.is_empty() {
+                let mut list = div()
+                    .id("trash-list")
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .track_scroll(&self.scroll)
+                    .px(px(22.))
+                    .flex()
+                    .flex_col();
+
+                for note in self.notes.clone() {
+                    let asking_this = matches!(self.asking, Some(TrashAsk::Row(ref id)) if *id == note.id);
+                    let id_str = note.id.to_string();
+                    let title = if note.title.is_empty() { "Untitled".to_string() } else { note.title.clone() };
+                    let subtitle = if asking_this {
+                        "Delete this note for good?".to_string()
+                    } else {
+                        format_trash_when(note.deleted_at, now, offset)
+                    };
+
+                    let mut row = div()
+                        .flex()
+                        .items_center()
+                        .gap(px(4.))
+                        .py(px(10.))
+                        .pl(px(10.))
+                        .border_t_1()
+                        .border_color(t.c.rule)
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .mr(px(10.))
+                                .flex()
+                                .flex_col()
+                                .child(
+                                    div()
+                                        .overflow_hidden()
+                                        .whitespace_nowrap()
+                                        .text_ellipsis()
+                                        .text_size(px(14.5))
+                                        .line_height(relative(1.35))
+                                        .text_color(t.c.ink)
+                                        .child(title),
+                                )
+                                .child(
+                                    div()
+                                        .mt(px(1.))
+                                        .text_size(px(13.))
+                                        .line_height(relative(1.35))
+                                        .text_color(t.c.faint)
+                                        .child(subtitle),
+                                ),
+                        );
+
+                    let nid = note.id;
+                    if asking_this {
+                        row = row
+                            .child(self.render_quiet_btn(
+                                TestId::TrashConfirmDelete(id_str.clone()),
+                                "Delete",
+                                true,
+                                false,
+                                move |this, _, cx| this.delete_forever(vec![nid], cx),
+                                &t,
+                                window,
+                                cx,
+                            ))
+                            .child(self.render_quiet_btn(
+                                TestId::TrashKeep(id_str),
+                                "Keep it",
+                                false,
+                                true,
+                                |this, _, cx| this.cancel_ask(cx),
+                                &t,
+                                window,
+                                cx,
+                            ));
+                    } else {
+                        row = row
+                            .child(self.render_quiet_btn(
+                                TestId::TrashRestore(id_str.clone()),
+                                "Restore",
+                                false,
+                                false,
+                                move |this, _, cx| this.restore(nid, cx),
+                                &t,
+                                window,
+                                cx,
+                            ))
+                            .child(self.render_quiet_btn(
+                                TestId::TrashDelete(id_str),
+                                "Delete for good",
+                                false,
+                                false,
+                                move |this, _, cx| this.ask_row(nid, cx),
+                                &t,
+                                window,
+                                cx,
+                            ));
+                    }
+
+                    list = list.child(row);
+                }
+
+                card = card.child(list);
+            }
+
+            if self.unreadable > 0 {
+                let msg = if self.unreadable == 1 {
+                    "One file here can’t be read by this Duragon, so it was left as it is.".to_string()
+                } else {
+                    format!("{} files here can’t be read by this Duragon, so they were left as they are.", self.unreadable)
+                };
+                card = card.child(
+                    div()
+                        .py(px(12.))
+                        .px(px(32.))
+                        .border_t_1()
+                        .border_color(t.c.rule)
+                        .text_size(px(13.))
+                        .line_height(relative(1.45))
+                        .text_color(t.c.faint)
+                        .child(msg),
+                );
+            }
+
+            if !self.notes.is_empty() {
+                let mut foot = div()
+                    .flex()
+                    .items_center()
+                    .gap(px(4.))
+                    .pt(px(10.))
+                    .pr(px(22.))
+                    .pb(px(12.))
+                    .pl(px(32.))
+                    .border_t_1()
+                    .border_color(t.c.rule);
+
+                if let Some(TrashAsk::All(ids)) = self.asking.clone() {
+                    let prompt = if ids.len() == 1 {
+                        "Delete this note for good?".to_string()
+                    } else {
+                        format!("Delete {} notes for good?", ids.len())
+                    };
+                    let keep_label = if ids.len() == 1 { "Keep it" } else { "Keep them" };
+                    foot = foot
+                        .child(div().flex_1().text_size(px(13.5)).text_color(t.c.graphite).child(prompt))
+                        .child(self.render_quiet_btn(
+                            TestId::TrashConfirmDelete("all".into()),
+                            "Delete",
+                            true,
+                            false,
+                            move |this, _, cx| this.delete_forever(ids.clone(), cx),
+                            &t,
+                            window,
+                            cx,
+                        ))
+                        .child(self.render_quiet_btn(
+                            TestId::TrashKeep("all".into()),
+                            keep_label,
+                            false,
+                            true,
+                            |this, _, cx| this.cancel_ask(cx),
+                            &t,
+                            window,
+                            cx,
+                        ));
+                } else {
+                    foot = foot
+                        .child(div().flex_1())
+                        .child(self.render_quiet_btn(
+                            TestId::TrashEmpty,
+                            "Empty trash",
+                            false,
+                            false,
+                            |this, _, cx| this.ask_all(cx),
+                            &t,
+                            window,
+                            cx,
+                        ));
+                }
+
+                card = card.child(foot);
+            }
+
+            card = card.child(close_btn);
+            layer = layer.child(card.visual("trash-card-visual", cv));
+        }
+
+        layer.into_any_element()
+    }
+}
