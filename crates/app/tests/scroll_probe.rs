@@ -7,7 +7,15 @@ use common::*;
 use duragon_app::editor::stage::launch_stage;
 use gpui_kit::{px, size};
 
-fn run_scroll_probe(block_count: usize, max_steps: usize) -> (f32, usize, usize, Vec<(usize, i32, i32)>, Vec<(usize, i32, i32)>) {
+struct ProbeResult {
+    end_y: f32,
+    steps: usize,
+    anchor_adjustments: usize,
+    step_jumps: Vec<(usize, i32, i32)>,
+    settle_jumps: Vec<(usize, i32, i32)>,
+}
+
+fn run_scroll_probe(block_count: usize, max_steps: usize) -> ProbeResult {
     let long = "word ".repeat(120);
     let blocks = (0..block_count).map(|i| if i % 3 == 0 { p(&long) } else { p(&format!("short {i}")) }).collect();
     let mut h = launch_stage(doc("Probe", blocks), size(px(1280.), px(860.)), false);
@@ -76,33 +84,39 @@ fn run_scroll_probe(block_count: usize, max_steps: usize) -> (f32, usize, usize,
         }
     }
     let end_y = h.cx.update(|cx| view.read(cx).scroll_y());
-    (end_y, steps, anchor_adjustments, step_jumps, settle_jumps)
+    ProbeResult { end_y, steps, anchor_adjustments, step_jumps, settle_jumps }
 }
 
 #[test]
 fn scrolling_up_never_jumps_visible_blocks() {
-    let (end_y, steps, anchor_adjustments, step_jumps, settle_jumps) = run_scroll_probe(400, 300);
+    let r = run_scroll_probe(400, 300);
     eprintln!(
-        "scroll probe (400 blocks, 300 steps): end_y={end_y:.2} steps={steps} anchor_adjustments={anchor_adjustments}; step_jumps={} settle_jumps={}",
-        step_jumps.len(),
-        settle_jumps.len(),
+        "scroll probe (400 blocks, 300 steps): end_y={:.2} steps={} anchor_adjustments={}; step_jumps={} settle_jumps={}",
+        r.end_y,
+        r.steps,
+        r.anchor_adjustments,
+        r.step_jumps.len(),
+        r.settle_jumps.len(),
     );
-    assert!(steps >= 250, "probe should run through ~276 steps, got {steps}");
-    assert!(anchor_adjustments > 20, "anchoring must actively absorb unmeasured blocks above the viewport, got {anchor_adjustments}");
-    assert!(step_jumps.is_empty(), "visible blocks jumped during scroll steps: {step_jumps:?}");
-    assert!(settle_jumps.is_empty(), "visible blocks jumped on post-measurement redraw: {settle_jumps:?}");
+    assert!(r.steps >= 250, "probe should run through ~276 steps, got {}", r.steps);
+    assert!(r.anchor_adjustments > 20, "anchoring must actively absorb unmeasured blocks above the viewport, got {}", r.anchor_adjustments);
+    assert!(r.step_jumps.is_empty(), "visible blocks jumped during scroll steps: {:?}", r.step_jumps);
+    assert!(r.settle_jumps.is_empty(), "visible blocks jumped on post-measurement redraw: {:?}", r.settle_jumps);
 }
 
 #[test]
 fn scrolling_up_to_the_top_reaches_zero_without_jumping() {
-    let (end_y, steps, anchor_adjustments, step_jumps, settle_jumps) = run_scroll_probe(45, 250);
+    let r = run_scroll_probe(45, 250);
     eprintln!(
-        "scroll probe (45 blocks to top): end_y={end_y:.2} steps={steps} anchor_adjustments={anchor_adjustments}; step_jumps={} settle_jumps={}",
-        step_jumps.len(),
-        settle_jumps.len(),
+        "scroll probe (45 blocks to top): end_y={:.2} steps={} anchor_adjustments={}; step_jumps={} settle_jumps={}",
+        r.end_y,
+        r.steps,
+        r.anchor_adjustments,
+        r.step_jumps.len(),
+        r.settle_jumps.len(),
     );
-    assert_eq!(end_y, 0.0, "scrolling up must reach the top of the note");
-    assert!(anchor_adjustments > 0, "anchoring must have fired while scrolling up");
-    assert!(step_jumps.is_empty(), "visible blocks jumped during scroll steps: {step_jumps:?}");
-    assert!(settle_jumps.is_empty(), "visible blocks jumped on post-measurement redraw: {settle_jumps:?}");
+    assert_eq!(r.end_y, 0.0, "scrolling up must reach the top of the note");
+    assert!(r.anchor_adjustments > 0, "anchoring must have fired while scrolling up");
+    assert!(r.step_jumps.is_empty(), "visible blocks jumped during scroll steps: {:?}", r.step_jumps);
+    assert!(r.settle_jumps.is_empty(), "visible blocks jumped on post-measurement redraw: {:?}", r.settle_jumps);
 }
