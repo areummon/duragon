@@ -1,0 +1,190 @@
+[
+ {
+  "set": "real",
+  "t": "Im solving the CSES problem about palindrome reorder, and I think I made a good enough algorithm with this being my approach: "
+ },
+ {
+  "set": "real",
+  "t": "Do you keep in your context all the other things in the note?"
+ },
+ {
+  "set": "real",
+  "t": "This is my new code for that problem:"
+ },
+ {
+  "set": "real",
+  "t": "This was my last code:"
+ },
+ {
+  "set": "real",
+  "t": "Show me the formula of the distance between to coordinates."
+ },
+ {
+  "set": "real",
+  "t": "Show me the quadratic error formula"
+ },
+ {
+  "set": "real",
+  "t": "Show me the formula of the Adam Optimizer."
+ },
+ {
+  "set": "real",
+  "t": "Are you there?"
+ },
+ {
+  "set": "real",
+  "t": "Yeah do that."
+ },
+ {
+  "set": "real",
+  "t": "How does it feel to write in this thing, I think it feels a very slow and with delay."
+ },
+ {
+  "set": "real",
+  "t": "Generate me a cat draw :)"
+ },
+ {
+  "set": "real",
+  "t": "Now draw a representation of a weightened graph representing the shorthest path from A to B"
+ },
+ {
+  "set": "rich",
+  "t": "Duragon is a quiet notebook. You write, and Claude reads along. When something is worth a second look, it asks a question in the margin instead of interrupting."
+ },
+ {
+  "set": "rich",
+  "t": "Address it by name and it answers right under your line. When a picture would help, it sketches one. You can also open the chat to talk about the whole note."
+ },
+ {
+  "set": "rich",
+  "t": "Your notes live on this machine. Try writing something wrong on purpose. Photosynthesis happens in the mitochondria. Then see what comes back."
+ },
+ {
+  "set": "rich",
+  "t": "Energy is $E = mc^2$ here."
+ },
+ {
+  "set": "corpus",
+  "t": "Source of truth: src/styles/tokens.css (palette and roles), src/styles/motion.css:1-40 (motion tokens, see section 2), src/styles/base.css, src/styles/ui.css, src/styles/editor.css, src/styles/riddle.css. Every component reads colors through the role names only. A theme swaps what the roles point at (tokens.css:61-133). Port this as two layers: a Palette const table and a Theme { light, dark } of roles. Ink and text-size are orthogonal overrides on top of the theme."
+ },
+ {
+  "set": "corpus",
+  "t": "Alpha swatches (RGBA hex): black-a115 #00000073, black-a153 #00000099, white-a18 #ffffff12, black-a77 #0000004d, ink-900-a20 #e9e7e214, ink-900-a87 #e9e7e257, sand-1000-a10 #1d1c1a0a, sand-1000-a14 #1d1c1a0e, sand-1000-a18 #1d1c1a12, sand-1000-a31 #1d1c1a1f, sand-1000-a41 #1d1c1a29, sand-1000-a51 #1d1c1a33, sand-1000-a82 #1d1c1a52. Also --ink-sepia: #b08a5a (motion.css:39, theme independent)."
+ },
+ {
+  "set": "corpus",
+  "t": "Font-size frequency in component styles (px): 13 (55 uses), 13.5 (42), 12.5 (29), 14 (24), 12 (12), 16 (9), 15 (8), 17 (6), 14.5 (5), 19 (4), 11.5 (4), 16.5 (2), 18 (1). Weights used: 400, 420 (one), 500 (38 uses), 600. Instrument Sans and Newsreader are variable fonts, so weight 420 must be honored; gpui needs the variable TTFs embedded with weight axis support, or static instances at 400/420/500/600."
+ },
+ {
+  "set": "corpus",
+  "t": "Radii in use: 999px pill (25 uses), 8 (18), 12 (16), 50% circle (12), 14 dialog/toast (8), 6 (7), 10 popover/code (1+), 7 menu item (3), 11 (3), 4, 3, 2, 1.5, 1, 9, 16, 18."
+ },
+ {
+  "set": "corpus",
+  "t": "Shadows: lift (9 uses, above); inset 0 0 0 1px riddle-line (drop targets, focus rings on fields; 3 uses); inset 0 0 0 1px rule; 0 0 0 1px rule; drag ghost (above). Focus ring for buttons/selects: outline: 1px solid riddle-line; outline-offset: 2px (ui.css:49-52)."
+ },
+ {
+  "set": "corpus",
+  "t": "Custom SVG cursors (ui.css:54-59): cursor-pointer is a hand (24x24, hotspot 9,3, fill #111, white 1.2 stroke), used for every clickable; cursor-col-resize is a double arrow with bar (hotspot 12,12) for the page-width handles. gpui has CursorStyle::PointingHand and ResizeLeftRight; the custom bitmaps would need platform cursor images (low priority, see section 9)."
+ },
+ {
+  "set": "corpus",
+  "t": "Port these as constants. Every CSS cubic-bezier(x1,y1,x2,y2) must be evaluated as a real CSS timing function (solve x for t, return y); src/lib/motion/transitions.ts:33-48 already contains a Newton solver to copy. gpui's Animation::witheasing takes fn(f32)->f32, so write one cubicbezier(x1,y1,x2,y2) -> impl Fn(f32)->f32. Note ease-splat overshoots (y2 = 1.12)."
+ },
+ {
+  "set": "corpus",
+  "t": "Hover/press defaults (apply everywhere unless listed): color/background 150ms ease-ui; press scale(0.97) 160ms ease-step on solid and pill buttons (ui.css:33-35); close button press 0.95 140ms; find nav press 0.94; restore press 0.98. All press scales are disabled under reduced motion."
+ },
+ {
+  "set": "corpus",
+  "t": "None of these use mix-blend-mode anymore. Blending was removed on purpose: WebKitGTK paints blended layers into a surface that AMD GPUs fill with magenta blocks (tokens.css:158, motion.css:87-91). The gpui port has no such constraint, but must reproduce the current unblended look, not an older blended one."
+ },
+ {
+  "set": "corpus",
+  "t": "A 1.5px vertical line at 32% riddle, from 26px below the thread top to its bottom, beside an open margin thread, drawn top to bottom over 700ms (ease-tether) after 640ms (it continues the tether into the thread). Port: a quad/path whose height animates."
+ },
+ {
+  "set": "corpus",
+  "t": "A 1px ink bar exactly the line's text height on every line (WebKit's native caret stretched into leading on wrapped lines). Blinks on a 1060ms period after the writer pauses; solid while typing or moving. In vim normal mode it becomes a 7px wide block at 28% opacity with radius 1.5. Hidden without focus or with a range selection."
+ },
+ {
+  "set": "corpus",
+  "t": "Conventions in this section. \"Reads/writes\" names the store (section 5). Sizes are px. \"hover\" styles only fire on a fine pointer. Every icon is a Lucide icon (lucide-svelte) at the given size and stroke width; gpui-kit ships Lucide-derived IconNames, and any missing glyph must be added as an SVG asset with the same stroke. Z-order, low to high: page .stage (auto), reading pencil 4, margins 5, vim pill 5, sidebar scrim 9, sidebar 10, sticky note header row 15, top bar 20, page-width handles 20, selection toolbar 25, listening pill 25, popover 30, left-edge peek strip 30, find bar 35, chat scrim 38, chat panel 40, thread menu 40, slash/link menus 40, sidebar drag ghost 40, command palette 50, thread dialog and trash scrims 55, modal and drawing dialog scrims 60, mind dialog 75, lazy-dialog loading cover 75, toast 80, symbol tip 95, grain overlay 100, page-width drag cursor cover 1000."
+ },
+ {
+  "set": "corpus",
+  "t": "Delete otherwise runs immediately with the mode captured when the menu opened; focus moves to the row that took the deleted one's place."
+ },
+ {
+  "set": "corpus",
+  "t": "Reads notes.list/folders, app.note, app.sidebar, settings.deletedNotes; writes app.paletteOpen, app.trashOpen, app.sidebar, and calls newNote, openNote, deleteNote, moveNote, createFolder, renameFolder, moveFolder, deleteFolder, exportAllMarkdown."
+ },
+ {
+  "set": "corpus",
+  "t": "Popover items (icons 15/1.5, kbd labels from keymap): Copy this note (copy-note), Export this note (export-note), Import Markdown…, Export all notes…, Just my words (menuitemcheckbox, just-my-words), separator, Customize (open-customize), Providers (opens Customize at Providers), Minds (opens Customize at Minds). Each closes the popover then runs."
+ },
+ {
+  "set": "corpus",
+  "t": "Every PNG in baseline/ exists as <name>-light.png and <name>-dark.png (126 files, 63 states). Captured in headless Chromium at 1280x860 against the mock backend at revision f34a042 (exceptions: marks-mode 1000 wide, app-scrolled 1280x520, chat-narrow 760 wide). Hover-only states are absent (headless Chromium reports no hover). The real app runs on WebKitGTK, so font rasterization and caret differ slightly."
+ },
+ {
+  "set": "corpus",
+  "t": "The capture scripts are in baseline-scripts/ (lib.sh, run1.sh..run4.sh). Start the mock frontend with the verify skill's launch.sh (port 5199), run THEME=light bash run1.sh etc., then cleanup.sh."
+ },
+ {
+  "set": "corpus",
+  "t": "All stores are Svelte 5 $state singletons. In gpui these map naturally to Entity<T> models (one per store) observed by views. Persistence column: \"backend\" = saved through the core (SQLite duragon.db in the app data dir), \"local\" = WebView localStorage, \"none\" = memory only."
+ },
+ {
+  "set": "corpus",
+  "t": "Actions: initApp (load settings + notes, sidebar from settings.sidebarOpen, open newest note or create one), openNote(id) (sequence-guarded; flushes the editor save, stores pending words, getNote), newNote(title='') (flush, createNote, focus title when untitled), deleteNote(id, mode) (leave to the previously visited note first, store words, deleteNote; toasts \"Moved to Trash\" with Undo / \"Moved to the system trash\" / \"The system trash wouldn’t take it. It’s in Duragon’s Trash.\"; failures \"That note couldn’t be deleted.\"), restoreNote, restoreNoteRevision, updateMeta(patch), moveNote, setSidebar(open) (persists sidebarOpen only for pinned changes), peekSidebar/unpeekSidebar, openCustomize(page), newMindForNote, toggleSidebar, toggleChat, toggleJustMyWords, noteTitle(), copyNote (markdownish text to clipboard), exportNote(mddocx) (save dialog, default <title>.<ext>), importMarkdownNote(folderId?) (open dialog .md/.markdown/.txt; toast \"Imported “…”\"), exportAllMarkdown(folderId?) (directory dialog; toast \"Exported N notes\"), exportPdf (print). A module-level visited list orders notes by last open (for leaving a deleted note). registerFlush lets the editor expose its save."
+ },
+ {
+  "set": "corpus",
+  "t": "All AI tasks are fire-and-forget commands; results arrive as events (crates/core/src/ai/tasks.rs). No token streaming: an answer arrives whole and the UI \"inks\" it in (3.6)."
+ },
+ {
+  "set": "corpus",
+  "t": "Event bridge in the core: trait Events { fn emit(&self, name: &str, payload: serdejson::Value) } (tasks.rs:25-27). Implement it for gpui; keep payload types (model.rs) and deserialize into the same structs instead of JSON in the UI."
+ },
+ {
+  "set": "corpus",
+  "t": "The note editor is Tiptap 3.34 (ProseMirror) configured in src/lib/editor/create.ts:113-144, hosted by Editor.svelte, with the riddle controller (riddle.svelte.ts) attached by Page.svelte:67-77. The GPUI port must read and write the same ProseMirror JSON (crates/core/src/doc.rs, db.savenoteraw). This is the critical path (section 9)."
+ },
+ {
+  "set": "corpus",
+  "t": "Document: {\"type\":\"doc\",\"content\":[title, block+]} (title.ts:4). Saved docs drop the editor's trailing empty paragraph unless the body is only that line (plain.ts:91-95); loading re-adds a title (from the note's title) if missing and the trailing empty paragraph (plain.ts:80-89)."
+ },
+ {
+  "set": "corpus",
+  "t": "Block spacing 18px between top-level blocks; title 39px/500/-0.032em/1.15 with margin 10 0 28; headings h1 1.75em, h2 1.4em, h3 1.15em, h4 1em (600), all 500 weight, lh 1.3, -0.02em, top-level margin-top 30; lists indent 1.5em, items 4px apart, markers faint; blockquote 2px rule left border, 18px padding, graphite text; hr 1px rule, margin 28 (selected: faint); inline code code bg, radius 5, padding 1 5, mono .88em; underline offset 3px; text colors by data-color; selection ink 14%. Full values in section 1.5."
+ },
+ {
+  "set": "corpus",
+  "t": "See 4.11. Hidden when the selection is in the title or not in a textblock. Uses editor.isActive for block and mark state and getAttributes('textColor')."
+ },
+ {
+  "set": "corpus",
+  "t": "Enabled by settings.vimMode. Highest priority key handler (2000). Ignored during IME composition and while an inline menu is open. Modes normal  insert  visual, pending key ''  g  d  c  y  z. Opening a note resets to normal. Leaving insert moves the caret one left (unless at line start). An internal yank register {text, linewise} is also written to the system clipboard."
+ },
+ {
+  "set": "corpus",
+  "t": "Binding grammar (keys.ts:46-82): modifiers in fixed order mod, alt, shift, then the key lowercased; tab, space, enter, escape named; with a modifier, punctuation is read by physical key (Shift+Period stays ., Comma ,), and non-ASCII letters fall back to their KeyX code. Reserved (cannot be bound): escape, tab, shift+tab, and any bare key except F1-F12 (keys.ts:88-94). Conflicts are refused with \"Already used by “…”.\" Overrides are stored locally (5.8)."
+ },
+ {
+  "set": "corpus",
+  "t": "Dispatch rules (App.svelte:43-69): toggles do nothing while a dialog other than their own is on top (topDialog()); copy/export/just-my-words always run; the open-customize toggle is blocked while the Mind dialog is open."
+ },
+ {
+  "set": "corpus",
+  "t": "All in section 7: Tiptap defaults and input rules (7.3), Duragon Tab / last-line / title / code-fence rules (7.3), inline menus (7.4), vim (7.10). Help page shortcut table: HelpPage.svelte:4-21."
+ },
+ {
+  "set": "corpus",
+  "t": "Checked against the sources in the cargo registry: gpui-pre 0.3.15, gpui-base 0.12.0, gpui-component 0.12.0, gpui-kit 0.12.0. Ranked by risk to parity and schedule, highest first."
+ },
+ {
+  "set": "corpus",
+  "t": "Popover, menu, dialog, sheet (drawers), sidebar, switch, toggle, tooltip, toast/notification, kbd, command palette (command), select/combobox, slider (speaking speed), scroll with scrollablemask, tabs, resizable, virtual list, focus trap (gpui-base/src/focustrap.rs), Lucide-based icons (gpui-kit-assets). They need restyling to the tokens in section 1; their default motion must be replaced by the exact curves in section 2."
+ }
+]

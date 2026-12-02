@@ -687,6 +687,18 @@ impl WindowTextSystem {
         runs: &[TextRun],
         force_width: Option<Pixels>,
     ) -> ShapedLine {
+        self.shape_line_spaced(text, font_size, runs, force_width, px(0.))
+    }
+
+    /// Like [`Self::shape_line`], with `letter_spacing` added after every character.
+    pub fn shape_line_spaced(
+        &self,
+        text: SharedString,
+        font_size: Pixels,
+        runs: &[TextRun],
+        force_width: Option<Pixels>,
+        letter_spacing: Pixels,
+    ) -> ShapedLine {
         debug_assert!(
             text.find('\n').is_none(),
             "text argument should not contain newlines"
@@ -712,7 +724,7 @@ impl WindowTextSystem {
             });
         }
 
-        let layout = self.layout_line(&text, font_size, runs, force_width);
+        let layout = self.layout_line_spaced(&text, font_size, runs, force_width, letter_spacing);
 
         ShapedLine {
             layout,
@@ -731,6 +743,20 @@ impl WindowTextSystem {
         runs: &[TextRun],
         wrap_width: Option<Pixels>,
         line_clamp: Option<usize>,
+    ) -> Result<SmallVec<[WrappedLine; 1]>> {
+        self.shape_text_spaced(text, font_size, runs, wrap_width, line_clamp, px(0.))
+    }
+
+    /// Like [`Self::shape_text`], with `letter_spacing` added after every character. The
+    /// spacing counts when the text wraps, and the last character of a line gets it too.
+    pub fn shape_text_spaced(
+        &self,
+        text: SharedString,
+        font_size: Pixels,
+        runs: &[TextRun],
+        wrap_width: Option<Pixels>,
+        line_clamp: Option<usize>,
+        letter_spacing: Pixels,
     ) -> Result<SmallVec<[WrappedLine; 1]>> {
         let mut runs = runs.iter().filter(|run| run.len > 0).cloned().peekable();
         let mut font_runs = self.font_runs_buffer.take();
@@ -798,6 +824,7 @@ impl WindowTextSystem {
                 &font_runs,
                 wrap_width,
                 max_wrap_lines.map(|max| max.saturating_sub(wrapped_lines)),
+                letter_spacing,
             );
             wrapped_lines += layout.wrap_boundaries.len();
 
@@ -871,10 +898,30 @@ impl WindowTextSystem {
         Text: AsRef<str>,
         SharedString: From<Text>,
     {
+        self.layout_line_spaced(text, font_size, runs, force_width, px(0.))
+    }
+
+    /// Like [`Self::layout_line`], with `letter_spacing` added after every character.
+    pub fn layout_line_spaced<Text>(
+        &self,
+        text: Text,
+        font_size: Pixels,
+        runs: &[TextRun],
+        force_width: Option<Pixels>,
+        letter_spacing: Pixels,
+    ) -> Arc<LineLayout>
+    where
+        Text: AsRef<str>,
+        SharedString: From<Text>,
+    {
         let font_runs = self.font_runs(runs);
-        let layout = self
-            .line_layout_cache
-            .layout_line(text, font_size, &font_runs, force_width);
+        let layout = self.line_layout_cache.layout_line(
+            text,
+            font_size,
+            &font_runs,
+            force_width,
+            letter_spacing,
+        );
         self.font_runs_buffer.set(font_runs);
         layout
     }
@@ -928,6 +975,7 @@ impl WindowTextSystem {
                     font_id,
                 }],
                 None,
+                px(0.),
             )
             .width
     }
