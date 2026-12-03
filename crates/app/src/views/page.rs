@@ -26,6 +26,7 @@ pub struct Page {
     scroll: ScrollHandle,
     drag: Option<ActiveWidthDrag>,
     pub header: Entity<NoteHeaderRow>,
+    last_note_id: Option<String>,
 }
 
 impl Page {
@@ -38,7 +39,7 @@ impl Page {
         cx.observe_global::<ThemeState>(|_, cx| cx.notify()).detach();
         let header = cx.new(NoteHeaderRow::new);
         cx.observe(&header, |_, _, cx| cx.notify()).detach();
-        Self { scroll: ScrollHandle::new(), drag: None, header }
+        Self { scroll: ScrollHandle::new(), drag: None, header, last_note_id: None }
     }
 
     pub fn close_header_menu(&mut self, cx: &mut Context<Self>) -> bool {
@@ -269,8 +270,51 @@ impl Render for Page {
         );
 
         let open_scope = models.session.read(cx).scope().cloned();
+        let current_note_id = open_scope.as_ref().map(|s| s.id.clone());
+        let mut effective_scroll_y = scroll_y;
+        if current_note_id != self.last_note_id {
+            self.last_note_id = current_note_id;
+            if effective_scroll_y > 0.0 {
+                self.scroll.set_offset(point(px(0.), px(0.)));
+                models.layout.update(cx, |l, cx| l.set_scroll_y(0.0, cx));
+                effective_scroll_y = 0.0;
+            }
+        }
         if let Some(editor) = open_scope.as_ref().and_then(|s| s.editor.as_ref()) {
-            let editor_scroll = (scroll_y - 150.0).max(0.0);
+            // V7 scroll-anchoring: apply any above-viewport measured height delta to Page's scroll handle.
+            let anchor_delta = editor.read(cx).take_page_scroll_delta();
+            if anchor_delta.abs() > 0.01 {
+                effective_scroll_y = (effective_scroll_y + anchor_delta).max(0.0);
+                self.scroll.set_offset(point(px(0.), px(-effective_scroll_y)));
+            }
+            // Scroll caret into view when typing or navigating outside the viewport.
+            if let Some(caret_b) = editor.read(cx).take_caret_scroll_bounds() {
+                let top_margin = 72.0;
+                let bottom_margin = 48.0;
+                let ct = f32::from(caret_b.top());
+                let cb = f32::from(caret_b.bottom());
+                let adjust = if ct < top_margin {
+                    ct - top_margin
+                } else if cb > vh - bottom_margin {
+                    cb - (vh - bottom_margin)
+                } else {
+                    0.0
+                };
+                if adjust.abs() > 0.5 {
+                    effective_scroll_y = (effective_scroll_y + adjust).max(0.0);
+                    self.scroll.set_offset(point(px(0.), px(-effective_scroll_y)));
+                    models.layout.update(cx, |l, cx| l.set_scroll_y(effective_scroll_y, cx));
+                }
+            }
+            // Autofocus the editor on note open / rename when no modal is blocking.
+            if models.layers.read(cx).top_modal().is_none() {
+                let wants_focus = editor.update(cx, |e, _| e.take_needs_focus());
+                if wants_focus {
+                    let fh = editor.focus_handle(cx);
+                    window.focus(&fh, cx);
+                }
+            }
+            let editor_scroll = (effective_scroll_y - 150.0).max(0.0);
             if (editor.read(cx).scroll_y() - editor_scroll).abs() > 0.5 {
                 editor.update(cx, |e, cx| e.set_scroll_y(editor_scroll, cx));
             }

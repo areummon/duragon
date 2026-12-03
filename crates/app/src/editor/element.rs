@@ -1,22 +1,23 @@
 //! The one custom element of the editor view. It wraps the flow of blocks, collects the geometry of every leaf while the
-//! flow prepaints, and paints what gpui-base has no style for: the underline of a note link or an underlined run.
-//! Selection, the caret and the dotted anchor underlines join it with E3 and E7.
-use std::cell::RefCell;
+//! flow prepaints, registers the IME `EntityInputHandler`, and paints what gpui-base has no style for: selection washes,
+//! underlines (note links, underlined runs, IME marked composition), and the caret.
+use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::ops::Range;
 use std::rc::Rc;
 use std::sync::Arc;
 
-use duragon_editor::BlockKey;
+use duragon_editor::{BlockKey, Pos};
 use gpui_kit::base::text::editor_host::collect_leaf_geometry;
 use gpui_kit::{
-    fill, point, px, size, AnyElement, App, Bounds, Element, ElementId, Font, FontFeatures, FontStyle, FontWeight, GlobalElementId, Hsla,
-    InspectorElementId, LayoutId, Pixels, Window,
+    fill, point, px, size, AnyElement, App, Bounds, Element, ElementId, ElementInputHandler, Entity, FocusHandle, Font,
+    FontFeatures, FontStyle, FontWeight, GlobalElementId, Hsla, InspectorElementId, LayoutId, Pixels, Window,
 };
 
 use super::geometry::{FrameGeometry, FrameLeaf, LeafGeo};
 use super::leafmap::LeafMap;
 use super::project::Underline;
+use super::view::NoteEditor;
 
 /// A leaf that is on screen, with what the element needs to place and decorate it.
 pub struct LeafInfo {
@@ -29,19 +30,45 @@ pub struct LeafInfo {
     pub font_size: f32,
 }
 
+/// Shared sink for the caret's painted window bounds (used for scroll-into-view).
+pub type CaretBoundsCell = Rc<Cell<Option<Bounds<Pixels>>>>;
+
 pub struct EditorElement {
     child: AnyElement,
     leaves: Vec<LeafInfo>,
-    /// Background washes by leaf and byte range, painted behind the text (selection, find matches). None in E2.
+    /// Background washes by leaf and byte range, painted behind the text (selection, find matches).
     decorations: HashMap<u64, Vec<(Range<usize>, Hsla)>>,
     geometry: Rc<RefCell<FrameGeometry>>,
+    /// Caret position and color when focused and blink-visible.
+    pub caret: Option<(Pos, Hsla)>,
+    /// IME marked composition range and underline color.
+    pub marked: Option<(Range<Pos>, Hsla)>,
+    /// Optional IME input handler registration `(focus_handle, editor_entity)`.
+    pub input_handler: Option<(FocusHandle, Entity<NoteEditor>)>,
+    /// Optional caret bounds sink for scroll-into-view.
+    pub caret_bounds_out: Option<(Pos, CaretBoundsCell)>,
     /// Set by prepaint and paint, for the frame-time bench.
     pub frame_done: Option<Rc<dyn Fn()>>,
 }
 
 impl EditorElement {
     pub fn new(child: AnyElement, leaves: Vec<LeafInfo>, geometry: Rc<RefCell<FrameGeometry>>) -> Self {
-        Self { child, leaves, decorations: HashMap::new(), geometry, frame_done: None }
+        Self {
+            child,
+            leaves,
+            decorations: HashMap::new(),
+            geometry,
+            caret: None,
+            marked: None,
+            input_handler: None,
+            caret_bounds_out: None,
+            frame_done: None,
+        }
+    }
+
+    pub fn with_decorations(mut self, decorations: HashMap<u64, Vec<(Range<usize>, Hsla)>>) -> Self {
+        self.decorations = decorations;
+        self
     }
 }
 
@@ -68,9 +95,15 @@ impl Element for EditorElement {
             let Some(g) = host.remove(&leaf.key) else { continue };
             frame.leaves.insert(leaf.key, FrameLeaf { geo: LeafGeo(g), map: leaf.map.clone(), block: leaf.block, text: leaf.text.clone() });
         }
+        if let Some((pos, out)) = &self.caret_bounds_out {
+            out.set(frame.caret(*pos));
+        }
     }
 
-    fn paint(&mut self, _: Option<&GlobalElementId>, _: Option<&InspectorElementId>, _: Bounds<Pixels>, _: &mut (), _: &mut (), window: &mut Window, cx: &mut App) {
+    fn paint(&mut self, _: Option<&GlobalElementId>, _: Option<&InspectorElementId>, bounds: Bounds<Pixels>, _: &mut (), _: &mut (), window: &mut Window, cx: &mut App) {
+        if let Some((focus, entity)) = &self.input_handler {
+            window.handle_input(focus, ElementInputHandler::new(bounds, entity.clone()), cx);
+        }
         self.child.paint(window, cx);
         let frame = self.geometry.borrow();
         let ts = window.text_system().clone();
@@ -87,6 +120,17 @@ impl Element for EditorElement {
                     let thickness = px(u.thickness.unwrap_or(1.0));
                     window.paint_quad(fill(Bounds::new(point(r.origin.x, baseline + px(u.offset)), size(r.size.width, thickness)), u.color));
                 }
+            }
+        }
+        if let Some((range, color)) = &self.marked {
+            for r in frame.line_rects(range.clone()) {
+                let y = r.bottom() - px(1.0);
+                window.paint_quad(fill(Bounds::new(point(r.origin.x, y), size(r.size.width, px(1.5))), *color));
+            }
+        }
+        if let Some((pos, color)) = self.caret {
+            if let Some(rect) = frame.caret(pos) {
+                window.paint_quad(fill(rect, color));
             }
         }
         if let Some(done) = &self.frame_done {

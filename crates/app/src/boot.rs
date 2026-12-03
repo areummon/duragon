@@ -33,6 +33,7 @@ pub fn start(cx: &mut App, dirs: &DataDirs, rt: tokio::runtime::Handle) -> anyho
     Models::load(cx);
     events::pump(rx, cx);
     keymap::install(cx);
+    crate::editor::bindings::bind(cx);
     Ok(())
 }
 
@@ -69,6 +70,14 @@ pub fn open_view_with_window<V: Render>(
 ) -> anyhow::Result<(AnyWindowHandle, Entity<V>)> {
     let options = window_options(cx, window_size);
     gpui_kit::open_window(options, cx, |window, cx| {
+        window.on_window_should_close(cx, |_window, cx| {
+            if let Some(models) = cx.try_global::<Models>().cloned() {
+                if let Some(editor) = models.session.read(cx).scope().and_then(|s| s.editor.clone()) {
+                    editor.update(cx, |e, cx| e.flush_sync(cx));
+                }
+            }
+            true
+        });
         window
             .observe_window_appearance(|window, cx| {
                 let dark = matches!(

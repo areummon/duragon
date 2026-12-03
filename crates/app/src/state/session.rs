@@ -83,11 +83,25 @@ impl Session {
         cx.notify();
     }
 
+    /// Flushes any pending unsaved edits on the currently open editor into `Saves`.
+    pub fn flush_open_editor(&self, cx: &mut Context<Self>) -> Task<()> {
+        match self.scope.as_ref().and_then(|s| s.editor.as_ref()) {
+            Some(editor) => editor.update(cx, |e, cx| e.flush(cx)),
+            None => Task::ready(()),
+        }
+    }
+
     fn show(&mut self, note: Note, cx: &mut Context<Self>) {
+        if let Some(prev) = self.scope.as_ref().and_then(|s| s.editor.as_ref()) {
+            prev.update(cx, |e, cx| {
+                e.flush(cx).detach();
+            });
+        }
         let id = note.meta.id.clone();
         self.visited.retain(|v| v != &id);
         self.visited.push(id.clone());
-        let editor = view_of(&note, cx).ok();
+        let select_title = std::mem::take(&mut self.focus_title);
+        let editor = view_of(&note, select_title, cx).ok();
         cx.set_global(ActiveNote(editor.clone().map(|view| (id.clone(), view))));
         let entity = cx.new(|_| OpenNote::new(note));
         self.scope = Some(NoteScope { id: id.clone(), note: entity, editor });
@@ -112,8 +126,10 @@ impl Session {
         if self.open_note_id() == Some(id.as_str()) {
             return;
         }
+        let flushed = self.flush_open_editor(cx);
         let task = Services::query(cx, move |s| s.db.get_note(&id));
         self.opening = Some(cx.spawn(async move |this, cx| {
+            flushed.await;
             if let Ok(note) = task.await {
                 let _ = this.update(cx, |s, cx| {
                     s.show(note, cx);
@@ -124,20 +140,22 @@ impl Session {
     }
 
     pub fn new_note(&mut self, title: String, cx: &mut Context<Self>) {
+        let flushed = self.flush_open_editor(cx);
         let focus = title.trim().is_empty();
         let task = Services::query(cx, move |s| {
             let arg = if title.is_empty() { None } else { Some(title.as_str()) };
             s.db.create_note(arg)
         });
         self.opening = Some(cx.spawn(async move |this, cx| {
+            flushed.await;
             if let Ok(note) = task.await {
                 let meta = note.meta.clone();
                 cx.update(|cx| {
                     Models::cloned(cx).library.update(cx, |lib, cx| lib.upsert(meta, cx));
                 });
                 let _ = this.update(cx, |s, cx| {
-                    s.show(note, cx);
                     s.focus_title = focus;
+                    s.show(note, cx);
                     s.opening = None;
                 });
             }
@@ -159,25 +177,30 @@ impl Session {
     /// spec 5.1 toast (with Undo for Duragon's Trash).
     pub fn delete_note(&mut self, id: String, mode: DeleteMode, cx: &mut Context<Self>) {
         let was_open = self.open_note_id() == Some(id.as_str());
+        let flush = if was_open { Some(self.flush_open_editor(cx)) } else { None };
         let fallback_id = if was_open { self.previously_visited(&id, cx) } else { None };
         let parsed_id: Result<NoteId, _> = id.parse();
         let id_for_db = id.clone();
 
-        let task = Services::query(cx, move |s| {
-            let next_note = if was_open {
-                match fallback_id {
-                    Some(ref next) => Some(s.db.get_note(next)?),
-                    None => Some(s.db.create_note(None)?),
-                }
-            } else {
-                None
-            };
-            let nid = parsed_id.map_err(|e| anyhow::anyhow!("invalid note id {id_for_db}: {e}"))?;
-            let went = s.trash.delete(&nid, mode)?;
-            Ok((went, next_note))
-        });
-
         cx.spawn(async move |this, cx| {
+            if let Some(f) = flush {
+                f.await;
+            }
+            let task = cx.update(|cx| {
+                Services::query(cx, move |s| {
+                    let next_note = if was_open {
+                        match fallback_id {
+                            Some(ref next) => Some(s.db.get_note(next)?),
+                            None => Some(s.db.create_note(None)?),
+                        }
+                    } else {
+                        None
+                    };
+                    let nid = parsed_id.map_err(|e| anyhow::anyhow!("invalid note id {id_for_db}: {e}"))?;
+                    let went = s.trash.delete(&nid, mode)?;
+                    Ok((went, next_note))
+                })
+            });
             let outcome = task.await;
             cx.update(|cx| {
                 let models = Models::get(cx).clone();
@@ -270,11 +293,14 @@ impl Session {
 
     pub fn rename_note(&mut self, id: String, cx: &mut Context<Self>) {
         if self.open_note_id() == Some(id.as_str()) {
+            if let Some(editor) = self.scope.as_ref().and_then(|s| s.editor.as_ref()) {
+                editor.update(cx, |e, cx| e.select_title(cx));
+            }
             self.focus_title = true;
             cx.notify();
         } else {
-            self.open_note(id, cx);
             self.focus_title = true;
+            self.open_note(id, cx);
         }
     }
 
@@ -337,9 +363,17 @@ impl Session {
     }
 
     pub fn restore_revision(&mut self, note_id: String, revision_id: String, window: &mut Window, cx: &mut Context<Self>) {
-        let task = Services::query(cx, move |s| s.db.restore_revision(&note_id, &revision_id));
+        let flush = if self.open_note_id() == Some(note_id.as_str()) {
+            Some(self.flush_open_editor(cx))
+        } else {
+            None
+        };
         let win = window.window_handle();
         cx.spawn(async move |this, cx| {
+            if let Some(f) = flush {
+                f.await;
+            }
+            let task = cx.update(|cx| Services::query(cx, move |s| s.db.restore_revision(&note_id, &revision_id)));
             let outcome = task.await;
             cx.update(|cx| {
                 let models = Models::get(cx).clone();

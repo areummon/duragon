@@ -76,6 +76,7 @@ impl Branch {
         let (mut add_after, mut add_before): (Vec<Item>, Vec<Item>) = (Vec::new(), Vec::new());
         let mut selection = None;
         let mut remaining = None;
+        let mut any_step_failed = false;
         for i in (0..self.items.len()).rev() {
             let item = &self.items[i];
             let Some(step) = &item.step else {
@@ -98,6 +99,8 @@ impl Branch {
                                 add_after.push(Item { map: m.clone(), step: None, selection: None, mirror_offset: Some(add_after.len() + add_before.len()) });
                                 map = Some(m);
                             }
+                        } else {
+                            any_step_failed = true;
                         }
                     }
                     map_from -= 1;
@@ -106,7 +109,9 @@ impl Branch {
                     }
                 }
                 None => {
-                    let _ = transform.step(step.clone());
+                    if transform.step(step.clone()).is_err() {
+                        any_step_failed = true;
+                    }
                 }
             }
             if let Some(sel) = item.selection {
@@ -121,6 +126,9 @@ impl Branch {
                 remaining = Some(Branch { items, event_count: self.event_count - 1 });
                 break;
             }
+        }
+        if any_step_failed && !transform.doc_changed() {
+            return None;
         }
         Some(Popped { remaining: remaining?, transform, selection: selection? })
     }
@@ -307,6 +315,7 @@ impl History {
     }
 
     /// `histTransaction`: the transaction that undoes (or redoes) the newest event, with the history it leaves.
+    /// Returns `None` when none of the event's steps could apply (E1b N2), leaving the history event unconsumed.
     pub(crate) fn hist_transaction(&self, state: &EditorState, redo: bool, time_ms: u64) -> Option<Transaction> {
         let origin = if redo { Origin::Redo } else { Origin::Undo };
         let pop = (if redo { &self.undone } else { &self.done }).pop_event(state, origin, time_ms)?;

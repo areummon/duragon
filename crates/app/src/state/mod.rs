@@ -4,6 +4,7 @@ pub mod keymap;
 pub mod layers;
 pub mod layout;
 mod library;
+pub mod saves;
 pub mod session;
 mod settings;
 pub mod toasts;
@@ -17,6 +18,7 @@ pub use keymap::{AppAction, Chord, Keymap, APP_ACTIONS, KEYMAP};
 pub use layers::{CustomizePage, Layer, Layers, LayersEvent, MindTarget, Modal, SidebarMode};
 pub use layout::{DragSide, Layout};
 pub use library::{Cycle, Library};
+pub use saves::{SaveDoc, Saves};
 pub use session::{NoteScope, OpenNote, Session};
 pub use settings::SettingsStore;
 pub use toasts::{ToastAction, Toasts};
@@ -34,6 +36,7 @@ pub struct Models {
     pub keymap: Entity<Keymap>,
     pub layout: Entity<Layout>,
     pub voice: Entity<Voice>,
+    pub saves: Entity<Saves>,
 }
 
 impl Global for Models {}
@@ -59,6 +62,7 @@ impl Models {
             keymap: cx.new(|_| Keymap::default()),
             layout: cx.new(|_| Layout::default()),
             voice: cx.new(|_| Voice::default()),
+            saves: cx.new(|_| Saves::default()),
         };
         cx.set_global(models.clone());
 

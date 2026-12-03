@@ -59,7 +59,7 @@ fn parse_mark(v: &Value) -> Mark {
     }
 }
 
-fn parse_node(v: &Value) -> Result<Node, ParseError> {
+pub(crate) fn parse_node(v: &Value) -> Result<Node, ParseError> {
     let opaque = || Node::leaf(NodeType::Opaque(Arc::new(v.clone())));
     let obj = v.as_object().ok_or_else(|| ParseError::Malformed("node is not an object".into()))?;
     let name = obj.get("type").and_then(Value::as_str).ok_or_else(|| ParseError::Malformed("node without type".into()))?;
@@ -160,33 +160,90 @@ pub fn parse_doc(json: &Value, note_title: &str) -> Result<Node, ParseError> {
 }
 
 fn mark_json(m: &Mark) -> Value {
+    let mut o = Map::new();
     match m {
-        Mark::Bold => json!({"type": "bold"}),
-        Mark::Code => json!({"type": "code"}),
-        Mark::Italic => json!({"type": "italic"}),
-        Mark::Strike => json!({"type": "strike"}),
-        Mark::Underline => json!({"type": "underline"}),
-        Mark::TextColor(c) => json!({"type": "textColor", "attrs": {"color": c.name()}}),
-        Mark::Opaque(v) => (**v).clone(),
+        Mark::Bold => {
+            o.insert("type".into(), json!("bold"));
+        }
+        Mark::Code => {
+            o.insert("type".into(), json!("code"));
+        }
+        Mark::Italic => {
+            o.insert("type".into(), json!("italic"));
+        }
+        Mark::Strike => {
+            o.insert("type".into(), json!("strike"));
+        }
+        Mark::Underline => {
+            o.insert("type".into(), json!("underline"));
+        }
+        Mark::TextColor(c) => {
+            let mut attrs = Map::new();
+            attrs.insert("color".into(), json!(c.name()));
+            o.insert("attrs".into(), Value::Object(attrs));
+            o.insert("type".into(), json!("textColor"));
+        }
+        Mark::Opaque(v) => return sort_value_keys(v),
+    }
+    Value::Object(o)
+}
+
+/// Recursively sorts object keys so serialized JSON is deterministic even when
+/// `serde_json/preserve_order` is enabled in the workspace.
+fn sort_value_keys(v: &Value) -> Value {
+    match v {
+        Value::Object(map) => {
+            let mut entries: Vec<(&String, &Value)> = map.iter().collect();
+            entries.sort_by_key(|(a, _)| *a);
+            let mut out = Map::with_capacity(entries.len());
+            for (k, val) in entries {
+                out.insert(k.clone(), sort_value_keys(val));
+            }
+            Value::Object(out)
+        }
+        Value::Array(arr) => Value::Array(arr.iter().map(sort_value_keys).collect()),
+        other => other.clone(),
     }
 }
 
 /// Tiptap's `toJSON` shape: `attrs` only on types that declare some, `content` and `marks` only when non-empty.
+/// Keys are inserted in sorted alphabetical order (`attrs`, `content`, `marks`, `text`, `type`) so output is
+/// byte-identical whether or not `serde_json/preserve_order` is enabled.
 pub fn node_json(n: &Node) -> Value {
     let mut o = Map::new();
     if let Some(t) = n.text() {
-        o.insert("type".into(), json!("text"));
+        if !n.marks().is_empty() {
+            o.insert("marks".into(), Value::Array(n.marks().iter().map(mark_json).collect()));
+        }
         o.insert("text".into(), json!(t));
+        o.insert("type".into(), json!("text"));
     } else {
         if let NodeType::Opaque(v) = n.ty() {
-            return (**v).clone();
+            return sort_value_keys(v);
         }
-        o.insert("type".into(), json!(n.ty().name()));
         let attrs = match n.ty() {
-            NodeType::Heading(l) => Some(json!({"level": l.get()})),
-            NodeType::OrderedList { start, kind } => Some(json!({"start": start, "type": kind.as_deref()})),
-            NodeType::CodeBlock { language } => Some(json!({"language": language.as_deref()})),
-            NodeType::NoteLink { id, title } => Some(json!({"id": &**id, "title": &**title})),
+            NodeType::Heading(l) => {
+                let mut a = Map::new();
+                a.insert("level".into(), json!(l.get()));
+                Some(Value::Object(a))
+            }
+            NodeType::OrderedList { start, kind } => {
+                let mut a = Map::new();
+                a.insert("start".into(), json!(start));
+                a.insert("type".into(), json!(kind.as_deref()));
+                Some(Value::Object(a))
+            }
+            NodeType::CodeBlock { language } => {
+                let mut a = Map::new();
+                a.insert("language".into(), json!(language.as_deref()));
+                Some(Value::Object(a))
+            }
+            NodeType::NoteLink { id, title } => {
+                let mut a = Map::new();
+                a.insert("id".into(), json!(&**id));
+                a.insert("title".into(), json!(&**title));
+                Some(Value::Object(a))
+            }
             _ => None,
         };
         if let Some(a) = attrs {
@@ -195,9 +252,10 @@ pub fn node_json(n: &Node) -> Value {
         if n.child_count() > 0 {
             o.insert("content".into(), Value::Array(n.children().iter().map(node_json).collect()));
         }
-    }
-    if !n.marks().is_empty() {
-        o.insert("marks".into(), Value::Array(n.marks().iter().map(mark_json).collect()));
+        if !n.marks().is_empty() {
+            o.insert("marks".into(), Value::Array(n.marks().iter().map(mark_json).collect()));
+        }
+        o.insert("type".into(), json!(n.ty().name()));
     }
     Value::Object(o)
 }

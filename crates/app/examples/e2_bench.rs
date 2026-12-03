@@ -68,8 +68,8 @@ fn main() {
         let mut content = vec![json!({ "type": "title", "content": [{ "type": "text", "text": "Bench" }] })];
         content.extend(blocks);
         let doc = parse_doc(&json!({ "type": "doc", "content": content }), "Bench").expect("doc");
-        let view = cx.new(|_| {
-            let v = NoteEditor::new(doc).with_bottom_pad(0.34);
+        let view = cx.new(|cx| {
+            let v = NoteEditor::new(doc, cx).with_bottom_pad(0.34);
             if all { v.rendering_everything() } else { v }
         });
         let options = WindowOptions {
