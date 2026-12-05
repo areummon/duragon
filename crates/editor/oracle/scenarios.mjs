@@ -181,10 +181,10 @@ export const SCENARIOS = [
   { name: 'select-all-delete', doc: plain, steps: [sel([0, 0], [3, 0]), op('deleteSelection')] },
 
   // ----- Backspace and Delete through the real keymap -----
-  { name: 'key-bs-start-of-list-para', doc: lists, steps: [sel([5, 0]), op('key', { key: 'Backspace' })], divergent: 'ListKeymap Backspace (E4): the paragraph after a list joins its last item' },
-  { name: 'key-bs-start-middle-item', doc: lists, steps: [sel([3, 0]), op('key', { key: 'Backspace' })], divergent: 'ListKeymap Backspace (E4): lifts the item out of the list' },
+  { name: 'key-bs-start-of-list-para', doc: lists, steps: [sel([5, 0]), op('key', { key: 'Backspace' })] },
+  { name: 'key-bs-start-middle-item', doc: lists, steps: [sel([3, 0]), op('key', { key: 'Backspace' })] },
   { name: 'key-bs-start-first-item', doc: lists, steps: [sel([2, 0]), op('key', { key: 'Backspace' })] },
-  { name: 'key-bs-start-nested-first', doc: nested2, steps: [sel([3, 0]), op('key', { key: 'Backspace' })], divergent: 'ListKeymap Backspace (E4): moves the nested item up a level' },
+  { name: 'key-bs-start-nested-first', doc: nested2, steps: [sel([3, 0]), op('key', { key: 'Backspace' })] },
   { name: 'key-bs-empty-last-line-up', doc: plain, steps: [sel([3, 0]), op('key', { key: 'Backspace' })] },
   { name: 'key-delete-before-last-line', doc: plain, steps: [sel([2, 5]), op('key', { key: 'Delete' })] },
   { name: 'key-delete-at-title-end', doc: plain, steps: [sel([0, 5]), op('key', { key: 'Delete' })] },
@@ -224,11 +224,11 @@ export const SCENARIOS = [
   { name: 'set-code-block-across-two-languages', doc: doc('C', code('rust', 'a'), code('js', 'b')), steps: [sel([1, 0], [2, 1]), op('setCodeBlock')] },
   { name: 'set-code-block-toggle-twice', doc: doc('C', code('rust', 'fn main'), p(t('x'))), steps: [sel([1, 2]), op('setCodeBlock'), op('setParagraph'), op('setCodeBlock')] },
 
-  // ----- keymap rules that arrive with E4 -----
-  { name: 'key-bs-quote-second-child', doc: doc('Q', bq(p(t('first')), p(t('second')))), steps: [sel([2, 0]), op('key', { key: 'Backspace' })], divergent: 'Blockquote Backspace (E4): the caret at the start of a non-first child lifts that child out of the quote' },
-  { name: 'key-bs-quote-second-child-undo', doc: doc('Q', bq(p(t('first')), p(t('second')))), steps: [sel([2, 0]), op('key', { key: 'Backspace' }), op('undo')], divergent: 'Blockquote Backspace (E4): the lift is one history event' },
-  { name: 'key-bs-after-quote', doc: doc('Q', bq(p(t('quoted'))), p(t('after'))), steps: [sel([2, 0]), op('key', { key: 'Backspace' })], divergent: 'Blockquote Backspace (E4): the block right after a quote merges its text into the last textblock of the quote' },
-  { name: 'key-delete-end-of-list-item', doc: lists, steps: [sel([3, 3]), op('key', { key: 'Delete' })], divergent: 'ListKeymap Delete (E4): the end of an item pulls the text of the next item up' },
+  // ----- keymap rules that arrived with E4 -----
+  { name: 'key-bs-quote-second-child', doc: doc('Q', bq(p(t('first')), p(t('second')))), steps: [sel([2, 0]), op('key', { key: 'Backspace' })] },
+  { name: 'key-bs-quote-second-child-undo', doc: doc('Q', bq(p(t('first')), p(t('second')))), steps: [sel([2, 0]), op('key', { key: 'Backspace' }), op('undo')] },
+  { name: 'key-bs-after-quote', doc: doc('Q', bq(p(t('quoted'))), p(t('after'))), steps: [sel([2, 0]), op('key', { key: 'Backspace' })] },
+  { name: 'key-delete-end-of-list-item', doc: lists, steps: [sel([3, 3]), op('key', { key: 'Delete' })] },
   { name: 'key-delete-end-of-last-item', doc: lists, steps: [sel([4, 5]), op('key', { key: 'Delete' })] },
   { name: 'key-delete-end-before-nested', doc: nested2, steps: [sel([2, 1]), op('key', { key: 'Delete' })] },
 ];

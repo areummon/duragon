@@ -172,16 +172,17 @@ impl EntityInputHandler for NoteEditor {
             (sel.from(doc), sel.to(doc))
         };
 
-        let origin = if was_marked.is_some() { Origin::Composition } else { Origin::Input };
-        let mut tr = self.state.tr(origin, self.now_ms());
         if was_marked.is_some() {
+            let mut tr = self.state.tr(Origin::Composition, self.now_ms());
             tr.set_composition(self.composition_id);
             self.composition_id += 1;
-        }
-        if tr.insert_text(text, Some((from, to))).is_ok() && (tr.doc_changed() || tr.selection_set()) {
+            if tr.insert_text(text, Some((from, to))).is_ok() && (tr.doc_changed() || tr.selection_set()) {
+                self.dispatch(tr, cx);
+            } else {
+                cx.notify();
+            }
+        } else if let Some(tr) = duragon_editor::input_rules::on_text(&self.state, text, Some((from, to)), self.now_ms()) {
             self.dispatch(tr, cx);
-        } else if was_marked.is_some() {
-            cx.notify();
         }
     }
 

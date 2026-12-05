@@ -9,6 +9,11 @@ use serde_json::Value;
 pub struct HeadingLevel(u8);
 
 impl HeadingLevel {
+    pub const H1: Self = Self(1);
+    pub const H2: Self = Self(2);
+    pub const H3: Self = Self(3);
+    pub const H4: Self = Self(4);
+
     pub fn new(level: u8) -> Option<Self> {
         (1..=4).contains(&level).then_some(Self(level))
     }

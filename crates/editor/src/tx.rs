@@ -9,7 +9,7 @@ use crate::node::Node;
 use crate::pos::Pos;
 use crate::schema::{Mark, MarkSet};
 use crate::slice::Slice;
-use crate::state::{EditorState, Selection};
+use crate::state::{EditorState, Selection, UndoableRule};
 use crate::step::{Step, StepError};
 
 /// Why a change happened. `is_typing` is derived here once: quiet edits save but do not fold threads or stop speech.
@@ -58,6 +58,8 @@ pub struct Transaction {
     /// Set on a transaction appended to another: whether the root recorded history.
     appended: Option<Appended>,
     history_state: Option<(History, bool)>,
+    /// Set when an input rule fires, so an immediate Backspace can undo the rule.
+    undoable_rule: Option<UndoableRule>,
 }
 
 impl Transaction {
@@ -79,6 +81,7 @@ impl Transaction {
             composition: None,
             appended: None,
             history_state: None,
+            undoable_rule: None,
         }
     }
 
@@ -143,6 +146,12 @@ impl Transaction {
     }
     pub(crate) fn history_state(&self) -> Option<&History> {
         self.history_state.as_ref().map(|(h, _)| h)
+    }
+    pub(crate) fn set_undoable_rule(&mut self, rule: UndoableRule) {
+        self.undoable_rule = Some(rule);
+    }
+    pub(crate) fn undoable_rule(&self) -> Option<&UndoableRule> {
+        self.undoable_rule.as_ref()
     }
 
     /// The selection after the transaction: the one set explicitly, else the old one mapped through the steps.

@@ -5,7 +5,7 @@ use crate::mapping::{Assoc, Mapping};
 use crate::node::Node;
 use crate::pos::{Pos, ResolvedPos};
 use crate::schema::{MarkSet, NodeType};
-use crate::step::Mappable;
+use crate::step::{Mappable, Step};
 use crate::tx::{Origin, Transaction};
 
 /// `Text`: a cursor when `anchor == head`. `Node`: the node whose opening token is at `pos`. `All`: the whole doc.
@@ -250,12 +250,22 @@ pub struct Applied {
     pub typing: bool,
 }
 
+/// Recorded when an input rule fires so an immediate Backspace can invert it (`undoInputRule`).
+#[derive(Clone, Debug)]
+pub struct UndoableRule {
+    /// Inverse steps to apply in order to undo the input rule back to the raw typed text.
+    pub(crate) inverted: Vec<Step>,
+    /// Selection immediately before the input rule transformed the text.
+    pub(crate) selection: Selection,
+}
+
 #[derive(Clone, Debug)]
 pub struct EditorState {
     pub doc: Node,
     pub selection: Selection,
     pub stored_marks: Option<MarkSet>,
     history: History,
+    last_input_rule: Option<UndoableRule>,
 }
 
 fn is_empty_line(n: &Node) -> bool {
@@ -266,11 +276,15 @@ impl EditorState {
     /// A state with the caret at the start of the note.
     pub fn new(doc: Node) -> Self {
         let selection = at_start(&doc);
-        Self { doc, selection, stored_marks: None, history: History::default() }
+        Self { doc, selection, stored_marks: None, history: History::default(), last_input_rule: None }
     }
 
     pub fn load(doc: Node, selection: Selection) -> Self {
-        Self { doc, selection, stored_marks: None, history: History::default() }
+        Self { doc, selection, stored_marks: None, history: History::default(), last_input_rule: None }
+    }
+
+    pub(crate) fn last_input_rule(&self) -> Option<&UndoableRule> {
+        self.last_input_rule.as_ref()
     }
 
     pub fn tr(&self, origin: Origin, time_ms: u64) -> Transaction {
@@ -302,7 +316,23 @@ impl EditorState {
             Some(h) => h.clone(),
             None => self.history.apply(self, tr),
         };
-        EditorState { doc: tr.doc().clone(), selection: tr.selection(), stored_marks: tr.stored_marks(), history }
+        let last_input_rule = if tr.origin() == Origin::Normalize {
+            self.last_input_rule.clone().map(|mut rule| {
+                let mut prepend: Vec<Step> = tr
+                    .steps()
+                    .iter()
+                    .zip(tr.step_docs())
+                    .rev()
+                    .map(|(s, d)| s.invert(d))
+                    .collect();
+                prepend.extend(rule.inverted);
+                rule.inverted = prepend;
+                rule
+            })
+        } else {
+            tr.undoable_rule().cloned()
+        };
+        EditorState { doc: tr.doc().clone(), selection: tr.selection(), stored_marks: tr.stored_marks(), history, last_input_rule }
     }
 
     /// Applies a transaction. The doc always ends with an empty paragraph: when a change took it away, a transaction

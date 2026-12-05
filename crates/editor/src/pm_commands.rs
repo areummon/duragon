@@ -482,3 +482,141 @@ fn lift_out_of_list(tr: &mut Transaction, range: NodeRange) -> bool {
 pub(crate) fn near_sel(tr: &Transaction, pos: u32, bias: i32) -> Selection {
     near_at(tr.doc(), Pos::new(pos), bias)
 }
+
+/// ProseMirror's `joinTextblocksAround`.
+fn join_textblocks_around(tr: &mut Transaction, cut: &ResolvedPos) -> bool {
+    let (Some(before), Some(after)) = (cut.node_before(), cut.node_after()) else { return false };
+    let (mut before_text, mut before_pos) = (before.clone(), cut.pos.get().saturating_sub(1));
+    while !before_text.is_textblock() {
+        if before_text.ty().is_isolating() {
+            return false;
+        }
+        let Some(child) = before_text.last_child() else { return false };
+        before_text = child.clone();
+        before_pos = before_pos.saturating_sub(1);
+    }
+    let (mut after_text, mut after_pos) = (after.clone(), cut.pos.get() + 1);
+    while !after_text.is_textblock() {
+        if after_text.ty().is_isolating() {
+            return false;
+        }
+        let Some(child) = after_text.first_child() else { return false };
+        after_text = child.clone();
+        after_pos += 1;
+    }
+    let Ok(Some(step)) = crate::fit::replace_step(tr.doc(), Pos::new(before_pos), Pos::new(after_pos), &Slice::empty()) else {
+        return false;
+    };
+    match &step {
+        Step::Replace { from, slice, .. } if from.get() == before_pos && slice.size() < after_pos - before_pos => {}
+        Step::ReplaceAround { from, .. } if from.get() == before_pos => {}
+        _ => return false,
+    }
+    if tr.step(step).is_err() {
+        return false;
+    }
+    tr.set_selection(Selection::cursor(Pos::new(before_pos)));
+    true
+}
+
+/// ProseMirror's `joinTextblockBackward`.
+pub(crate) fn join_textblock_backward(tr: &mut Transaction) -> bool {
+    let Some(c) = cursor(tr).filter(|c| c.parent_offset == 0) else { return false };
+    let Some(cut) = find_cut_before(&c) else { return false };
+    join_textblocks_around(tr, &cut)
+}
+
+/// ProseMirror's `joinTextblockForward`.
+pub(crate) fn join_textblock_forward(tr: &mut Transaction) -> bool {
+    let Some(c) = cursor(tr).filter(|c| c.parent_offset >= c.parent().content_size()) else { return false };
+    let Some(cut) = find_cut_after(&c) else { return false };
+    join_textblocks_around(tr, &cut)
+}
+
+/// ProseMirror's `joinPoint(doc, pos, dir)`.
+pub(crate) fn join_point(doc: &Node, mut pos: u32, dir: i32) -> Option<u32> {
+    let r = doc.resolve(Pos::new(pos)).ok()?;
+    for d in (0..=r.depth()).rev() {
+        let before = if d == r.depth() {
+            r.node_before()
+        } else if dir > 0 {
+            Some(r.node(d + 1).clone())
+        } else {
+            let idx = r.index(d);
+            idx.checked_sub(1).map(|i| r.node(d).child(i).clone())
+        };
+        if before.is_some_and(|b| !b.is_textblock()) && can_join(doc, Pos::new(pos)) {
+            return Some(pos);
+        }
+        if d == 0 {
+            break;
+        }
+        pos = if dir < 0 { r.before(d) } else { r.after(d) };
+    }
+    None
+}
+
+/// Tiptap's `joinItemForward`.
+pub(crate) fn join_item_forward(tr: &mut Transaction) -> bool {
+    let Some((from, _)) = from_to(tr) else { return false };
+    let Some(point) = join_point(tr.doc(), from.pos.get(), 1) else { return false };
+    let Some(r) = resolve(tr, point) else { return false };
+    let (Some(before), Some(after)) = (r.node_before(), r.node_after()) else { return false };
+    if before.ty().is_isolating() || after.ty().is_isolating() {
+        return false;
+    }
+    tr.join(Pos::new(point), 2).is_ok()
+}
+
+/// ProseMirror's `sinkListItem(listItem)`.
+pub(crate) fn sink_list_item(tr: &mut Transaction) -> bool {
+    let Some((f, t)) = from_to(tr) else { return false };
+    let pred = |n: &Node| n.child_count() > 0 && n.first_child().is_some_and(|c| is_item(c.ty()));
+    let Some(range) = f.block_range(&t, Some(&pred)) else { return false };
+    let start_index = range.start_index();
+    if start_index == 0 {
+        return false;
+    }
+    let parent = range.parent().clone();
+    let node_before = parent.child(start_index - 1).clone();
+    if !is_item(node_before.ty()) {
+        return false;
+    }
+    let nested_before = node_before.last_child().is_some_and(|c| c.ty().kind() == parent.ty().kind());
+    let inner = if nested_before {
+        Fragment::from_node(Node::with_fragment(NodeType::ListItem, Fragment::empty(), Default::default(), crate::node::BlockKey::fresh()))
+    } else {
+        Fragment::empty()
+    };
+    let list_node = Node::with_fragment(parent.ty().clone(), inner, Default::default(), crate::node::BlockKey::fresh());
+    let item_node = Node::with_fragment(NodeType::ListItem, Fragment::from_node(list_node), Default::default(), crate::node::BlockKey::fresh());
+    let open = if nested_before { 3 } else { 1 };
+    let slice = Slice::new(Fragment::from_node(item_node), open, 0);
+    let (before, after) = (range.start(), range.end());
+    tr.step(Step::ReplaceAround {
+        from: Pos::new(before - open),
+        to: Pos::new(after),
+        gap_from: Pos::new(before),
+        gap_to: Pos::new(after),
+        slice,
+        insert: 1,
+        structure: true,
+    })
+    .is_ok()
+}
+
+/// ProseMirror's `wrapIn(nodeType)`.
+pub(crate) fn wrap_in(tr: &mut Transaction, ty: &NodeType) -> bool {
+    let Some((f, t)) = from_to(tr) else { return false };
+    let Some(range) = f.block_range(&t, None) else { return false };
+    let Some(wrapping) = find_wrapping(&range, ty, None) else { return false };
+    tr.wrap(&range, &wrapping).is_ok()
+}
+
+/// ProseMirror's `lift`.
+pub(crate) fn lift(tr: &mut Transaction) -> bool {
+    let Some((f, t)) = from_to(tr) else { return false };
+    let Some(range) = f.block_range(&t, None) else { return false };
+    let Some(target) = lift_target(&range) else { return false };
+    tr.lift(&range, target).is_ok()
+}

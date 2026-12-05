@@ -1,6 +1,6 @@
 {
  "name": "key-bs-start-of-list-para",
- "divergent": "ListKeymap Backspace (E4): the paragraph after a list joins its last item",
+ "divergent": null,
  "doc": {
   "type": "doc",
   "content": [

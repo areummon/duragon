@@ -1,6 +1,6 @@
 {
  "name": "key-delete-end-of-list-item",
- "divergent": "ListKeymap Delete (E4): the end of an item pulls the text of the next item up",
+ "divergent": null,
  "doc": {
   "type": "doc",
   "content": [

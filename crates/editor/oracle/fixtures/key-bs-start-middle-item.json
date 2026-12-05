@@ -1,6 +1,6 @@
 {
  "name": "key-bs-start-middle-item",
- "divergent": "ListKeymap Backspace (E4): lifts the item out of the list",
+ "divergent": null,
  "doc": {
   "type": "doc",
   "content": [

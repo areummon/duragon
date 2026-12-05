@@ -1,6 +1,6 @@
 {
  "name": "key-bs-quote-second-child",
- "divergent": "Blockquote Backspace (E4): the caret at the start of a non-first child lifts that child out of the quote",
+ "divergent": null,
  "doc": {
   "type": "doc",
   "content": [

@@ -9,6 +9,7 @@ name = "duragon_editor"
 [dependencies]
 anyhow = "1"
 serde_json = "1"
+unicode-segmentation = "1"
 duragon-core = { path = "../core" }
 
 [[bin]]

@@ -1,6 +1,6 @@
 {
  "name": "key-bs-start-nested-first",
- "divergent": "ListKeymap Backspace (E4): moves the nested item up a level",
+ "divergent": null,
  "doc": {
   "type": "doc",
   "content": [

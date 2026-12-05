@@ -13,7 +13,8 @@ use std::time::{Duration, Instant};
 
 use duragon_editor::clipboard::{self, Copied};
 use duragon_editor::commands::{self, Key};
-use duragon_editor::{to_saved_json, BlockKey, EditorState, Mark, Node, Pos, Selection, Transaction};
+use duragon_editor::keymap::{self, EditorAction, Outcome};
+use duragon_editor::{to_saved_json, BlockKey, EditorState, HeadingLevel, Mark, Node, NodeType, Pos, Selection, Transaction};
 use gpui_kit::base::text::editor_host::{FlowPosition, RenderContext};
 use gpui_kit::base::text::TextViewStyle;
 use gpui_kit::*;
@@ -23,6 +24,7 @@ use super::element::{EditorElement, LeafInfo};
 use super::geometry::FrameGeometry;
 use super::layout::{estimate, gap, Ctx, ITEM_GAP};
 use super::project::{heading_metrics, Container, Leaf, Projected, Projection, Style, TextRole, TITLE_SIZE};
+use crate::motion;
 use crate::state::saves::{SaveDoc, SAVE_DEBOUNCE_MS};
 use crate::state::Models;
 use crate::theme::{theme, Theme};
@@ -491,6 +493,42 @@ impl NoteEditor {
         }
     }
 
+    fn run_editor_action(&mut self, action: EditorAction, propagate_on_pass: bool, cx: &mut Context<Self>) {
+        match keymap::run(&action, &self.state, self.now_ms()) {
+            Outcome::Apply(tr) => self.dispatch(*tr, cx),
+            Outcome::Handled => {}
+            Outcome::Pass if propagate_on_pass => cx.propagate(),
+            Outcome::Pass => {}
+        }
+    }
+
+    /// Computes the Duragon placeholder `(text, opacity)` for top-level block `index`, if empty
+    /// and eligible (`src/lib/editor/create.ts:105-111`, `editor.css:115-127`, spec 7.3).
+    pub fn placeholder_for_top_block(&self, index: usize, mind_name: &str) -> Option<(String, f32)> {
+        let doc = &self.state.doc;
+        let block = doc.children().get(index)?;
+        if block.content_size() > 0 {
+            return None;
+        }
+        match block.ty() {
+            NodeType::Title => Some(("Untitled".to_string(), 0.7)),
+            NodeType::Paragraph => {
+                if doc.child_count() == 2 && index == 1 {
+                    return Some(("Just start writing.".to_string(), 1.0));
+                }
+                let origin: u32 = doc.children()[..index].iter().map(Node::size).sum();
+                let anchor = self.state.selection.anchor().get();
+                let has_anchor = anchor >= origin && anchor <= origin + block.size();
+                if has_anchor {
+                    Some((format!("Write, talk to {mind_name}, or type / for commands\u{2026}"), 1.0))
+                } else {
+                    None
+                }
+            }
+            _ => None,
+        }
+    }
+
     fn move_vertical(&mut self, dir: i32, extend: bool, cx: &mut Context<Self>) {
         let doc = &self.state.doc;
         let sel = self.state.selection;
@@ -656,11 +694,31 @@ fn render_context(t: &Theme) -> RenderContext {
     RenderContext::new(style).with_body_font_size(px(size))
 }
 
+/// Resolves the active mind's display name for the editor placeholder (`riddlerName()`).
+fn active_mind_name(cx: &App) -> String {
+    let Some(models) = cx.try_global::<Models>() else {
+        return "Duragon".to_string();
+    };
+    let Some(scope) = models.session.read(cx).scope() else {
+        return "Duragon".to_string();
+    };
+    let riddler_id = &scope.note.read(cx).note.riddler_id;
+    models
+        .library
+        .read(cx)
+        .minds
+        .iter()
+        .find(|r| r.id == *riddler_id)
+        .map(|r| r.name.clone())
+        .unwrap_or_else(|| "Duragon".to_string())
+}
+
 /// Draws containers, which is our layout: gaps, markers, the quote rule and the code box.
 struct Draw<'a> {
     leaves: &'a [Leaf],
     rc: &'a RenderContext,
     code_scrolls: &'a mut HashMap<u64, ScrollHandle>,
+    placeholder: Option<(String, f32)>,
     t: &'a Theme,
     window: &'a mut Window,
     cx: &'a mut App,
@@ -670,6 +728,25 @@ impl Draw<'_> {
     fn leaf(&mut self, i: usize) -> AnyElement {
         let leaf = &self.leaves[i];
         leaf.node.render_with_id(("leaf", leaf.key), FlowPosition::at(&[&leaf.node], 0, true), self.rc, self.window, self.cx)
+    }
+
+    fn placeholder_overlay(&mut self, leaf_key: u64, text: String, opacity: f32) -> AnyElement {
+        let vis = motion::transition_visual(
+            ("placeholder", format!("{leaf_key}")),
+            motion::Visual::SHOWN.with_opacity(opacity),
+            motion::tokens::SETTLE,
+            self.window,
+            self.cx,
+        );
+        let color = Hsla::from(self.t.c.faint).opacity(vis.opacity);
+        div()
+            .absolute()
+            .top_0()
+            .left_0()
+            .whitespace_nowrap()
+            .text_color(color)
+            .child(text)
+            .into_any_element()
     }
 
     fn stack(&mut self, children: &[Container], ctx: Ctx) -> Vec<AnyElement> {
@@ -686,25 +763,39 @@ impl Draw<'_> {
         let size = f32::from(t.size.note);
         match c {
             Container::Text { leaf, role } => {
+                let leaf_key = self.leaves[*leaf].key;
                 let el = self.leaf(*leaf);
+                let ph = self.placeholder.take().map(|(text, opacity)| self.placeholder_overlay(leaf_key, text, opacity));
                 match role {
-                    TextRole::Paragraph => div()
-                        .w_full()
-                        .font_family(t.font.sans)
-                        .line_height(relative(1.8))
-                        .text_size(px(size))
-                        .letter_spacing(relative(-0.004))
-                        .child(el)
-                        .into_any_element(),
-                    TextRole::Title => div()
-                        .w_full()
-                        .font_family(t.font.sans)
-                        .font_weight(FontWeight(500.0))
-                        .text_size(px(TITLE_SIZE))
-                        .line_height(relative(1.15))
-                        .letter_spacing(relative(-0.032))
-                        .child(el)
-                        .into_any_element(),
+                    TextRole::Paragraph => {
+                        let mut d = div()
+                            .relative()
+                            .w_full()
+                            .font_family(t.font.sans)
+                            .line_height(relative(1.8))
+                            .text_size(px(size))
+                            .letter_spacing(relative(-0.004))
+                            .child(el);
+                        if let Some(p) = ph {
+                            d = d.child(p);
+                        }
+                        d.into_any_element()
+                    }
+                    TextRole::Title => {
+                        let mut d = div()
+                            .relative()
+                            .w_full()
+                            .font_family(t.font.sans)
+                            .font_weight(FontWeight(500.0))
+                            .text_size(px(TITLE_SIZE))
+                            .line_height(relative(1.15))
+                            .letter_spacing(relative(-0.032))
+                            .child(el);
+                        if let Some(p) = ph {
+                            d = d.child(p);
+                        }
+                        d.into_any_element()
+                    }
                     TextRole::Heading(level) => {
                         let (em, weight, tracking) = heading_metrics(*level);
                         div()
@@ -864,6 +955,7 @@ impl Render for NoteEditor {
             }
         }
 
+        let mind_name = active_mind_name(cx);
         self.rendered = blocks.iter().map(Node::key).collect();
         let mut leaf_infos = Vec::new();
         let mut items: Vec<AnyElement> = Vec::with_capacity(blocks.len());
@@ -881,7 +973,8 @@ impl Render for NoteEditor {
                     font_size: l.font_size,
                 });
             }
-            let mut d = Draw { leaves: &p.leaves, rc: &rc, code_scrolls: &mut self.code_scrolls, t: &t, window, cx };
+            let placeholder = self.placeholder_for_top_block(i, &mind_name);
+            let mut d = Draw { leaves: &p.leaves, rc: &rc, code_scrolls: &mut self.code_scrolls, placeholder, t: &t, window, cx };
             items.push(div().id(("block", b.key().get())).mt(px(top_gap)).w_full().child(d.container(&p.tree)).into_any_element());
         }
         if self.last_doc.as_ref().is_none_or(|d| !d.ptr_eq(&self.state.doc)) {
@@ -973,12 +1066,13 @@ impl Render for NoteEditor {
             .on_mouse_up(MouseButton::Left, cx.listener(|this, _, _, _| this.dragging = None))
             .on_mouse_up_out(MouseButton::Left, cx.listener(|this, _, _, _| this.dragging = None))
             .on_action(cx.listener(|this, _: &bindings::Enter, _, cx| {
-                let cmd = commands::enter(&this.state, this.now_ms());
-                this.run_cmd(cmd, cx);
+                this.run_editor_action(EditorAction::Enter, false, cx);
+            }))
+            .on_action(cx.listener(|this, _: &bindings::ModEnter, _, cx| {
+                this.run_editor_action(EditorAction::ModEnter, false, cx);
             }))
             .on_action(cx.listener(|this, _: &bindings::HardBreak, _, cx| {
-                let cmd = commands::hard_break(&this.state, this.now_ms());
-                this.run_cmd(cmd, cx);
+                this.run_editor_action(EditorAction::HardBreak, false, cx);
             }))
             .on_action(cx.listener(|this, _: &bindings::Backspace, _, cx| {
                 let cmd = commands::key(&this.state, Key::Backspace, this.now_ms());
@@ -995,6 +1089,12 @@ impl Render for NoteEditor {
             .on_action(cx.listener(|this, _: &bindings::DeleteWordRight, _, cx| {
                 let cmd = commands::delete_word(&this.state, 1, this.now_ms());
                 this.run_cmd(cmd, cx);
+            }))
+            .on_action(cx.listener(|this, _: &bindings::Tab, _, cx| {
+                this.run_editor_action(EditorAction::Tab, true, cx);
+            }))
+            .on_action(cx.listener(|this, _: &bindings::ShiftTab, _, cx| {
+                this.run_editor_action(EditorAction::ShiftTab, true, cx);
             }))
             .on_action(cx.listener(|this, _: &bindings::MoveLeft, _, cx| {
                 let sel = commands::move_char(&this.state, -1, false);
@@ -1013,7 +1113,13 @@ impl Render for NoteEditor {
                 this.set_selection(sel, false, cx);
             }))
             .on_action(cx.listener(|this, _: &bindings::MoveUp, _, cx| this.move_vertical(-1, false, cx)))
-            .on_action(cx.listener(|this, _: &bindings::MoveDown, _, cx| this.move_vertical(1, false, cx)))
+            .on_action(cx.listener(|this, _: &bindings::MoveDown, _, cx| {
+                if let Outcome::Apply(tr) = keymap::run(&EditorAction::ArrowDownCodeExit, &this.state, this.now_ms()) {
+                    this.dispatch(*tr, cx);
+                } else {
+                    this.move_vertical(1, false, cx);
+                }
+            }))
             .on_action(cx.listener(|this, _: &bindings::SelectUp, _, cx| this.move_vertical(-1, true, cx)))
             .on_action(cx.listener(|this, _: &bindings::SelectDown, _, cx| this.move_vertical(1, true, cx)))
             .on_action(cx.listener(|this, _: &bindings::MoveWordLeft, _, cx| {
@@ -1081,8 +1187,34 @@ impl Render for NoteEditor {
                 this.run_cmd(cmd, cx);
             }))
             .on_action(cx.listener(|this, _: &bindings::ToggleStrike, _, cx| {
-                let cmd = commands::toggle_mark(&this.state, Mark::Strike, this.now_ms());
-                this.run_cmd(cmd, cx);
+                this.run_editor_action(EditorAction::ToggleMark(Mark::Strike), false, cx);
+            }))
+            .on_action(cx.listener(|this, _: &bindings::SetParagraph, _, cx| {
+                this.run_editor_action(EditorAction::SetParagraph, false, cx);
+            }))
+            .on_action(cx.listener(|this, _: &bindings::SetHeading1, _, cx| {
+                this.run_editor_action(EditorAction::SetHeading(HeadingLevel::H1), false, cx);
+            }))
+            .on_action(cx.listener(|this, _: &bindings::SetHeading2, _, cx| {
+                this.run_editor_action(EditorAction::SetHeading(HeadingLevel::H2), false, cx);
+            }))
+            .on_action(cx.listener(|this, _: &bindings::SetHeading3, _, cx| {
+                this.run_editor_action(EditorAction::SetHeading(HeadingLevel::H3), false, cx);
+            }))
+            .on_action(cx.listener(|this, _: &bindings::SetHeading4, _, cx| {
+                this.run_editor_action(EditorAction::SetHeading(HeadingLevel::H4), false, cx);
+            }))
+            .on_action(cx.listener(|this, _: &bindings::ToggleBlockquote, _, cx| {
+                this.run_editor_action(EditorAction::ToggleBlockquote, false, cx);
+            }))
+            .on_action(cx.listener(|this, _: &bindings::ToggleOrderedList, _, cx| {
+                this.run_editor_action(EditorAction::ToggleOrderedList, false, cx);
+            }))
+            .on_action(cx.listener(|this, _: &bindings::ToggleBulletList, _, cx| {
+                this.run_editor_action(EditorAction::ToggleBulletList, false, cx);
+            }))
+            .on_action(cx.listener(|this, _: &bindings::ToggleCodeBlock, _, cx| {
+                this.run_editor_action(EditorAction::ToggleCodeBlock, false, cx);
             }))
             .on_action(cx.listener(|this, _: &bindings::Copy, _, cx| this.copy_selection(cx)))
             .on_action(cx.listener(|this, _: &bindings::Cut, _, cx| this.cut_selection(cx)))

@@ -3,6 +3,9 @@
 //! the steps (and with them history, mapping and selection) are the ones the real editor makes. The keymap proper,
 //! input rules and the list, quote and code-block key rules arrive with E4; `key` carries only the rules that
 //! decide whether Backspace and Delete reach the document.
+use unicode_segmentation::UnicodeSegmentation;
+
+use crate::input_rules;
 use crate::node::{Fragment, Node};
 use crate::pm_commands::{self as pm, from_to, resolve};
 use crate::pos::Pos;
@@ -154,19 +157,199 @@ fn clear_first_block(tr: &mut Transaction) -> bool {
     clear_nodes(tr)
 }
 
-/// Backspace or Delete through the rules this crate has, then the browser's own deletion of one character. `handled`
-/// is whether anything took the key. Rules that arrive with E4 (list, quote and code-block key handlers) are not here.
+/// Tiptap's `ListKeymap` Backspace:
+/// 1. At start of a block right after a list: pulls the block into the list's last item and joins backward.
+/// 2. At start of the first child of a `listItem`: lifts the item out of its list.
+fn list_keymap_backspace(tr: &mut Transaction) -> bool {
+    let doc = tr.doc().clone();
+    let sel = tr.selection();
+    if !sel.is_empty(&doc) {
+        return false;
+    }
+    let Ok(anchor) = doc.resolve(sel.anchor()) else { return false };
+    let in_item = is_node_active(tr, Kind::ListItem, |_| true);
+    if !in_item {
+        let prev_pos = anchor.pos.get().saturating_sub(2);
+        let has_list_before = doc
+            .resolve(Pos::new(prev_pos))
+            .ok()
+            .is_some_and(|r| matches!(r.parent().ty().kind(), Kind::BulletList | Kind::OrderedList));
+        if has_list_before && anchor.depth() >= 1 {
+            let before_block = anchor.before(anchor.depth());
+            if before_block == 0 {
+                return false;
+            }
+            let Ok(list_r) = doc.resolve(Pos::new(before_block - 1)) else { return false };
+            let list_node = list_r.parent();
+            let list_start = list_r.start(list_r.depth());
+            let mut last_item: Option<(u32, Node)> = None;
+            list_node.nodes_between(0, list_node.content_size(), &mut |node, pos, _, _| {
+                if node.ty().kind() == Kind::ListItem {
+                    last_item = Some((pos, node.clone()));
+                }
+                true
+            });
+            let Some((rel_pos, item_node)) = last_item else { return false };
+            let target = list_start + rel_pos + item_node.size() - 1;
+            let block = anchor.parent().clone();
+            let block_after = anchor.after(anchor.depth());
+            if tr.delete(Pos::new(before_block), Pos::new(block_after)).is_err() {
+                return false;
+            }
+            if tr.insert(Pos::new(target), vec![block]).is_err() {
+                return false;
+            }
+            tr.set_selection(Selection::cursor(Pos::new(target + 1)));
+            pm::join_textblock_backward(tr);
+            return true;
+        }
+        return false;
+    }
+    if anchor.parent_offset != 0 || anchor.depth() < 2 {
+        return false;
+    }
+    let item_depth = anchor.depth() - 1;
+    if anchor.node(item_depth).ty().kind() != Kind::ListItem || anchor.index(item_depth) != 0 {
+        return false;
+    }
+    pm::lift_list_item(tr)
+}
+
+/// Finds the deepest `listItem` ancestor of `$from`, returning `(pos_in_item, depth)`.
+fn find_list_item_pos(doc: &Node, pos: Pos) -> Option<(u32, u32)> {
+    let r = doc.resolve(pos).ok()?;
+    let mut d = r.depth();
+    let mut cur = r.pos.get();
+    while d > 0 {
+        if r.node(d).ty().kind() == Kind::ListItem {
+            return Some((cur, d));
+        }
+        d -= 1;
+        cur = cur.saturating_sub(1);
+    }
+    None
+}
+
+/// Depth of the `listItem` at `pos + 4`, matching Tiptap's `getNextListDepth`.
+fn next_list_item_depth(doc: &Node, item_pos: u32) -> Option<u32> {
+    let probe = item_pos + 4;
+    if probe > doc.content_size() {
+        return None;
+    }
+    let r = doc.resolve(Pos::new(probe)).ok()?;
+    (1..=r.depth()).rev().find(|&d| r.node(d).ty().kind() == Kind::ListItem)
+}
+
+/// Tiptap's `ListKeymap` Delete at the end of a `listItem`.
+fn list_keymap_delete(tr: &mut Transaction) -> bool {
+    let doc = tr.doc().clone();
+    let sel = tr.selection();
+    if !sel.is_empty(&doc) || !is_node_active(tr, Kind::ListItem, |_| true) {
+        return false;
+    }
+    let Some((item_before, item_depth, item_node)) = find_parent(tr, |n| n.ty().kind() == Kind::ListItem) else {
+        return false;
+    };
+    let item_end = item_before + item_node.size() - 1;
+    if sel.anchor().get() + 1 != item_end {
+        return false;
+    }
+    if let Some((item_pos, cur_depth)) = find_list_item_pos(&doc, sel.from(&doc)) {
+        if let Some(next_depth) = next_list_item_depth(&doc, item_pos) {
+            if next_depth > cur_depth {
+                let target = Pos::new(sel.from(&doc).get() + 4);
+                if target.get() <= doc.content_size() {
+                    tr.set_selection(Selection::cursor(target));
+                    if pm::lift_list_item(tr) {
+                        pm::join_backward(tr);
+                        return true;
+                    }
+                }
+                return false;
+            }
+            if next_depth < cur_depth {
+                return pm::join_textblock_forward(tr);
+            }
+        }
+    }
+    let _ = item_depth;
+    pm::join_item_forward(tr)
+}
+
+/// Tiptap's `Blockquote` Backspace:
+/// 1. At start of a non-first child of a blockquote: lifts that child out of the blockquote.
+/// 2. At start of a block right after a blockquote ending in a textblock: merges inline content into it.
+fn blockquote_backspace(tr: &mut Transaction) -> bool {
+    let doc = tr.doc().clone();
+    let sel = tr.selection();
+    if !sel.is_empty(&doc) {
+        return false;
+    }
+    let Ok(from) = doc.resolve(sel.from(&doc)) else { return false };
+    if from.parent_offset != 0 || from.depth() == 0 {
+        return false;
+    }
+    let parent_depth = from.depth() - 1;
+    let parent = from.node(parent_depth);
+    let index = from.index(parent_depth);
+    if index == 0 {
+        return false;
+    }
+    if parent.ty().kind() == Kind::Blockquote {
+        return pm::lift(tr);
+    }
+    let previous = parent.child(index - 1);
+    if previous.ty().kind() != Kind::Blockquote || !previous.last_child().is_some_and(Node::is_textblock) {
+        return false;
+    }
+    let block_before = from.before(from.depth());
+    if block_before < 2 {
+        return false;
+    }
+    let target_pos = block_before - 2;
+    let content = from.parent().content().clone();
+    let slice = Slice::new(content, 0, 0);
+    if tr.replace(Pos::new(target_pos), Pos::new(from.after(from.depth())), slice).is_err() {
+        return false;
+    }
+    tr.set_selection(Selection::cursor(Pos::new(target_pos)));
+    true
+}
+
+/// Tiptap's `CodeBlock` Backspace: an empty code block (or caret at doc start) clears to a paragraph.
+fn code_block_backspace(tr: &mut Transaction) -> bool {
+    let doc = tr.doc().clone();
+    let sel = tr.selection();
+    if !sel.is_empty(&doc) {
+        return false;
+    }
+    let Ok(anchor) = doc.resolve(sel.anchor()) else { return false };
+    if anchor.parent().ty().kind() != Kind::CodeBlock {
+        return false;
+    }
+    if anchor.pos.get() == 1 || anchor.parent().content_size() == 0 {
+        return clear_nodes(tr);
+    }
+    false
+}
+
+/// Backspace or Delete through all Tiptap and Duragon key rules, then grapheme-cluster deletion.
 pub fn key(state: &EditorState, key: Key, time_ms: u64) -> Cmd {
     let mut tr = state.tr(Origin::Input, time_ms);
     let handled = match key {
         Key::Backspace => {
-            last_line_backspace(&mut tr)
+            input_rules::undo_input_rule_cmd(&mut tr, state)
+                || last_line_backspace(&mut tr)
+                || code_block_backspace(&mut tr)
                 || title_backspace(&mut tr)
+                || list_keymap_backspace(&mut tr)
+                || blockquote_backspace(&mut tr)
                 || first(&mut tr, &[clear_first_block, delete_selection_cmd, pm::join_backward, pm::select_node_backward])
         }
         Key::Delete => {
             last_line_delete(&mut tr)
                 || title_delete(&mut tr)
+                || list_keymap_delete(&mut tr)
                 || first(&mut tr, &[delete_selection_cmd, pm::delete_current_node, pm::join_forward, pm::select_node_forward])
         }
     };
@@ -177,18 +360,26 @@ pub fn key(state: &EditorState, key: Key, time_ms: u64) -> Cmd {
     native_delete(state, key, time_ms)
 }
 
-/// What the browser does when no key handler takes Backspace or Delete at a caret: remove one character.
+/// What the editor does when no key handler takes Backspace or Delete at a caret: remove one grapheme cluster.
 fn native_delete(state: &EditorState, key: Key, time_ms: u64) -> Cmd {
     let mut tr = state.tr(Origin::Input, time_ms);
     let sel = state.selection;
     let Some(c) = sel.cursor_pos().and_then(|p| state.doc.resolve(p).ok()) else { return Outcome::nothing() };
     let ok = match key {
         Key::Backspace if c.parent_offset > 0 => {
-            let len = c.node_before().map_or(1, |n| n.text().and_then(|t| t.chars().next_back()).map_or(1, |ch| ch.len_utf8() as u32));
+            let len = c.node_before().map_or(1, |n| {
+                n.text()
+                    .and_then(|t| t.graphemes(true).next_back())
+                    .map_or(n.size(), |g| g.len() as u32)
+            });
             tr.delete(Pos::new(c.pos.get() - len), c.pos).is_ok()
         }
         Key::Delete if c.parent_offset < c.parent().content_size() => {
-            let len = c.node_after().map_or(1, |n| n.text().and_then(|t| t.chars().next()).map_or(1, |ch| ch.len_utf8() as u32));
+            let len = c.node_after().map_or(1, |n| {
+                n.text()
+                    .and_then(|t| t.graphemes(true).next())
+                    .map_or(n.size(), |g| g.len() as u32)
+            });
             tr.delete(c.pos, Pos::new(c.pos.get() + len)).is_ok()
         }
         _ => false,
@@ -743,6 +934,106 @@ pub fn lift_list_item(state: &EditorState, time_ms: u64) -> Cmd {
     run(state, Origin::Command, time_ms, pm::lift_list_item)
 }
 
+/// ProseMirror's `sinkListItem(listItem)`.
+pub fn sink_list_item(state: &EditorState, time_ms: u64) -> Cmd {
+    run(state, Origin::Command, time_ms, pm::sink_list_item)
+}
+
+/// Tiptap's `toggleBlockquote`: wraps in a blockquote or lifts out of one.
+pub fn toggle_blockquote(state: &EditorState, time_ms: u64) -> Cmd {
+    run(state, Origin::Command, time_ms, |tr| {
+        if is_node_active(tr, Kind::Blockquote, |_| true) {
+            pm::lift(tr)
+        } else {
+            pm::wrap_in(tr, &NodeType::Blockquote)
+        }
+    })
+}
+
+/// Tiptap's `toggleCodeBlock`: turns the current textblock into a code block, or back to a paragraph.
+pub fn toggle_code_block(state: &EditorState, time_ms: u64) -> Cmd {
+    run(state, Origin::Command, time_ms, |tr| {
+        if is_node_active(tr, Kind::CodeBlock, |_| true) {
+            set_node_cmd(tr, &NodeType::Paragraph)
+        } else {
+            let ty = with_parent_attrs(tr, NodeType::CodeBlock { language: None });
+            set_node_cmd(tr, &ty)
+        }
+    })
+}
+
+/// ProseMirror's `exitCode`: when inside a code block, inserts a paragraph below it and moves the caret there.
+fn exit_code_cmd(tr: &mut Transaction) -> bool {
+    let doc = tr.doc().clone();
+    let sel = tr.selection();
+    let Ok(from) = doc.resolve(sel.from(&doc)) else { return false };
+    let Ok(to) = doc.resolve(sel.to(&doc)) else { return false };
+    if from.parent().ty().kind() != Kind::CodeBlock || !from.same_parent(&to) {
+        return false;
+    }
+    let after = from.after(from.depth());
+    if tr.insert(Pos::new(after), vec![Node::leaf(NodeType::Paragraph)]).is_err() {
+        return false;
+    }
+    let near = pm::near_sel(tr, after + 1, 1);
+    tr.set_selection(near);
+    true
+}
+
+pub fn exit_code(state: &EditorState, time_ms: u64) -> Cmd {
+    run(state, Origin::Input, time_ms, exit_code_cmd)
+}
+
+/// Inserts a `horizontalRule` block and moves the caret into the following paragraph.
+pub fn insert_horizontal_rule(state: &EditorState, time_ms: u64) -> Cmd {
+    run(state, Origin::Command, time_ms, |tr| {
+        let doc = tr.doc().clone();
+        let sel = tr.selection();
+        let Ok(from) = doc.resolve(sel.from(&doc)) else { return false };
+        if from.parent().ty().kind() == Kind::Title {
+            return false;
+        }
+        let block_before = Pos::new(from.before(from.depth()));
+        let block_after = Pos::new(from.after(from.depth()));
+        let empty = from.parent().content_size() == 0;
+        if empty {
+            if tr.replace_with(block_before, block_after, vec![Node::leaf(NodeType::HorizontalRule)]).is_err() {
+                return false;
+            }
+            let after_hr = Pos::new(block_before.get() + 1);
+            let needs_para = tr
+                .doc()
+                .resolve(after_hr)
+                .ok()
+                .and_then(|r| r.node_after().map(|n| !n.is_textblock()))
+                .unwrap_or(true);
+            if needs_para {
+                let _ = tr.insert(after_hr, vec![Node::leaf(NodeType::Paragraph)]);
+            }
+            let near = pm::near_sel(tr, after_hr.get(), 1);
+            tr.set_selection(near);
+            true
+        } else {
+            if tr.insert(block_after, vec![Node::leaf(NodeType::HorizontalRule)]).is_err() {
+                return false;
+            }
+            let after_hr = Pos::new(block_after.get() + 1);
+            let needs_para = tr
+                .doc()
+                .resolve(after_hr)
+                .ok()
+                .and_then(|r| r.node_after().map(|n| !n.is_textblock()))
+                .unwrap_or(true);
+            if needs_para {
+                let _ = tr.insert(after_hr, vec![Node::leaf(NodeType::Paragraph)]);
+            }
+            let near = pm::near_sel(tr, after_hr.get(), 1);
+            tr.set_selection(near);
+            true
+        }
+    })
+}
+
 // ----- history -----
 
 pub fn undo(state: &EditorState, time_ms: u64) -> Cmd {
@@ -774,8 +1065,8 @@ pub fn textblocks_between(doc: &Node, from: Pos, to: Pos) -> Vec<(Pos, Node)> {
 
 // ----- enter, hard break, select all, navigation, word delete -----
 
-/// Enter key: title jumps to first body block, code block inserts newline, list item splits or lifts,
-/// otherwise splits the current block.
+/// Enter key: title jumps to first body block, code block handles fence close / triple-Enter exit / newline,
+/// code-fence opening line turns into codeBlock, list item splits or lifts, otherwise splits the block.
 pub fn enter(state: &EditorState, time_ms: u64) -> Cmd {
     let doc = &state.doc;
     let sel = state.selection;
@@ -789,9 +1080,40 @@ pub fn enter(state: &EditorState, time_ms: u64) -> Cmd {
                 });
             }
             Kind::CodeBlock => {
-                return run(state, Origin::Input, time_ms, |tr| tr.insert_text("\n", None).is_ok());
+                return run(state, Origin::Input, time_ms, |tr| {
+                    let doc = tr.doc().clone();
+                    let sel = tr.selection();
+                    if sel.is_empty(&doc) {
+                        if let Ok(r) = doc.resolve(sel.from(&doc)) {
+                            let block = r.parent();
+                            let at_end = r.parent_offset == block.content_size();
+                            if at_end {
+                                let text = block.text_content();
+                                // Duragon code-fence close: ``` or \n``` at end of code block.
+                                if text == "```" || text.ends_with("\n```") {
+                                    let fence = if text == "```" { 3 } else { 4 };
+                                    if tr.delete(Pos::new(r.pos.get() - fence), r.pos).is_ok() {
+                                        return exit_code_cmd(tr);
+                                    }
+                                }
+                                // Tiptap exitOnTripleEnter: ends with \n\n at end of code block.
+                                if text.ends_with("\n\n") && tr.delete(Pos::new(r.pos.get() - 2), r.pos).is_ok() {
+                                    return exit_code_cmd(tr);
+                                }
+                            }
+                        }
+                    }
+                    tr.insert_text("\n", None).is_ok()
+                });
             }
             _ => {}
+        }
+        // Code fence opening on Enter: ```[lang] or ~~~[lang] at start of textblock.
+        if sel.is_empty(doc) {
+            let mut tr = state.tr(Origin::Input, time_ms);
+            if input_rules::try_fence_on_enter(&mut tr) {
+                return Outcome { handled: true, tr: Some(tr) };
+            }
         }
         // Inside a list item: lift if empty at end, otherwise split list item.
         if from.depth() >= 2 && from.node(from.depth() - 1).ty().kind() == Kind::ListItem {
@@ -809,6 +1131,208 @@ pub fn enter(state: &EditorState, time_ms: u64) -> Cmd {
         }
     }
     split_block(state, time_ms)
+}
+
+/// Mod+Enter: exits a code block below, or inserts a hard break elsewhere (spec 7.3).
+pub fn mod_enter(state: &EditorState, time_ms: u64) -> Cmd {
+    let doc = &state.doc;
+    let sel = state.selection;
+    if let Ok(from) = doc.resolve(sel.from(doc)) {
+        if from.parent().ty().kind() == Kind::CodeBlock {
+            return exit_code(state, time_ms);
+        }
+    }
+    hard_break(state, time_ms)
+}
+
+/// ArrowDown at the end of a code block exits to the next block (or creates one below).
+/// Returns `handled: false` when not at the end of a code block so normal vertical movement runs.
+pub fn arrow_down_code_exit(state: &EditorState, time_ms: u64) -> Cmd {
+    let doc = &state.doc;
+    let sel = state.selection;
+    if !sel.is_empty(doc) {
+        return Outcome::nothing();
+    }
+    let Ok(from) = doc.resolve(sel.from(doc)) else { return Outcome::nothing() };
+    if from.parent().ty().kind() != Kind::CodeBlock || from.parent_offset != from.parent().content_size() {
+        return Outcome::nothing();
+    }
+    let after = from.after(from.depth());
+    if doc.node_at(Pos::new(after)).is_some() {
+        run(state, Origin::Command, time_ms, |tr| {
+            let near = pm::near_sel(tr, after, 1);
+            tr.set_selection(near);
+            true
+        })
+    } else {
+        exit_code(state, time_ms)
+    }
+}
+
+/// Default code-block Tab indentation width (Tiptap `CodeBlock` `DEFAULT_TAB_SIZE = 4`, spec 7.3).
+pub const CODE_TAB_SIZE: usize = 4;
+
+/// Tab key (Duragon Tab rule + CodeBlock indentation + ListItem sink + ListKeymap Tab).
+///
+/// Returns `handled: false` when Tab should leave the editor to the next focusable control.
+pub fn tab(state: &EditorState, time_ms: u64) -> Cmd {
+    let doc = &state.doc;
+    let sel = state.selection;
+    let Ok(from) = doc.resolve(sel.from(doc)) else { return Outcome::nothing() };
+
+    // 1. Inside a code block: insert 4 spaces or indent every selected line.
+    if from.parent().ty().kind() == Kind::CodeBlock {
+        return run(state, Origin::Input, time_ms, |tr| {
+            let doc = tr.doc().clone();
+            let sel = tr.selection();
+            let indent = " ".repeat(CODE_TAB_SIZE);
+            if sel.is_empty(&doc) {
+                return tr.insert_text(&indent, None).is_ok();
+            }
+            let (f, t) = (sel.from(&doc), sel.to(&doc));
+            let Ok(rf) = doc.resolve(f) else { return false };
+            let Ok(rt) = doc.resolve(t) else { return false };
+            if !rf.same_parent(&rt) {
+                return false;
+            }
+            let block_text = rf.parent().text_content();
+            let rel_f = rf.parent_offset as usize;
+            let rel_t = rt.parent_offset as usize;
+            let selected = &block_text[rel_f..rel_t];
+            let indented: String = selected
+                .split('\n')
+                .map(|line| format!("{indent}{line}"))
+                .collect::<Vec<_>>()
+                .join("\n");
+            let new_end = Pos::new(f.get() + indented.len() as u32);
+            if tr.replace_with(f, t, vec![Node::new_text(&indented, MarkSet::new())]).is_err() {
+                return false;
+            }
+            tr.set_selection(Selection::new(f, new_end));
+            true
+        });
+    }
+
+    // 2. Inside a list item: sink if possible, and ALWAYS swallow Tab so focus never leaves mid-list (create.ts:46).
+    let in_list = (1..=from.depth()).any(|d| from.node(d).ty().kind() == Kind::ListItem);
+    if in_list {
+        let sunk = sink_list_item(state, time_ms);
+        return Outcome { handled: true, tr: sunk.tr };
+    }
+
+    // 3. ListKeymap Tab: at start of a textblock immediately after a list, pull block into the list's last item.
+    if sel.is_empty(doc) && from.parent_offset == 0 && from.parent().is_textblock() && from.depth() >= 1 {
+        let idx = from.index(from.depth() - 1);
+        if idx > 0 {
+            let prev = from.node(from.depth() - 1).child(idx - 1);
+            if matches!(prev.ty().kind(), Kind::BulletList | Kind::OrderedList) {
+                if let Some(last_item) = prev.last_child() {
+                    if last_item.ty().kind() == Kind::ListItem {
+                        let block = from.parent().clone();
+                        if last_item.can_replace_all(last_item.child_count(), last_item.child_count(), &Fragment::from_node(block.clone())) {
+                            let block_start = from.before(from.depth());
+                            let block_end = from.after(from.depth());
+                            if block_start >= 2 {
+                                let inside_last_item_end = block_start - 2;
+                                return run(state, Origin::Input, time_ms, |tr| {
+                                    if tr.delete(Pos::new(block_start), Pos::new(block_end)).is_err() {
+                                        return false;
+                                    }
+                                    if tr.insert(Pos::new(inside_last_item_end), vec![block]).is_err() {
+                                        return false;
+                                    }
+                                    tr.set_selection(Selection::cursor(Pos::new(inside_last_item_end + 1)));
+                                    true
+                                });
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // 4. In Title: move caret to start of first body block (create.ts:47-51).
+    if from.parent().ty().kind() == Kind::Title {
+        let target = crate::state::near_at(doc, Pos::new(doc.child(0).size()), 1);
+        return run(state, Origin::Command, time_ms, |tr| {
+            tr.set_selection(target);
+            true
+        });
+    }
+
+    // 5. Anywhere else: pass Tab to GPUI focus traversal.
+    Outcome::nothing()
+}
+
+/// Shift+Tab key: dedents code block lines (up to 4 leading spaces) or lifts list items.
+pub fn shift_tab(state: &EditorState, time_ms: u64) -> Cmd {
+    let doc = &state.doc;
+    let sel = state.selection;
+    let Ok(from) = doc.resolve(sel.from(doc)) else { return Outcome::nothing() };
+
+    // 1. Inside a code block: remove up to CODE_TAB_SIZE leading spaces from current line or selected lines.
+    if from.parent().ty().kind() == Kind::CodeBlock {
+        return run(state, Origin::Input, time_ms, |tr| {
+            let doc = tr.doc().clone();
+            let sel = tr.selection();
+            let Ok(rf) = doc.resolve(sel.from(&doc)) else { return false };
+            if sel.is_empty(&doc) {
+                let code_start = rf.start(rf.depth());
+                let block_text = rf.parent().text_content();
+                let rel = rf.parent_offset as usize;
+                let line_start_rel = block_text[..rel].rfind('\n').map_or(0, |i| i + 1);
+                let leading_spaces = block_text[line_start_rel..].bytes().take_while(|&b| b == b' ').count();
+                let remove = leading_spaces.min(CODE_TAB_SIZE);
+                if remove == 0 {
+                    return true;
+                }
+                let line_start_pos = code_start + line_start_rel as u32;
+                if tr.delete(Pos::new(line_start_pos), Pos::new(line_start_pos + remove as u32)).is_err() {
+                    return false;
+                }
+                if rf.pos.get() - line_start_pos <= remove as u32 {
+                    tr.set_selection(Selection::cursor(Pos::new(line_start_pos)));
+                }
+                return true;
+            }
+            let (f, t) = (sel.from(&doc), sel.to(&doc));
+            let Ok(rt) = doc.resolve(t) else { return false };
+            if !rf.same_parent(&rt) {
+                return false;
+            }
+            let block_text = rf.parent().text_content();
+            let rel_f = rf.parent_offset as usize;
+            let rel_t = rt.parent_offset as usize;
+            let selected = &block_text[rel_f..rel_t];
+            let dedented: String = selected
+                .split('\n')
+                .map(|line| {
+                    let remove = line.bytes().take_while(|&b| b == b' ').count().min(CODE_TAB_SIZE);
+                    &line[remove..]
+                })
+                .collect::<Vec<_>>()
+                .join("\n");
+            let new_end = Pos::new(f.get() + dedented.len() as u32);
+            if dedented.is_empty() {
+                if tr.delete(f, t).is_err() {
+                    return false;
+                }
+            } else if tr.replace_with(f, t, vec![Node::new_text(&dedented, MarkSet::new())]).is_err() {
+                return false;
+            }
+            tr.set_selection(Selection::new(f, new_end));
+            true
+        });
+    }
+
+    // 2. Inside a list item: lift list item.
+    let in_list = (1..=from.depth()).any(|d| from.node(d).ty().kind() == Kind::ListItem);
+    if in_list {
+        return lift_list_item(state, time_ms);
+    }
+
+    Outcome::nothing()
 }
 
 /// Shift+Enter: inserts a `hardBreak` inline node (or `\n` in code blocks; no-op in title).

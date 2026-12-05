@@ -1,6 +1,6 @@
 {
  "name": "key-bs-after-quote",
- "divergent": "Blockquote Backspace (E4): the block right after a quote merges its text into the last textblock of the quote",
+ "divergent": null,
  "doc": {
   "type": "doc",
   "content": [
