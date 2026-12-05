@@ -6,7 +6,7 @@ pub mod layout;
 mod library;
 pub mod saves;
 pub mod session;
-mod settings;
+pub mod settings;
 pub mod toasts;
 mod voice;
 
@@ -20,7 +20,7 @@ pub use layout::{DragSide, Layout};
 pub use library::{Cycle, Library};
 pub use saves::{SaveDoc, Saves};
 pub use session::{NoteScope, OpenNote, Session};
-pub use settings::SettingsStore;
+pub use settings::{ConsentPrompt, ServerState, SettingsStore};
 pub use toasts::{ToastAction, Toasts};
 pub use voice::Voice;
 

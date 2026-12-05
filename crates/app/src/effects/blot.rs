@@ -64,7 +64,7 @@ pub fn blot_path(seed: &str) -> String {
 }
 
 /// Paints a static ink blot of `size` (in rems so it scales cleanly inside `ScaleBox`).
-pub fn blot(seed: &'static str, size: Rems, color: Rgba) -> Div {
+pub fn blot(seed: &str, size: Rems, color: Rgba) -> Div {
     let pts = blot_points(seed);
     div().flex_none().size(size).child(
         canvas(

@@ -8,7 +8,8 @@ use serde_json::json;
 
 use super::harness::{launch_with, Fixture, Harness, Root};
 use super::parity::Rect;
-use crate::state::{DragSide, Layer, Modal, Models};
+use crate::state::{CustomizePage, DragSide, Layer, MindTarget, Modal, Models};
+use crate::views::customize::providers::JobKind;
 use crate::views::note_header::HeaderMenu;
 use crate::views::sidebar::NoteMenuView;
 
@@ -246,6 +247,116 @@ fn prep_header_export_menu(h: &mut Harness) {
     prep_header_menu(h, HeaderMenu::Export);
 }
 
+fn prep_tell_card(h: &mut Harness) {
+    h.cx.update_window(h.window, |_, window, cx| {
+        Models::cloned(cx).layers.update(cx, |l, cx| l.open(Layer::TellCard, window, cx));
+    })
+    .expect("open tell card");
+    h.draw().advance(Duration::from_millis(500));
+}
+
+fn prep_tell_card_typed(h: &mut Harness) {
+    prep_tell_card(h);
+    let ws = h.workspace.clone().expect("workspace");
+    h.cx.update_window(h.window, |_, _, cx| {
+        let tc = ws.read(cx).page.read(cx).tell_card.clone();
+        tc.update(cx, |t, cx| t.set_draft("Prep for an exam. Be tough on hand-waving.", cx));
+    })
+    .expect("type tell card");
+    h.draw().advance(Duration::from_millis(200));
+}
+
+fn prep_brief_saved(h: &mut Harness) {
+    prep_tell_card_typed(h);
+    let ws = h.workspace.clone().expect("workspace");
+    h.cx.update_window(h.window, |_, window, cx| {
+        let tc = ws.read(cx).page.read(cx).tell_card.clone();
+        tc.update(cx, |t, cx| t.save(window, cx));
+    })
+    .expect("save tell card");
+    h.settle();
+    h.draw().advance(Duration::from_millis(500));
+}
+
+fn prep_customize_page(h: &mut Harness, page: CustomizePage) {
+    h.cx.update_window(h.window, |_, window, cx| {
+        Models::cloned(cx)
+            .layers
+            .update(cx, |l, cx| l.open(Layer::Modal(Modal::Customize(page)), window, cx));
+    })
+    .expect("open customize");
+    h.settle();
+    h.draw().advance(Duration::from_millis(500));
+}
+
+fn prep_customize_general(h: &mut Harness) {
+    prep_customize_page(h, CustomizePage::General);
+}
+fn prep_customize_appearance(h: &mut Harness) {
+    prep_customize_page(h, CustomizePage::Appearance);
+}
+fn prep_customize_keyboard(h: &mut Harness) {
+    prep_customize_page(h, CustomizePage::Keyboard);
+}
+fn prep_customize_keyboard_vim(h: &mut Harness) {
+    prep_customize_page(h, CustomizePage::Keyboard);
+    h.cx.update_window(h.window, |_, _, cx| {
+        Models::cloned(cx)
+            .settings
+            .update(cx, |s, cx| s.update(|v| v.vim_mode = true, cx));
+    })
+    .expect("enable vim");
+    h.settle();
+    h.draw().advance(Duration::from_millis(600));
+}
+fn prep_customize_providers(h: &mut Harness) {
+    prep_customize_page(h, CustomizePage::Providers);
+}
+fn prep_customize_providers_model_picker(h: &mut Harness) {
+    prep_customize_page(h, CustomizePage::Providers);
+    let ws = h.workspace.clone().expect("workspace");
+    h.cx.update_window(h.window, |_, window, cx| {
+        let cust = ws.read(cx).customize.clone();
+        cust.update(cx, |c, cx| c.open_model_picker(JobKind::Read, window, cx));
+    })
+    .expect("open model picker");
+    h.draw().advance(Duration::from_millis(600));
+}
+fn prep_customize_minds(h: &mut Harness) {
+    prep_customize_page(h, CustomizePage::Minds);
+}
+fn prep_customize_about(h: &mut Harness) {
+    prep_customize_page(h, CustomizePage::About);
+}
+fn prep_customize_voice(h: &mut Harness) {
+    prep_customize_page(h, CustomizePage::Voice);
+}
+fn prep_customize_help(h: &mut Harness) {
+    prep_customize_page(h, CustomizePage::Help);
+}
+
+fn prep_mind_dialog(h: &mut Harness) {
+    prep_customize_page(h, CustomizePage::Minds);
+    h.cx.update_window(h.window, |_, window, cx| {
+        Models::cloned(cx)
+            .layers
+            .update(cx, |l, cx| l.open(Layer::Modal(Modal::Mind(MindTarget::New { assign: false })), window, cx));
+    })
+    .expect("open mind dialog");
+    h.draw().advance(Duration::from_millis(500));
+}
+
+fn prep_mind_dialog_preset(h: &mut Harness) {
+    prep_mind_dialog(h);
+    let ws = h.workspace.clone().expect("workspace");
+    h.cx.update_window(h.window, |_, _, cx| {
+        let md = ws.read(cx).mind_dialog.clone();
+        md.update(cx, |d, cx| d.select_preset(Some("Staff engineer"), cx));
+    })
+    .expect("select staff engineer preset");
+    h.draw().advance(Duration::from_millis(400));
+}
+
 /// Lets the gallery's entrances finish, so the screenshot shows each surface open.
 fn let_motion_finish(h: &mut Harness) {
     h.draw().advance(Duration::from_millis(800));
@@ -289,6 +400,36 @@ pub const ALL: &[State] = &[
     State { name: "header-mode-menu-dark", root: Root::App, size: (1280., 860.), appearance: Appearance::Dark, masks: &[], fixture: mock_fixture, prepare: prep_header_mode_menu },
     State { name: "header-export-menu-light", root: Root::App, size: (1280., 860.), appearance: Appearance::Light, masks: &[], fixture: mock_fixture, prepare: prep_header_export_menu },
     State { name: "header-export-menu-dark", root: Root::App, size: (1280., 860.), appearance: Appearance::Dark, masks: &[], fixture: mock_fixture, prepare: prep_header_export_menu },
+    State { name: "tell-card-light", root: Root::App, size: (1280., 860.), appearance: Appearance::Light, masks: &[], fixture: mock_fixture, prepare: prep_tell_card },
+    State { name: "tell-card-dark", root: Root::App, size: (1280., 860.), appearance: Appearance::Dark, masks: &[], fixture: mock_fixture, prepare: prep_tell_card },
+    State { name: "tell-card-typed-light", root: Root::App, size: (1280., 860.), appearance: Appearance::Light, masks: &[], fixture: mock_fixture, prepare: prep_tell_card_typed },
+    State { name: "tell-card-typed-dark", root: Root::App, size: (1280., 860.), appearance: Appearance::Dark, masks: &[], fixture: mock_fixture, prepare: prep_tell_card_typed },
+    State { name: "brief-saved-light", root: Root::App, size: (1280., 860.), appearance: Appearance::Light, masks: &[], fixture: mock_fixture, prepare: prep_brief_saved },
+    State { name: "brief-saved-dark", root: Root::App, size: (1280., 860.), appearance: Appearance::Dark, masks: &[], fixture: mock_fixture, prepare: prep_brief_saved },
+    State { name: "customize-general-light", root: Root::App, size: (1280., 860.), appearance: Appearance::Light, masks: &[], fixture: mock_fixture, prepare: prep_customize_general },
+    State { name: "customize-general-dark", root: Root::App, size: (1280., 860.), appearance: Appearance::Dark, masks: &[], fixture: mock_fixture, prepare: prep_customize_general },
+    State { name: "customize-appearance-light", root: Root::App, size: (1280., 860.), appearance: Appearance::Light, masks: &[], fixture: mock_fixture, prepare: prep_customize_appearance },
+    State { name: "customize-appearance-dark", root: Root::App, size: (1280., 860.), appearance: Appearance::Dark, masks: &[], fixture: mock_fixture, prepare: prep_customize_appearance },
+    State { name: "customize-keyboard-light", root: Root::App, size: (1280., 860.), appearance: Appearance::Light, masks: &[], fixture: mock_fixture, prepare: prep_customize_keyboard },
+    State { name: "customize-keyboard-dark", root: Root::App, size: (1280., 860.), appearance: Appearance::Dark, masks: &[], fixture: mock_fixture, prepare: prep_customize_keyboard },
+    State { name: "customize-keyboard-vim-light", root: Root::App, size: (1280., 860.), appearance: Appearance::Light, masks: &[], fixture: mock_fixture, prepare: prep_customize_keyboard_vim },
+    State { name: "customize-keyboard-vim-dark", root: Root::App, size: (1280., 860.), appearance: Appearance::Dark, masks: &[], fixture: mock_fixture, prepare: prep_customize_keyboard_vim },
+    State { name: "customize-providers-light", root: Root::App, size: (1280., 860.), appearance: Appearance::Light, masks: &[], fixture: mock_fixture, prepare: prep_customize_providers },
+    State { name: "customize-providers-dark", root: Root::App, size: (1280., 860.), appearance: Appearance::Dark, masks: &[], fixture: mock_fixture, prepare: prep_customize_providers },
+    State { name: "customize-providers-model-picker-light", root: Root::App, size: (1280., 860.), appearance: Appearance::Light, masks: &[], fixture: mock_fixture, prepare: prep_customize_providers_model_picker },
+    State { name: "customize-providers-model-picker-dark", root: Root::App, size: (1280., 860.), appearance: Appearance::Dark, masks: &[], fixture: mock_fixture, prepare: prep_customize_providers_model_picker },
+    State { name: "customize-minds-light", root: Root::App, size: (1280., 860.), appearance: Appearance::Light, masks: &[], fixture: mock_fixture, prepare: prep_customize_minds },
+    State { name: "customize-minds-dark", root: Root::App, size: (1280., 860.), appearance: Appearance::Dark, masks: &[], fixture: mock_fixture, prepare: prep_customize_minds },
+    State { name: "customize-about-you-light", root: Root::App, size: (1280., 860.), appearance: Appearance::Light, masks: &[], fixture: mock_fixture, prepare: prep_customize_about },
+    State { name: "customize-about-you-dark", root: Root::App, size: (1280., 860.), appearance: Appearance::Dark, masks: &[], fixture: mock_fixture, prepare: prep_customize_about },
+    State { name: "customize-voice-light", root: Root::App, size: (1280., 860.), appearance: Appearance::Light, masks: &[], fixture: mock_fixture, prepare: prep_customize_voice },
+    State { name: "customize-voice-dark", root: Root::App, size: (1280., 860.), appearance: Appearance::Dark, masks: &[], fixture: mock_fixture, prepare: prep_customize_voice },
+    State { name: "customize-help-light", root: Root::App, size: (1280., 860.), appearance: Appearance::Light, masks: &[], fixture: mock_fixture, prepare: prep_customize_help },
+    State { name: "customize-help-dark", root: Root::App, size: (1280., 860.), appearance: Appearance::Dark, masks: &[], fixture: mock_fixture, prepare: prep_customize_help },
+    State { name: "mind-dialog-light", root: Root::App, size: (1280., 860.), appearance: Appearance::Light, masks: &[], fixture: mock_fixture, prepare: prep_mind_dialog },
+    State { name: "mind-dialog-dark", root: Root::App, size: (1280., 860.), appearance: Appearance::Dark, masks: &[], fixture: mock_fixture, prepare: prep_mind_dialog },
+    State { name: "mind-dialog-preset-light", root: Root::App, size: (1280., 860.), appearance: Appearance::Light, masks: &[], fixture: mock_fixture, prepare: prep_mind_dialog_preset },
+    State { name: "mind-dialog-preset-dark", root: Root::App, size: (1280., 860.), appearance: Appearance::Dark, masks: &[], fixture: mock_fixture, prepare: prep_mind_dialog_preset },
 ];
 
 /// Kit gallery render states (not baseline-backed screens; rendered via `parity --gallery`).

@@ -7,12 +7,13 @@ use gpui_kit::*;
 use crate::motion::{tokens, transition_visual, Visual};
 use crate::state::layout::{PAGE_WIDTH_DEFAULT, PAGE_WIDTH_MAX, PAGE_WIDTH_MIN};
 use crate::state::session::NoteScope;
-use crate::state::{DragSide, Models};
+use crate::state::{DragSide, Layer, Models};
 use crate::theme::{theme, Theme, ThemeState};
 use crate::ui;
 use crate::verify::test_id::{TestId, TestIdExt};
 
 use super::note_header::NoteHeaderRow;
+use super::tell_card::{render_brief_bar, TellCard};
 
 #[derive(Clone, Copy)]
 struct ActiveWidthDrag {
@@ -26,20 +27,24 @@ pub struct Page {
     scroll: ScrollHandle,
     drag: Option<ActiveWidthDrag>,
     pub header: Entity<NoteHeaderRow>,
+    pub tell_card: Entity<TellCard>,
     last_note_id: Option<String>,
 }
 
 impl Page {
-    pub fn new(cx: &mut Context<Self>) -> Self {
+    pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let models = Models::get(cx).clone();
         cx.observe(&models.session, |_, _, cx| cx.notify()).detach();
         cx.observe(&models.settings, |_, _, cx| cx.notify()).detach();
         cx.observe(&models.layers, |_, _, cx| cx.notify()).detach();
         cx.observe(&models.layout, |_, _, cx| cx.notify()).detach();
+        cx.observe(&models.library, |_, _, cx| cx.notify()).detach();
         cx.observe_global::<ThemeState>(|_, cx| cx.notify()).detach();
         let header = cx.new(NoteHeaderRow::new);
+        let tell_card = cx.new(|cx| TellCard::new(window, cx));
         cx.observe(&header, |_, _, cx| cx.notify()).detach();
-        Self { scroll: ScrollHandle::new(), drag: None, header, last_note_id: None }
+        cx.observe(&tell_card, |_, _, cx| cx.notify()).detach();
+        Self { scroll: ScrollHandle::new(), drag: None, header, tell_card, last_note_id: None }
     }
 
     pub fn close_header_menu(&mut self, cx: &mut Context<Self>) -> bool {
@@ -168,18 +173,48 @@ impl Page {
         handle.into_any_element()
     }
 
-    /// The editor host slot, mounting `NoteHeaderRow` and the open note's `NoteEditor` above the backlinks footer.
-    fn render_note_slot(&self, scope: &NoteScope, scrolled: bool, vh: f32, t: &Theme, cx: &mut Context<Self>) -> Stateful<Div> {
-        let backlinks = Models::get(cx).session.read(cx).backlinks.clone();
+    /// The editor host slot, mounting `NoteHeaderRow`, `TellCard`/brief, and the open note's `NoteEditor` above the backlinks footer.
+    fn render_note_slot(
+        &self,
+        scope: &NoteScope,
+        scrolled: bool,
+        vh: f32,
+        t: &Theme,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        let models = Models::get(cx).clone();
+        let backlinks = models.session.read(cx).backlinks.clone();
+        let tell_open = models.layers.read(cx).is_open(&Layer::TellCard);
+        let note = scope.note.read(cx).note.clone();
+        let has_brief = !note.brief.trim().is_empty();
+        let has_meta = tell_open || has_brief;
+        let title_gap = if has_meta { 4.0 } else { 12.0 };
 
         let mut slot = div().test_id(TestId::NoteSlot).flex().flex_col();
 
         if scrolled {
-            // Preserve the in-flow height of the header row (32px) + title gap (12px) while the sticky pill floats.
-            slot = slot.child(div().h(px(44.)).flex_none());
+            // Preserve the in-flow height of the header row (32px) while the sticky pill floats.
+            slot = slot.child(div().h(px(32.)).flex_none());
         } else {
-            slot = slot.child(self.header.clone()).child(div().h(px(12.)).flex_none());
+            slot = slot.child(self.header.clone());
         }
+
+        if tell_open {
+            slot = slot.child(self.tell_card.clone());
+        } else if has_brief {
+            let mind_name = models
+                .library
+                .read(cx)
+                .minds
+                .iter()
+                .find(|r| r.id == note.riddler_id)
+                .map(|r| r.name.clone())
+                .unwrap_or_else(|| "Duragon".to_string());
+            slot = slot.child(render_brief_bar(&mind_name, &note.brief, t, window, cx));
+        }
+
+        slot = slot.child(div().h(px(title_gap)).flex_none());
 
         let mut editor_body = div().min_h(px(vh * 0.5)).pb(px(64.)).w_full();
         if let Some(editor) = &scope.editor {
@@ -331,7 +366,7 @@ impl Render for Page {
 
         let scrolled = models.layout.read(cx).scrolled;
         if let Some(scope) = &open_scope {
-            page_col = page_col.child(self.render_note_slot(scope, scrolled, vh, &t, cx));
+            page_col = page_col.child(self.render_note_slot(scope, scrolled, vh, &t, window, cx));
         }
 
         let stage = div()

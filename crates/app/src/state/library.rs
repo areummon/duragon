@@ -1,7 +1,8 @@
 //! Notes, folders, and minds loaded from the notebook, with DB-backed mutations (spec 5.2, design 3.3).
-use duragon_core::model::{Folder, NoteMeta, Riddler};
+use duragon_core::model::{Folder, NoteMeta, NoteMetaPatch, Riddler, BUILTIN_RIDDLER_ID};
 use gpui_kit::Context;
 
+use super::Models;
 use crate::services::Services;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -151,8 +152,85 @@ impl Library {
         })
         .detach();
     }
+
+    /// Creates or updates a custom Mind in SQLite, updates `Library::minds`, optionally assigns
+    /// it to the currently open note, and shows the `"<name> is ready."` toast (spec 4.22).
+    pub fn save_mind(&mut self, riddler: Riddler, assign_to_open_note: bool, cx: &mut Context<Self>) {
+        let task = Services::query(cx, move |s| s.db.save_riddler(&riddler));
+        cx.spawn(async move |this, cx| {
+            match task.await {
+                Ok(saved) => {
+                    let saved_id = saved.id.clone();
+                    let saved_name = saved.name.clone();
+                    let _ = this.update(cx, |lib, cx| {
+                        lib.minds.retain(|m| m.id != saved.id);
+                        lib.minds.push(saved);
+                        sort_minds(&mut lib.minds);
+                        cx.notify();
+                    });
+                    cx.update(|cx| {
+                        let models = Models::get(cx).clone();
+                        if assign_to_open_note {
+                            let patch = NoteMetaPatch { riddler_id: Some(saved_id), ..Default::default() };
+                            models.session.update(cx, |s, cx| s.update_meta(patch, cx));
+                        }
+                        models.toasts.update(cx, |t, cx| t.show(format!("{saved_name} is ready."), None, cx));
+                    });
+                }
+                Err(_) => {
+                    cx.update(|cx| {
+                        Models::cloned(cx)
+                            .toasts
+                            .update(cx, |t, cx| t.show("That Mind couldn’t be saved.", None, cx));
+                    });
+                }
+            }
+        })
+        .detach();
+    }
+
+    /// Deletes a custom Mind from SQLite, removes it from `Library::minds`, and falls back the open
+    /// note to `BUILTIN_RIDDLER_ID` when it was using the deleted Mind (spec 4.22).
+    pub fn delete_mind(&mut self, id: String, cx: &mut Context<Self>) {
+        let task = Services::query(cx, {
+            let id = id.clone();
+            move |s| s.db.delete_riddler(&id)
+        });
+        cx.spawn(async move |this, cx| {
+            if task.await.is_ok() {
+                let _ = this.update(cx, |lib, cx| {
+                    lib.minds.retain(|m| m.id != id);
+                    cx.notify();
+                });
+                cx.update(|cx| {
+                    let models = Models::get(cx).clone();
+                    let uses_deleted = models
+                        .session
+                        .read(cx)
+                        .scope()
+                        .is_some_and(|scope| scope.note.read(cx).note.riddler_id == id);
+                    if uses_deleted {
+                        let patch = NoteMetaPatch {
+                            riddler_id: Some(BUILTIN_RIDDLER_ID.to_string()),
+                            ..Default::default()
+                        };
+                        models.session.update(cx, |s, cx| s.update_meta(patch, cx));
+                    }
+                });
+            }
+        })
+        .detach();
+    }
 }
 
 fn sort_notes(notes: &mut [NoteMeta]) {
     notes.sort_by_key(|a| std::cmp::Reverse(a.updated_at));
+}
+
+fn sort_minds(minds: &mut [Riddler]) {
+    minds.sort_by(|a, b| {
+        b.builtin
+            .cmp(&a.builtin)
+            .then_with(|| a.name.to_ascii_lowercase().cmp(&b.name.to_ascii_lowercase()))
+    });
 }
