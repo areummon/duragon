@@ -19,7 +19,9 @@ use crate::theme::{theme, ThemeState, SWITCH_MS};
 use crate::ui;
 use crate::verify::test_id::{TestId, TestIdExt};
 
+use super::chat::ChatPanel;
 use super::customize::CustomizeDialog;
+use super::drawing::DrawingDialog;
 use super::history::HistoryDialog;
 use super::mind_dialog::MindDialog;
 use super::page::Page;
@@ -39,6 +41,9 @@ impl Global for ThemeCrossFade {}
 /// Captures the live window frame before a theme change so `Workspace` can fade it out
 /// over `SWITCH_MS` (250ms `ease_theme`) above the live new-theme tree. No-op under reduced motion.
 pub fn start_theme_cross_fade(window: &mut Window, cx: &mut App) {
+    if let Some(prev) = cx.try_global::<ThemeCrossFade>().is_some().then(|| cx.remove_global::<ThemeCrossFade>()) {
+        let _ = window.drop_image(prev.snapshot);
+    }
     if theme(cx).reduced_motion {
         return;
     }
@@ -54,9 +59,11 @@ pub struct Workspace {
     pub page: Entity<Page>,
     pub find_bar: Entity<FindBar>,
     pub selection_toolbar: Entity<SelectionToolbar>,
+    pub chat: Entity<ChatPanel>,
     pub palette: Entity<CommandPalette>,
     pub trash: Entity<TrashDialog>,
     pub history: Entity<HistoryDialog>,
+    pub drawing_dialog: Entity<DrawingDialog>,
     pub customize: Entity<CustomizeDialog>,
     pub mind_dialog: Entity<MindDialog>,
     /// Last non-empty toast text & action so exit animations still show the leaving text.
@@ -94,9 +101,11 @@ impl Workspace {
             page: cx.new(|cx| Page::new(window, cx)),
             find_bar,
             selection_toolbar,
+            chat: cx.new(|cx| ChatPanel::new(window, cx)),
             palette: cx.new(|cx| CommandPalette::new(window, cx)),
             trash: cx.new(|cx| TrashDialog::new(window, cx)),
             history: cx.new(|cx| HistoryDialog::new(window, cx)),
+            drawing_dialog: cx.new(DrawingDialog::new),
             customize: cx.new(|cx| CustomizeDialog::new(window, cx)),
             mind_dialog: cx.new(|cx| MindDialog::new(window, cx)),
             last_toast_text: String::new(),
@@ -282,12 +291,16 @@ impl Render for Workspace {
             }
         }
 
+        // 5c. Chat panel (scrim z 38, drawer z 40).
+        root = root.child(self.chat.clone());
+
         // 6. Modals in spec 4 Z-order: Command Palette (z 50), Trash (z 55), History (z 60),
-        //    Customize (z 70), Mind Dialog (z 75).
+        //    DrawingDialog (z 60), Customize (z 70), Mind Dialog (z 75).
         root = root
             .child(self.palette.clone())
             .child(self.trash.clone())
             .child(self.history.clone())
+            .child(self.drawing_dialog.clone())
             .child(self.customize.clone())
             .child(self.mind_dialog.clone());
 
@@ -355,7 +368,8 @@ impl Render for Workspace {
                     .child(img(ImageSource::Render(snap)).size_full()),
             );
         } else if cx.try_global::<ThemeCrossFade>().is_some() {
-            cx.remove_global::<ThemeCrossFade>();
+            let fade = cx.remove_global::<ThemeCrossFade>();
+            let _ = window.drop_image(fade.snapshot);
         }
 
         root.into_any_element()

@@ -1,4 +1,5 @@
 //! App-wide state: a few `Entity` models reached through one `Models` global. Each has one owner and one job.
+pub mod chat;
 pub mod export;
 pub mod keymap;
 pub mod layers;
@@ -13,6 +14,7 @@ mod voice;
 use duragon_core::model::{Folder, Note, NoteMeta, Riddler, Settings};
 use gpui_kit::{App, AppContext, Entity, Global};
 
+pub use chat::Chat;
 pub use export::ExportFormat;
 pub use keymap::{AppAction, Chord, Keymap, APP_ACTIONS, KEYMAP};
 pub use layers::{CustomizePage, Layer, Layers, LayersEvent, MindTarget, Modal, SidebarMode};

@@ -31,7 +31,7 @@ struct PendingSave {
     snapshot: Settings,
     providers_changed: bool,
     search_changed: bool,
-    about_changed: bool,
+    about_edits: usize,
 }
 
 #[derive(Default)]
@@ -79,6 +79,10 @@ impl SettingsStore {
         self.in_flight
     }
 
+    pub fn about_edits_in_flight(&self) -> usize {
+        self.about_edits_in_flight
+    }
+
     /// Installs a consent prompt hook (used by tests to simulate Allow / Don't allow).
     pub fn set_consent_prompt(&mut self, prompt: ConsentPrompt) {
         self.consent_prompt = Some(prompt);
@@ -115,14 +119,14 @@ impl SettingsStore {
                 snapshot: self.value.clone(),
                 providers_changed: prev.providers_changed || providers_changed,
                 search_changed: prev.search_changed || search_changed,
-                about_changed: prev.about_changed || about_changed,
+                about_edits: prev.about_edits + usize::from(about_changed),
             },
             None => PendingSave {
                 seq: self.edit_seq,
                 snapshot: self.value.clone(),
                 providers_changed,
                 search_changed,
-                about_changed,
+                about_edits: usize::from(about_changed),
             },
         };
         self.pending = Some(next);
@@ -174,8 +178,8 @@ impl SettingsStore {
                 match outcome {
                     Ok(()) => {
                         let _ = this.update(cx, |store, cx| {
-                            if job.about_changed {
-                                store.about_edits_in_flight = store.about_edits_in_flight.saturating_sub(1);
+                            if job.about_edits > 0 {
+                                store.about_edits_in_flight = store.about_edits_in_flight.saturating_sub(job.about_edits);
                             }
                             if job.providers_changed {
                                 store.refresh_credentials(cx);
@@ -194,8 +198,8 @@ impl SettingsStore {
                         let reload_task = cx.update(|cx| Services::query(cx, |s| s.db.get_settings()));
                         let reloaded = reload_task.await.ok();
                         let _ = this.update(cx, |store, cx| {
-                            if job.about_changed {
-                                store.about_edits_in_flight = store.about_edits_in_flight.saturating_sub(1);
+                            if job.about_edits > 0 {
+                                store.about_edits_in_flight = store.about_edits_in_flight.saturating_sub(job.about_edits);
                             }
                             // Only revert & toast when no newer edit has superseded this one.
                             if store.edit_seq == job.seq {

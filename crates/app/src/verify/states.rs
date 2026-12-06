@@ -2,7 +2,7 @@
 //! and the steps that put the app in it. Every entry in [`ALL`] maps 1:1 to `<name>.png` in `baseline/`.
 use std::time::Duration;
 
-use duragon_core::model::{Appearance, DeleteMode};
+use duragon_core::model::{Appearance, Author, DeleteMode, DrawingState, Message, Symbol};
 use gpui_kit::{px, size, Focusable};
 use serde_json::json;
 
@@ -520,6 +520,144 @@ fn prep_vim_pill_insert(h: &mut Harness) {
     h.draw().advance(Duration::from_millis(200));
 }
 
+const SAMPLE_DRAWING_SVG: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 170" style="fill:none;stroke-linecap:round;stroke-linejoin:round">
+<g data-step="1" data-caption="Light comes in">
+<path d="M20 30 Q40 52 62 74" stroke="var(--ink)" stroke-width="1.3" marker-end="url(#arrow)"/>
+<path d="M30 20 Q52 44 74 66" stroke="var(--ink)" stroke-width="1.6"/>
+<text x="10" y="14" font-size="12" fill="var(--graphite)" style="font-family:var(--font-sans)">sunlight</text>
+</g>
+<g data-step="2" data-caption="The chloroplast catches it">
+<path d="M110 100 Q112 70 160 68 Q208 70 210 100 Q208 130 160 132 Q112 130 110 100 Z" stroke="var(--ink)" stroke-width="1.6" style="fill:var(--riddle-wash)"/>
+<path d="M135 100 Q160 88 186 100" stroke="var(--faint)" stroke-width="1.2"/>
+<text x="124" y="156" font-size="14" fill="var(--ink)" style="font-family:var(--font-voice)">chloroplast</text>
+</g>
+<g data-step="3" data-caption="Sugar and oxygen come out">
+<path d="M214 98 Q250 94 288 98" stroke="var(--ink)" stroke-width="1.3" marker-end="url(#arrow)"/>
+<text x="232" y="86" font-size="12" fill="var(--graphite)" style="font-family:var(--font-sans)">sugar + O2</text>
+</g>
+</svg>"#;
+
+const RICH_CHAT_PROMPT: &str = "Show me the formula and some code for it";
+
+fn rich_chat_answer() -> String {
+    [
+        "The area grows with the square of the radius, $A = \\pi r^2$, so doubling $r$ quadruples it. Summed over thin rings it is",
+        "$$A = \\int_0^r 2\\pi s\\,ds = \\pi r^2$$",
+        "In code, `area(r)` is one line:",
+        "```python\nimport math\n\ndef area(r: float) -> float:\n    return math.pi * r ** 2  # square of the radius\n```",
+        "What happens to $A$ when $r$ is negative?",
+    ]
+    .join("\n\n")
+}
+
+fn rich_chat_symbols() -> Vec<Symbol> {
+    vec![
+        Symbol { tex: "A".into(), meaning: "area of the circle".into() },
+        Symbol { tex: "\\pi".into(), meaning: "circumference over diameter, about 3.14".into() },
+        Symbol { tex: "r".into(), meaning: "radius of the circle".into() },
+        Symbol { tex: "s".into(), meaning: "radius of one thin ring".into() },
+    ]
+}
+
+fn prep_chat_empty(h: &mut Harness) {
+    h.cx.update_window(h.window, |_, window, cx| {
+        Models::cloned(cx).layers.update(cx, |l, cx| l.open(Layer::Chat, window, cx));
+    })
+    .expect("open chat");
+    h.settle();
+    h.draw().advance(Duration::from_millis(600));
+}
+
+fn prep_chat_waiting(h: &mut Harness) {
+    prep_chat_empty(h);
+    let note_id = h.snapshot().open_note_id.expect("open note id");
+    h.cx.update_window(h.window, |_, _, cx| {
+        if let Some(chat) = Models::get(cx).session.read(cx).scope().map(|s| s.chat.clone()) {
+            let msg = Message {
+                id: "m-user-1".into(),
+                note_id: note_id.clone(),
+                thread_id: None,
+                author: Author::You,
+                text: RICH_CHAT_PROMPT.into(),
+                drawing: DrawingState::None,
+                svg: None,
+                sources: Vec::new(),
+                symbols: Vec::new(),
+                trimmed: false,
+                created_at: 1,
+            };
+            chat.update(cx, |c, cx| c.seed(vec![msg], String::new(), true, cx));
+        }
+    })
+    .expect("seed waiting chat");
+    h.draw().advance(Duration::from_millis(300));
+}
+
+fn prep_chat_reply(h: &mut Harness) {
+    prep_chat_empty(h);
+    let note_id = h.snapshot().open_note_id.expect("open note id");
+    let ws = h.workspace.clone().expect("workspace");
+    h.cx.update_window(h.window, |_, _, cx| {
+        let chat_panel = ws.read(cx).chat.clone();
+        chat_panel.update(cx, |panel, cx| panel.set_forced_drawing_step(Some(2), cx));
+        if let Some(chat) = Models::get(cx).session.read(cx).scope().map(|s| s.chat.clone()) {
+            let user_msg = Message {
+                id: "m-user-1".into(),
+                note_id: note_id.clone(),
+                thread_id: None,
+                author: Author::You,
+                text: RICH_CHAT_PROMPT.into(),
+                drawing: DrawingState::None,
+                svg: None,
+                sources: Vec::new(),
+                symbols: Vec::new(),
+                trimmed: false,
+                created_at: 1,
+            };
+            let reply_msg = Message {
+                id: "m-mind-1".into(),
+                note_id: note_id.clone(),
+                thread_id: None,
+                author: Author::Riddled,
+                text: rich_chat_answer(),
+                drawing: DrawingState::Done,
+                svg: Some(SAMPLE_DRAWING_SVG.into()),
+                sources: Vec::new(),
+                symbols: rich_chat_symbols(),
+                trimmed: false,
+                created_at: 2,
+            };
+            chat.update(cx, |c, cx| c.seed(vec![user_msg, reply_msg], String::new(), false, cx));
+        }
+    })
+    .expect("seed chat reply");
+    h.draw().advance(Duration::from_millis(400));
+}
+
+fn prep_chat_pinned(h: &mut Harness) {
+    prep_chat_reply(h);
+    h.cx.update_window(h.window, |_, _, cx| {
+        if let Some(chat) = Models::get(cx).session.read(cx).scope().map(|s| s.chat.clone()) {
+            chat.update(cx, |c, cx| c.set_pinned(true, cx));
+        }
+    })
+    .expect("pin chat");
+    h.draw().advance(Duration::from_millis(500));
+}
+
+fn prep_drawing_dialog(h: &mut Harness) {
+    let ws = h.workspace.clone().expect("workspace");
+    h.cx.update_window(h.window, |_, window, cx| {
+        let dialog = ws.read(cx).drawing_dialog.clone();
+        dialog.update(cx, |d, cx| d.set_forced_step(Some(2), cx));
+        Models::cloned(cx)
+            .layers
+            .update(cx, |l, cx| l.open(Layer::Modal(Modal::Drawing(SAMPLE_DRAWING_SVG.into())), window, cx));
+    })
+    .expect("open drawing dialog");
+    h.draw().advance(Duration::from_millis(400));
+}
+
 /// Every named parity state. Every entry here must map to an existing `<name>.png` in the baseline directory.
 pub const ALL: &[State] = &[
     State { name: "app-default-light", root: Root::App, size: (1280., 860.), appearance: Appearance::Light, masks: &[], fixture: mock_fixture, prepare: settle_shell },
@@ -607,6 +745,23 @@ pub const ALL: &[State] = &[
     State { name: "selection-menu-dark", root: Root::App, size: (1280., 860.), appearance: Appearance::Dark, masks: &[], fixture: mock_fixture, prepare: prep_selection_menu },
     State { name: "selection-ask-light", root: Root::App, size: (1280., 860.), appearance: Appearance::Light, masks: &[], fixture: mock_fixture, prepare: prep_selection_ask },
     State { name: "selection-ask-dark", root: Root::App, size: (1280., 860.), appearance: Appearance::Dark, masks: &[], fixture: mock_fixture, prepare: prep_selection_ask },
+    // P7: chat panel, InkText & AI drawings
+    State { name: "chat-empty-light", root: Root::App, size: (1280., 860.), appearance: Appearance::Light, masks: &[], fixture: mock_fixture, prepare: prep_chat_empty },
+    State { name: "chat-empty-dark", root: Root::App, size: (1280., 860.), appearance: Appearance::Dark, masks: &[], fixture: mock_fixture, prepare: prep_chat_empty },
+    State { name: "chat-narrow-light", root: Root::App, size: (760., 860.), appearance: Appearance::Light, masks: &[], fixture: mock_fixture, prepare: prep_chat_empty },
+    State { name: "chat-narrow-dark", root: Root::App, size: (760., 860.), appearance: Appearance::Dark, masks: &[], fixture: mock_fixture, prepare: prep_chat_empty },
+    State { name: "chat-waiting-light", root: Root::App, size: (1280., 860.), appearance: Appearance::Light, masks: &[], fixture: mock_fixture, prepare: prep_chat_waiting },
+    State { name: "chat-waiting-dark", root: Root::App, size: (1280., 860.), appearance: Appearance::Dark, masks: &[], fixture: mock_fixture, prepare: prep_chat_waiting },
+    State { name: "chat-reply-light", root: Root::App, size: (1280., 860.), appearance: Appearance::Light, masks: &[], fixture: mock_fixture, prepare: prep_chat_reply },
+    State { name: "chat-reply-dark", root: Root::App, size: (1280., 860.), appearance: Appearance::Dark, masks: &[], fixture: mock_fixture, prepare: prep_chat_reply },
+    State { name: "chat-pinned-light", root: Root::App, size: (1280., 860.), appearance: Appearance::Light, masks: &[], fixture: mock_fixture, prepare: prep_chat_pinned },
+    State { name: "chat-pinned-dark", root: Root::App, size: (1280., 860.), appearance: Appearance::Dark, masks: &[], fixture: mock_fixture, prepare: prep_chat_pinned },
+    State { name: "drawing-dialog-light", root: Root::App, size: (1280., 860.), appearance: Appearance::Light, masks: &[], fixture: mock_fixture, prepare: prep_drawing_dialog },
+    State { name: "drawing-dialog-dark", root: Root::App, size: (1280., 860.), appearance: Appearance::Dark, masks: &[], fixture: mock_fixture, prepare: prep_drawing_dialog },
+    State { name: "drawing-done-light", root: Root::App, size: (1280., 860.), appearance: Appearance::Light, masks: &[], fixture: mock_fixture, prepare: settle_shell },
+    State { name: "drawing-done-dark", root: Root::App, size: (1280., 860.), appearance: Appearance::Dark, masks: &[], fixture: mock_fixture, prepare: settle_shell },
+    State { name: "drawing-pending-light", root: Root::App, size: (1280., 860.), appearance: Appearance::Light, masks: &[], fixture: mock_fixture, prepare: settle_shell },
+    State { name: "drawing-pending-dark", root: Root::App, size: (1280., 860.), appearance: Appearance::Dark, masks: &[], fixture: mock_fixture, prepare: settle_shell },
 ];
 
 /// Kit gallery render states (not baseline-backed screens; rendered via `parity --gallery`).

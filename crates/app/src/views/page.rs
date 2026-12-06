@@ -29,6 +29,7 @@ pub struct Page {
     pub header: Entity<NoteHeaderRow>,
     pub tell_card: Entity<TellCard>,
     last_note_id: Option<String>,
+    observed_chat: Option<(EntityId, Subscription)>,
 }
 
 impl Page {
@@ -44,7 +45,7 @@ impl Page {
         let tell_card = cx.new(|cx| TellCard::new(window, cx));
         cx.observe(&header, |_, _, cx| cx.notify()).detach();
         cx.observe(&tell_card, |_, _, cx| cx.notify()).detach();
-        Self { scroll: ScrollHandle::new(), drag: None, header, tell_card, last_note_id: None }
+        Self { scroll: ScrollHandle::new(), drag: None, header, tell_card, last_note_id: None, observed_chat: None }
     }
 
     pub fn close_header_menu(&mut self, cx: &mut Context<Self>) -> bool {
@@ -279,6 +280,16 @@ impl Render for Page {
 
         let sidebar_open = models.layers.read(cx).sidebar_open();
         let chat_open = models.layers.read(cx).chat_open();
+        let open_scope = models.session.read(cx).scope().cloned();
+        let active_chat = open_scope.as_ref().map(|s| s.chat.clone());
+        let active_chat_id = active_chat.as_ref().map(Entity::entity_id);
+        if self.observed_chat.as_ref().map(|(id, _)| *id) != active_chat_id {
+            self.observed_chat = active_chat.as_ref().map(|chat| {
+                let sub = cx.observe(chat, |_, _, cx| cx.notify());
+                (chat.entity_id(), sub)
+            });
+        }
+        let chat_pinned = active_chat.as_ref().is_some_and(|c| c.read(cx).pinned());
         let settings = models.settings.read(cx).value().clone();
         let rendered_width = models.layout.read(cx).rendered_page_width(&settings);
 
@@ -291,7 +302,7 @@ impl Render for Page {
         };
         let stage_opacity = if sidebar_open {
             0.6
-        } else if chat_open {
+        } else if chat_open && !chat_pinned {
             0.5
         } else {
             1.0
@@ -304,7 +315,6 @@ impl Render for Page {
             cx,
         );
 
-        let open_scope = models.session.read(cx).scope().cloned();
         let current_note_id = open_scope.as_ref().map(|s| s.id.clone());
         let mut effective_scroll_y = scroll_y;
         if current_note_id != self.last_note_id {

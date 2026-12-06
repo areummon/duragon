@@ -1,7 +1,10 @@
 //! The app shell views (P4), palette/lifecycle/header/dialog surfaces (P5),
-//! and customize/mind/tell surfaces (P6).
+//! customize/mind/tell surfaces (P6), and chat/InkText/drawings (P7).
+pub mod chat;
 pub mod customize;
+pub mod drawing;
 pub mod history;
+pub mod ink_text;
 pub mod mind_dialog;
 pub mod note_header;
 pub mod page;

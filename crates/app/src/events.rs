@@ -38,17 +38,38 @@ pub fn pump(mut rx: mpsc::UnboundedReceiver<CoreEvent>, cx: &mut App) {
 /// library's `hasOpenQuestion` current.
 pub fn route(event: CoreEvent, cx: &mut App) {
     let models = Models::get(cx).clone();
+    let open_scope = models.session.read(cx).scope().cloned();
     match event {
-        // scope.threads
-        CoreEvent::Thinking { .. } | CoreEvent::Quiet { .. } => {}
-        CoreEvent::AiError { .. } => {}
+        CoreEvent::Thinking { note_id, task, .. } => {
+            if let Some(scope) = open_scope.filter(|s| s.id == note_id) {
+                scope.chat.update(cx, |chat, cx| chat.on_thinking(task, cx));
+            }
+        }
+        CoreEvent::Quiet { .. } => {}
+        CoreEvent::AiError { note_id, task, .. } => {
+            if let Some(scope) = open_scope.filter(|s| s.id == note_id) {
+                scope.chat.update(cx, |chat, cx| chat.on_error(task, cx));
+            }
+        }
         CoreEvent::Thread(thread) => {
             let (note, open) = (thread.note_id.clone(), thread.status == ThreadStatus::Open);
             models.library.update(cx, |library, cx| library.note_activity(&note, open, cx));
+            if let Some(scope) = open_scope.filter(|s| s.id == note) {
+                scope.chat.update(cx, |chat, cx| chat.refresh_thread_counts(cx));
+            }
         }
-        // scope.threads for a thread's message, scope.chat for the chat's
-        CoreEvent::Message(_) => {}
-        CoreEvent::ChatSummary { .. } => {}
+        CoreEvent::Message(msg) => {
+            if msg.thread_id.is_none() {
+                if let Some(scope) = open_scope.filter(|s| s.id == msg.note_id) {
+                    scope.chat.update(cx, |chat, cx| chat.on_message(msg, cx));
+                }
+            }
+        }
+        CoreEvent::ChatSummary { note_id, summary } => {
+            if let Some(scope) = open_scope.filter(|s| s.id == note_id) {
+                scope.chat.update(cx, |chat, cx| chat.on_summary(summary, cx));
+            }
+        }
         CoreEvent::AboutUpdated(about) => models.settings.update(cx, |s, cx| s.about_updated(about, cx)),
         CoreEvent::Voice(event) => models.voice.update(cx, |voice, cx| voice.apply(event, cx)),
     }

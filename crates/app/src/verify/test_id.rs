@@ -67,6 +67,16 @@ pub enum TestId {
     KeyboardRebind(String),
     KeyboardReset(String),
     KeyboardResetAll,
+    /// P7: Chat panel & Drawing dialog.
+    ChatPanel,
+    ChatInput,
+    ChatSend,
+    ChatCopy,
+    ChatClear,
+    ChatPin,
+    ChatClose,
+    ChatChip(usize),
+    DrawingDialog,
 }
 
 impl TestId {

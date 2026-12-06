@@ -93,6 +93,58 @@ pub fn blot(seed: &str, size: Rems, color: Rgba) -> Div {
     )
 }
 
+/// Paints a pulsing "waiting / thinking" ink blot (spec 3.2: `ink-wait`, scale 0.82<->1.0,
+/// opacity 0.45<->0.95, 1.8s ease-in-out infinite; static 0.7 opacity under reduced motion).
+pub fn blot_waiting(
+    id: impl Into<ElementId>,
+    seed: &str,
+    size: Rems,
+    color: Rgba,
+    window: &mut Window,
+    cx: &mut App,
+) -> AnyElement {
+    use crate::motion::{frames, keyframes, Ease, Motion, Reduced};
+
+    let id: ElementId = id.into();
+    let cycle = Motion::new(1800, Ease::InOut);
+    let op_frames = frames(Ease::InOut, [(0.0, 0.45f32), (0.5, 0.95f32), (1.0, 0.45f32)]);
+    let sc_frames = frames(Ease::InOut, [(0.0, 0.82f32), (0.5, 1.0f32), (1.0, 0.82f32)]);
+    let opacity = keyframes((id.clone(), "wait-op"), &op_frames, cycle, true, Reduced::Value(0.7), window, cx);
+    let scale = keyframes((id, "wait-sc"), &sc_frames, cycle, true, Reduced::Value(1.0), window, cx);
+
+    let pts = blot_points(seed);
+    div()
+        .flex_none()
+        .size(size)
+        .opacity(opacity)
+        .child(
+            canvas(
+                |_, _, _| (),
+                move |bounds, (), window, _| {
+                    let map = |(x, y): (f32, f32)| {
+                        let sx = bounds.origin.x + bounds.size.width * ((x * scale - VIEW_MIN) / VIEW_SPAN);
+                        let sy = bounds.origin.y + bounds.size.height * ((y * scale - VIEW_MIN) / VIEW_SPAN);
+                        point(sx, sy)
+                    };
+                    let mid = |a: (f32, f32), b: (f32, f32)| ((a.0 + b.0) * 0.5, (a.1 + b.1) * 0.5);
+                    let mut builder = PathBuilder::fill();
+                    builder.move_to(map(mid(pts[SEGMENTS - 1], pts[0])));
+                    for i in 0..SEGMENTS {
+                        let ctrl = pts[i];
+                        let to = mid(ctrl, pts[(i + 1) % SEGMENTS]);
+                        builder.curve_to(map(to), map(ctrl));
+                    }
+                    builder.close();
+                    if let Ok(path) = builder.build() {
+                        window.paint_path(path, Hsla::from(color));
+                    }
+                },
+            )
+            .size_full(),
+        )
+        .into_any_element()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

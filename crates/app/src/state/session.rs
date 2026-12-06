@@ -4,6 +4,7 @@ use std::path::PathBuf;
 use duragon_core::model::{DeleteMode, Note, NoteId, NoteMeta, NoteMetaPatch};
 use gpui_kit::{AppContext, ClipboardItem, Context, Entity, PathPromptOptions, Task, Window};
 
+use super::chat::Chat;
 use super::export::{self, ExportFormat};
 use super::layers::{Layer, Modal, SidebarMode};
 use super::toasts::ToastAction;
@@ -30,6 +31,7 @@ pub struct NoteScope {
     pub id: String,
     pub note: Entity<OpenNote>,
     pub editor: Option<Entity<NoteEditor>>,
+    pub chat: Entity<Chat>,
 }
 
 #[derive(Default)]
@@ -92,6 +94,7 @@ impl Session {
     }
 
     fn show(&mut self, note: Note, cx: &mut Context<Self>) {
+        let prev_pinned = self.scope.as_ref().is_some_and(|s| s.chat.read(cx).pinned());
         if let Some(prev) = self.scope.as_ref().and_then(|s| s.editor.as_ref()) {
             prev.update(cx, |e, cx| {
                 e.flush(cx).detach();
@@ -104,7 +107,9 @@ impl Session {
         let editor = view_of(&note, select_title, cx).ok();
         cx.set_global(ActiveNote(editor.clone().map(|view| (id.clone(), view))));
         let entity = cx.new(|_| OpenNote::new(note));
-        self.scope = Some(NoteScope { id: id.clone(), note: entity, editor });
+        let chat_id = id.clone();
+        let chat = cx.new(|cx| Chat::new(chat_id, prev_pinned, cx));
+        self.scope = Some(NoteScope { id: id.clone(), note: entity, editor, chat });
         self.backlinks.clear();
         let bl = Services::query(cx, move |s| s.db.list_backlinks(&id));
         let expected = self.scope.as_ref().map(|s| s.id.clone());

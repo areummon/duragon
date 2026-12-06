@@ -1,0 +1,757 @@
+//! Chat drawer panel (`src/lib/components/ChatPanel.svelte`, `EarlierInChat.svelte`,
+//! `TrimmedHint.svelte`, spec 4.5 & 4.17).
+//!
+//! Right-hand slide-in drawer (`min(480, vw)`, 380ms `tokens::DRAWER`) bound to the open note's
+//! `NoteScope::chat` entity. Renders header, scrollable message list (`InkText` + `Drawing`),
+//! `EarlierInChat` summary editor, empty-state chips, thinking blot, and composer input.
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use duragon_core::model::{Author, DrawingState, Symbol};
+use gpui_kit::*;
+
+use crate::effects;
+use crate::motion::{tokens, transition_visual, Visual};
+use crate::state::{Layer, LayersEvent, Modal, Models};
+use crate::theme::{theme, ThemeState};
+use crate::ui::{icon_with_stroke, r, Icon, Stroke};
+use crate::verify::test_id::{TestId, TestIdExt};
+
+use super::drawing::{render_drawing_card, DrawingSize, OnLarger};
+use super::ink_text::{ask_about_symbol, render_ink_text, InkTextProps};
+
+const CHIPS: [&str; 3] = [
+    "What am I still misunderstanding?",
+    "What have we figured out so far?",
+    "What should I work on next?",
+];
+
+pub struct ChatPanel {
+    focus: FocusHandle,
+    scroll: ScrollHandle,
+    draft: String,
+    copied_until: Option<Instant>,
+    summary_open: bool,
+    summary_focused: bool,
+    summary_draft: String,
+    summary_base: String,
+    last_msg_count: usize,
+    last_waiting: bool,
+    observed_chat: Option<(EntityId, Subscription)>,
+    /// Optional forced step for drawings inside chat (used by parity states).
+    forced_drawing_step: Option<usize>,
+}
+
+impl ChatPanel {
+    pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let models = Models::get(cx).clone();
+        let focus = cx.focus_handle();
+
+        cx.observe(&models.session, |_, _, cx| cx.notify()).detach();
+        cx.observe(&models.library, |_, _, cx| cx.notify()).detach();
+        cx.observe(&models.layers, |_, _, cx| cx.notify()).detach();
+        cx.observe_global::<ThemeState>(|_, cx| cx.notify()).detach();
+
+        cx.subscribe_in(&models.layers, window, |this, _, event, window, cx| {
+            if let LayersEvent::Opened(Layer::Chat) = event {
+                window.focus(&this.focus, cx);
+                cx.notify();
+            }
+        })
+        .detach();
+
+        Self {
+            focus,
+            scroll: ScrollHandle::new(),
+            draft: String::new(),
+            copied_until: None,
+            summary_open: false,
+            summary_focused: false,
+            summary_draft: String::new(),
+            summary_base: String::new(),
+            last_msg_count: 0,
+            last_waiting: false,
+            observed_chat: None,
+            forced_drawing_step: None,
+        }
+    }
+
+    pub fn focus_handle(&self) -> FocusHandle {
+        self.focus.clone()
+    }
+
+    pub fn draft(&self) -> &str {
+        &self.draft
+    }
+
+    pub fn set_draft(&mut self, text: impl Into<String>, cx: &mut Context<Self>) {
+        self.draft = text.into();
+        cx.notify();
+    }
+
+    /// Pins the step shown for drawings rendered inside chat messages (used by parity states).
+    pub fn set_forced_drawing_step(&mut self, step: Option<usize>, cx: &mut Context<Self>) {
+        self.forced_drawing_step = step;
+        cx.notify();
+    }
+
+    fn caret_paragraph(cx: &App) -> String {
+        let Some(scope) = Models::get(cx).session.read(cx).scope() else {
+            return String::new();
+        };
+        let Some(editor) = scope.editor.as_ref() else {
+            return String::new();
+        };
+        let state = editor.read(cx).state();
+        let head = state.selection.head(&state.doc);
+        let (idx, _) = state.doc.top_level_at(head);
+        state
+            .doc
+            .children()
+            .get(idx)
+            .map(|n| n.text_content())
+            .unwrap_or_default()
+    }
+
+    pub fn submit(&mut self, text: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
+        let to_send = match text {
+            Some(explicit) => explicit,
+            None => std::mem::take(&mut self.draft),
+        };
+        let trimmed = to_send.trim().to_string();
+        if trimmed.is_empty() {
+            return;
+        }
+        let near = Self::caret_paragraph(cx);
+        if let Some(chat) = Models::get(cx).session.read(cx).scope().map(|s| s.chat.clone()) {
+            chat.update(cx, |c, cx| c.send(trimmed, near, cx));
+        }
+        window.focus(&self.focus, cx);
+        cx.notify();
+    }
+
+    fn clear_chat(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(chat) = Models::get(cx).session.read(cx).scope().map(|s| s.chat.clone()) {
+            chat.update(cx, |c, cx| c.clear(cx));
+        }
+        window.focus(&self.focus, cx);
+        cx.notify();
+    }
+
+    fn copy_chat(&mut self, mind_name: &str, cx: &mut Context<Self>) {
+        let Some(chat) = Models::get(cx).session.read(cx).scope().map(|s| s.chat.clone()) else {
+            return;
+        };
+        let text = chat.read(cx).chat_as_text(mind_name);
+        cx.write_to_clipboard(ClipboardItem::new_string(text));
+        let now = cx.background_executor().now();
+        self.copied_until = Some(now + Duration::from_millis(1200));
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(Duration::from_millis(1200)).await;
+            let _ = this.update(cx, |panel, cx| {
+                panel.copied_until = None;
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn close(window: &mut Window, cx: &mut App) {
+        Models::cloned(cx).layers.update(cx, |l, cx| {
+            l.close(|layer| matches!(layer, Layer::Chat), window, cx);
+        });
+    }
+
+    fn on_composer_key_down(&mut self, e: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let k = &e.keystroke;
+        let mod_key = k.modifiers.control || k.modifiers.platform;
+        if k.key.eq_ignore_ascii_case("escape") {
+            return;
+        }
+        if matches!(k.key.as_str(), "enter" | "return") {
+            cx.stop_propagation();
+            if k.modifiers.shift {
+                self.draft.push('\n');
+                cx.notify();
+            } else {
+                self.submit(None, window, cx);
+            }
+            return;
+        }
+        if k.key == "backspace" {
+            cx.stop_propagation();
+            self.draft.pop();
+            cx.notify();
+            return;
+        }
+        if mod_key && k.key.eq_ignore_ascii_case("v") {
+            cx.stop_propagation();
+            if let Some(item) = cx.read_from_clipboard() {
+                if let Some(txt) = item.text() {
+                    self.draft.push_str(&txt);
+                    cx.notify();
+                }
+            }
+            return;
+        }
+        if !mod_key && !k.modifiers.alt {
+            if let Some(ch) = &k.key_char {
+                if !ch.is_empty() && !ch.chars().all(|c| c.is_control()) {
+                    cx.stop_propagation();
+                    self.draft.push_str(ch);
+                    cx.notify();
+                }
+            }
+        }
+    }
+
+    fn commit_summary(&mut self, cx: &mut Context<Self>) {
+        self.summary_focused = false;
+        let text = self.summary_draft.clone();
+        let base = self.summary_base.clone();
+        if text == base {
+            cx.notify();
+            return;
+        }
+        let Some(chat) = Models::get(cx).session.read(cx).scope().map(|s| s.chat.clone()) else {
+            return;
+        };
+        let task = chat.update(cx, |c, cx| c.save_summary(base, text.clone(), cx));
+        cx.spawn(async move |this, cx| {
+            let saved = task.await;
+            let _ = this.update(cx, |panel, cx| {
+                if saved {
+                    panel.summary_base = text;
+                } else if let Some(c) = Models::get(cx).session.read(cx).scope().map(|s| s.chat.clone()) {
+                    let latest = c.read(cx).summary().to_string();
+                    panel.summary_draft = latest.clone();
+                    panel.summary_base = latest;
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+}
+
+impl Render for ChatPanel {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let t = theme(cx);
+        let models = Models::get(cx).clone();
+        let open = models.layers.read(cx).chat_open();
+        let vw = f32::from(window.viewport_size().width);
+        let panel_w = 480.0f32.min(vw.max(320.0));
+
+        let scope = models.session.read(cx).scope().cloned();
+        let active_chat = scope.as_ref().map(|s| s.chat.clone());
+        let active_chat_id = active_chat.as_ref().map(Entity::entity_id);
+        if self.observed_chat.as_ref().map(|(id, _)| *id) != active_chat_id {
+            self.observed_chat = active_chat.as_ref().map(|chat| {
+                let sub = cx.observe(chat, |_, _, cx| cx.notify());
+                (chat.entity_id(), sub)
+            });
+            self.summary_open = false;
+            self.summary_focused = false;
+        }
+
+        let target = if open {
+            Visual::SHOWN
+        } else {
+            Visual::HIDDEN.with_offset(panel_w, 0.0)
+        };
+        let drawer_v = transition_visual("chat-panel-drawer", target, tokens::DRAWER, window, cx);
+        if !open && drawer_v.opacity <= 0.001 {
+            return div().into_any_element();
+        }
+
+        let (note_title, mind_name) = match scope.as_ref() {
+            Some(s) => {
+                let n = &s.note.read(cx).note;
+                let title = if n.meta.title.trim().is_empty() {
+                    "Untitled".to_string()
+                } else {
+                    n.meta.title.clone()
+                };
+                let mind = models
+                    .library
+                    .read(cx)
+                    .minds
+                    .iter()
+                    .find(|m| m.id == n.riddler_id)
+                    .map(|m| m.name.clone())
+                    .unwrap_or_else(|| "Duragon".to_string());
+                (title, mind)
+            }
+            None => ("Untitled".to_string(), "Duragon".to_string()),
+        };
+
+        let (messages, summary, waiting, pinned, (n_threads, n_open)) = match active_chat.as_ref() {
+            Some(c) => {
+                let r = c.read(cx);
+                (
+                    r.messages().to_vec(),
+                    r.summary().to_string(),
+                    r.waiting(),
+                    r.pinned(),
+                    r.thread_counts(),
+                )
+            }
+            None => (Vec::new(), String::new(), false, false, (0, 0)),
+        };
+
+        if !self.summary_focused && self.summary_draft != summary {
+            self.summary_draft = summary.clone();
+            self.summary_base = summary.clone();
+        }
+
+        // Scroll to bottom when a new message lands or waiting toggles.
+        if messages.len() != self.last_msg_count || waiting != self.last_waiting {
+            self.last_msg_count = messages.len();
+            self.last_waiting = waiting;
+            self.scroll.scroll_to_bottom();
+        }
+
+        let now = cx.background_executor().now();
+        let copied = self.copied_until.is_some_and(|until| now < until);
+        let thread_word = if n_threads == 1 { "thread" } else { "threads" };
+        let sub_text = format!("On “{note_title}”. Reading this note: {n_threads} {thread_word} ({n_open} open)");
+
+        // Header tools
+        let mut tools = div()
+            .flex()
+            .flex_none()
+            .items_center()
+            .gap(px(4.))
+            .text_color(t.c.faint);
+
+        if !messages.is_empty() {
+            let mind_for_copy = mind_name.clone();
+            tools = tools
+                .child(
+                    div()
+                        .test_id(TestId::ChatCopy)
+                        .px(px(8.))
+                        .py(px(4.))
+                        .text_size(px(13.))
+                        .line_height(relative(1.2))
+                        .text_color(if copied { t.c.ink } else { t.c.faint })
+                        .hover(|s| s.text_color(t.c.ink))
+                        .cursor_pointer()
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.copy_chat(&mind_for_copy, cx);
+                        }))
+                        .child(if copied { "Copied" } else { "Copy" }),
+                )
+                .child(
+                    div()
+                        .test_id(TestId::ChatClear)
+                        .px(px(8.))
+                        .py(px(4.))
+                        .text_size(px(13.))
+                        .line_height(relative(1.2))
+                        .text_color(t.c.faint)
+                        .hover(|s| s.text_color(t.c.ink))
+                        .cursor_pointer()
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.clear_chat(window, cx);
+                        }))
+                        .child("Clear"),
+                );
+        }
+
+        let pin_chat = active_chat.clone();
+        let pin_color = if pinned { t.c.ink } else { t.c.faint };
+        tools = tools
+            .child(
+                div()
+                    .test_id(TestId::ChatPin)
+                    .size(px(28.))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .text_color(pin_color)
+                    .hover(|s| s.text_color(t.c.ink))
+                    .cursor_pointer()
+                    .on_click(move |_, _, cx| {
+                        if let Some(chat) = &pin_chat {
+                            chat.update(cx, |c, cx| c.toggle_pinned(cx));
+                        }
+                    })
+                    .child(icon_with_stroke(Icon::Pin, r(15.), Stroke::W15).text_color(pin_color)),
+            )
+            .child(
+                div()
+                    .test_id(TestId::ChatClose)
+                    .size(px(28.))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .text_color(t.c.faint)
+                    .hover(|s| s.text_color(t.c.ink))
+                    .cursor_pointer()
+                    .on_click(|_, window, cx| Self::close(window, cx))
+                    .child(icon_with_stroke(Icon::X, r(17.), Stroke::W15).text_color(t.c.faint)),
+            );
+
+        let header = div()
+            .flex()
+            .items_start()
+            .justify_between()
+            .gap(px(12.))
+            .pt(px(20.))
+            .pr(px(20.))
+            .pb(px(10.))
+            .pl(px(24.))
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(6.))
+                    .min_w_0()
+                    .flex_1()
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(9.))
+                            .font_family(t.font.voice)
+                            .text_size(px(17.))
+                            .line_height(relative(1.2))
+                            .text_color(t.c.riddle)
+                            .child(effects::blot("duragon", r(13.), t.c.riddle))
+                            .child(mind_name),
+                    )
+                    .child(
+                        div()
+                            .pr(px(8.))
+                            .text_size(px(12.5))
+                            .line_height(relative(1.45))
+                            .text_color(t.c.faint)
+                            .child(sub_text),
+                    ),
+            )
+            .child(tools);
+
+        // Scrollable message list
+        let mut body = div()
+            .id("chat-scroll-area")
+            .flex_1()
+            .overflow_y_scroll()
+            .track_scroll(&self.scroll)
+            .pt(px(22.))
+            .px(px(24.))
+            .pb(px(24.))
+            .flex()
+            .flex_col()
+            .gap(px(26.));
+
+        // EarlierInChat disclosure when summary exists
+        if !summary.is_empty() || self.summary_focused {
+            let mut earlier = div().flex().flex_col().gap(px(8.)).mb(px(-6.));
+            let chev_rot = if self.summary_open { std::f32::consts::FRAC_PI_2 } else { 0.0 };
+            earlier = earlier.child(
+                div()
+                    .id("chat-earlier-toggle")
+                    .self_start()
+                    .flex()
+                    .items_center()
+                    .gap(px(6.))
+                    .text_size(px(13.))
+                    .line_height(relative(1.3))
+                    .text_color(if self.summary_open { t.c.ink } else { t.c.faint })
+                    .hover(|s| s.text_color(t.c.ink))
+                    .cursor_pointer()
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.summary_open = !this.summary_open;
+                        if !this.summary_open && this.summary_focused {
+                            this.commit_summary(cx);
+                        }
+                        cx.notify();
+                    }))
+                    .child(
+                        icon_with_stroke(Icon::ChevronRight, r(14.), Stroke::W16)
+                            .text_color(if self.summary_open { t.c.ink } else { t.c.faint })
+                            .with_transformation(Transformation::rotate(radians(chev_rot))),
+                    )
+                    .child("Earlier in this chat"),
+            );
+            if self.summary_open {
+                earlier = earlier
+                    .child(
+                        div()
+                            .text_size(px(12.5))
+                            .line_height(relative(1.45))
+                            .text_color(t.c.faint)
+                            .child("What I remember of the start of this chat. Edit it to change what I keep."),
+                    )
+                    .child(
+                        div()
+                            .w_full()
+                            .min_h(px(120.))
+                            .px(px(14.))
+                            .py(px(12.))
+                            .rounded(px(12.))
+                            .border_1()
+                            .border_color(if self.summary_focused { t.c.faint } else { t.c.rule })
+                            .text_size(px(14.))
+                            .line_height(relative(1.55))
+                            .text_color(t.c.ink)
+                            .child(self.summary_draft.clone()),
+                    );
+            }
+            body = body.child(earlier);
+        }
+
+        if messages.is_empty() {
+            body = body.child(
+                div()
+                    .font_family(t.font.voice)
+                    .text_size(px(16.5))
+                    .line_height(relative(1.55))
+                    .text_color(t.c.riddle)
+                    .child("I've read the whole note and its threads. Ask me anything about it."),
+            );
+            let mut chips_col = div().flex().flex_col().items_start().gap(px(8.)).mt(px(-8.));
+            for (ci, chip) in CHIPS.iter().enumerate() {
+                let chip_text = (*chip).to_string();
+                chips_col = chips_col.child(
+                    div()
+                        .test_id(TestId::ChatChip(ci))
+                        .px(px(14.))
+                        .py(px(8.))
+                        .rounded_full()
+                        .border_1()
+                        .border_color(t.c.rule)
+                        .text_size(px(13.5))
+                        .line_height(relative(1.3))
+                        .text_color(t.c.graphite)
+                        .hover(|s| s.text_color(t.c.ink).bg(t.c.riddle_wash))
+                        .cursor_pointer()
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.submit(Some(chip_text.clone()), window, cx);
+                        }))
+                        .child(*chip),
+                );
+            }
+            body = body.child(chips_col);
+        } else {
+            let chat_for_ask = active_chat.clone();
+            for (mi, m) in messages.iter().enumerate() {
+                if m.author == Author::You {
+                    let bubble = div()
+                        .self_end()
+                        .max_w(relative(0.85))
+                        .px(px(14.))
+                        .py(px(8.))
+                        .rounded(px(16.))
+                        .bg(t.c.shelf)
+                        .child(render_ink_text(
+                            InkTextProps {
+                                id: ("chat-msg-you", mi).into(),
+                                text: &m.text,
+                                font_family: t.font.sans,
+                                font_size: 14.0,
+                                line_height: 1.5,
+                                para_gap: 10.0,
+                                color: t.c.ink,
+                                elapsed_ms: None,
+                                copyable: false,
+                                symbols: &[],
+                                on_ask: None,
+                            },
+                            window,
+                            cx,
+                        ));
+                    body = body.child(bubble);
+                } else {
+                    let elapsed_ms = active_chat
+                        .as_ref()
+                        .and_then(|c| c.read(cx).fresh_elapsed_ms(&m.id, cx));
+                    let on_ask: Option<super::ink_text::OnAskSymbol> = chat_for_ask.clone().map(|chat_ent| {
+                        Arc::new(move |sym: Symbol, _window: &mut Window, cx: &mut App| {
+                            let prompt = ask_about_symbol(&sym);
+                            let near = ChatPanel::caret_paragraph(cx);
+                            chat_ent.update(cx, |c, cx| c.send(prompt, near, cx));
+                        }) as super::ink_text::OnAskSymbol
+                    });
+
+                    let mut reply = div().flex().flex_col().w_full().child(render_ink_text(
+                        InkTextProps {
+                            id: ("chat-msg-mind", mi).into(),
+                            text: &m.text,
+                            font_family: t.font.voice,
+                            font_size: 16.5,
+                            line_height: 1.55,
+                            para_gap: 16.5 * 1.1,
+                            color: t.c.riddle,
+                            elapsed_ms,
+                            copyable: true,
+                            symbols: &m.symbols,
+                            on_ask,
+                        },
+                        window,
+                        cx,
+                    ));
+
+                    if m.trimmed {
+                        reply = reply.child(
+                            div()
+                                .mt(px(6.))
+                                .font_family(t.font.sans)
+                                .text_size(px(12.5))
+                                .line_height(relative(1.4))
+                                .text_color(t.c.faint)
+                                .child("Read around your cursor; the note was too long to read whole."),
+                        );
+                    }
+
+                    if m.drawing != DrawingState::None {
+                        let draw_fresh = active_chat
+                            .as_ref()
+                            .is_some_and(|c| c.read(cx).is_drawing_fresh(&m.id, cx));
+                        let on_larger: Option<OnLarger> =
+                            m.svg.clone().map(|svg_str| {
+                                Arc::new(move |window: &mut Window, cx: &mut App| {
+                                    Models::cloned(cx).layers.update(cx, |l, cx| {
+                                        l.open(Layer::Modal(Modal::Drawing(svg_str.clone())), window, cx);
+                                    });
+                                }) as OnLarger
+                            });
+                        reply = reply.child(
+                            div().mt(px(18.)).w_full().child(render_drawing_card(
+                                ("chat-msg-drawing", mi),
+                                m.drawing,
+                                m.svg.as_deref(),
+                                draw_fresh,
+                                DrawingSize::Large,
+                                self.forced_drawing_step,
+                                on_larger,
+                                window,
+                                cx,
+                            )),
+                        );
+                    }
+
+                    body = body.child(reply);
+                }
+            }
+
+            if waiting {
+                body = body.child(
+                    div().flex().child(effects::blot_waiting(
+                        "chat-waiting-blot",
+                        "thinking",
+                        r(15.),
+                        t.c.riddle,
+                        window,
+                        cx,
+                    )),
+                );
+            }
+        }
+
+        // Compose footer
+        let can_send = !self.draft.trim().is_empty();
+        let composer_focused = self.focus.is_focused(window);
+        let send_btn = {
+            let mut btn = div()
+                .test_id(TestId::ChatSend)
+                .flex_none()
+                .size(px(30.))
+                .rounded_full()
+                .bg(t.c.ink)
+                .text_color(t.c.paper)
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(icon_with_stroke(Icon::ArrowUp, r(16.), Stroke::W18).text_color(t.c.paper));
+            if can_send {
+                btn = btn
+                    .cursor_pointer()
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.submit(None, window, cx);
+                    }));
+            } else {
+                btn = btn.opacity(0.3);
+            }
+            btn
+        };
+
+        let composer_input = div()
+            .test_id(TestId::ChatInput)
+            .track_focus(&self.focus)
+            .flex_1()
+            .min_w_0()
+            .py(px(6.))
+            .font_family(t.font.sans)
+            .text_size(px(15.))
+            .line_height(relative(1.3))
+            .text_color(if self.draft.is_empty() { t.c.faint } else { t.c.ink })
+            .cursor_text()
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _, window, cx| {
+                    cx.stop_propagation();
+                    window.focus(&this.focus, cx);
+                }),
+            )
+            .on_key_down(cx.listener(Self::on_composer_key_down))
+            .child(if self.draft.is_empty() {
+                if composer_focused {
+                    // Subtle placeholder with active focus
+                    "Ask about this note…".to_string()
+                } else {
+                    "Ask about this note…".to_string()
+                }
+            } else {
+                self.draft.clone()
+            });
+
+        let compose = div()
+            .flex()
+            .items_center()
+            .gap(px(12.))
+            .border_t_1()
+            .border_color(t.c.rule)
+            .pt(px(14.))
+            .pr(px(20.))
+            .pb(px(18.))
+            .pl(px(24.))
+            .child(composer_input)
+            .child(send_btn);
+
+        let panel = div()
+            .test_id(TestId::ChatPanel)
+            .absolute()
+            .top_0()
+            .bottom_0()
+            .right(-drawer_v.offset.x)
+            .w(px(panel_w))
+            .bg(t.c.paper)
+            .border_l_1()
+            .border_color(t.c.rule)
+            .opacity(drawer_v.opacity)
+            .flex()
+            .flex_col()
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .child(header)
+            .child(body)
+            .child(compose);
+
+        let mut layer = div().absolute().inset_0();
+        if open && !pinned {
+            layer = layer.child(
+                div()
+                    .id("chat-scrim")
+                    .absolute()
+                    .inset_0()
+                    .on_mouse_down(MouseButton::Left, |_, window, cx| {
+                        cx.stop_propagation();
+                        Self::close(window, cx);
+                    }),
+            );
+        }
+        layer.child(panel).into_any_element()
+    }
+}

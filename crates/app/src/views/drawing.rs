@@ -1,0 +1,891 @@
+//! AI SVG drawings (`src/lib/components/Drawing.svelte`, `DrawingDialog.svelte`, spec 3.9 & 4.14).
+//!
+//! Renders model-generated SVGs via `resvg`/`usvg` with:
+//! - Live CSS variable substitution (`var(--ink)`, `var(--paper)`, `var(--riddle-wash)`, fonts, etc.)
+//! - Injected arrowhead `<defs>` (`#arrow` and `#arrow-quiet`)
+//! - Paper halo `<style>` behind `<text>` labels
+//! - Embedded Newsreader & Instrument Sans fonts loaded into `usvg::fontdb`
+//! - Vertical viewBox cropping to the drawn bounding box + 6px padding
+//! - Theme-fingerprinted raster cache (re-renders automatically on theme/ink change)
+//! - Per-step playback controls (Previous, `n/total`, Next, Replay) and `DrawingDialog` (`Modal::Drawing`).
+use std::collections::HashMap;
+use std::hash::{DefaultHasher, Hash, Hasher};
+use std::sync::{Arc, LazyLock, Mutex};
+use std::time::Instant;
+
+use duragon_core::model::DrawingState;
+use gpui_kit::*;
+use smallvec::smallvec;
+
+use crate::effects;
+use crate::fonts;
+use crate::motion::{presence, Enter, VisualExt};
+use crate::state::{Layer, Modal, Models};
+use crate::theme::{self, theme, to_hex, Theme, ThemeState};
+use crate::ui::{self, close_button, icon_with_stroke, r, shadows, Icon, Stroke};
+use crate::verify::test_id::{TestId, TestIdExt};
+
+const RASTER_SCALE: f32 = 2.0;
+const VIEWBOX_PAD: f32 = 6.0;
+const MAX_CACHE_ENTRIES: usize = 128;
+const STEP_INITIAL_MS: u64 = 120;
+const STEP_INTERVAL_MS: u64 = 1300;
+
+/// Size preset matching `Drawing.svelte`'s `margin | large | dialog`.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum DrawingSize {
+    Margin,
+    Large,
+    Dialog,
+}
+
+/// Fingerprint of every theme property that affects SVG drawing pixels.
+#[derive(Clone, PartialEq, Eq, Hash, Debug)]
+pub struct ThemeFingerprint {
+    dark: bool,
+    paper: [u8; 4],
+    shelf: [u8; 4],
+    code: [u8; 4],
+    ink: [u8; 4],
+    graphite: [u8; 4],
+    faint: [u8; 4],
+    rule: [u8; 4],
+    riddle: [u8; 4],
+    riddle_wash: [u8; 4],
+    riddle_line: [u8; 4],
+}
+
+impl ThemeFingerprint {
+    pub fn of(t: &Theme) -> Self {
+        let q = |c: Rgba| {
+            [
+                (c.r * 255.0).round() as u8,
+                (c.g * 255.0).round() as u8,
+                (c.b * 255.0).round() as u8,
+                (c.a * 255.0).round() as u8,
+            ]
+        };
+        Self {
+            dark: t.dark,
+            paper: q(t.c.paper),
+            shelf: q(t.c.shelf),
+            code: q(t.c.code),
+            ink: q(t.c.ink),
+            graphite: q(t.c.graphite),
+            faint: q(t.c.faint),
+            rule: q(t.c.rule),
+            riddle: q(t.c.riddle),
+            riddle_wash: q(t.c.riddle_wash),
+            riddle_line: q(t.c.riddle_line),
+        }
+    }
+}
+
+/// Rasterized SVG drawing + logical dimensions + extracted step captions.
+#[derive(Clone)]
+pub struct RenderedDrawing {
+    pub image: Arc<RenderImage>,
+    /// Logical width in SVG user units.
+    pub width: f32,
+    /// Logical height in SVG user units.
+    pub height: f32,
+    /// Step captions extracted from `<g data-step data-caption="...">`.
+    pub captions: Vec<String>,
+    /// Raw RGBA bytes (2x scale) for testing theme pixel changes.
+    pub rgba: Arc<[u8]>,
+}
+
+static FONT_DB: LazyLock<Arc<resvg::usvg::fontdb::Database>> = LazyLock::new(|| {
+    let mut db = resvg::usvg::fontdb::Database::new();
+    for bytes in fonts::FILES {
+        db.load_font_data(bytes.to_vec());
+    }
+    db.set_serif_family(fonts::SERIF);
+    db.set_sans_serif_family(fonts::SANS);
+    db.set_monospace_family(fonts::mono());
+    Arc::new(db)
+});
+
+#[derive(Clone, PartialEq, Eq, Hash)]
+struct DrawingCacheKey {
+    svg_hash: u64,
+    theme: ThemeFingerprint,
+    shown_steps: Option<usize>,
+}
+
+type DrawingCache = HashMap<DrawingCacheKey, Result<Arc<RenderedDrawing>, String>>;
+
+/// Callback invoked when the user clicks "See it larger" on a drawing card.
+pub type OnLarger = Arc<dyn Fn(&mut Window, &mut App) + 'static>;
+
+static DRAWING_CACHE: LazyLock<Mutex<DrawingCache>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
+
+fn hash_svg(svg: &str) -> u64 {
+    let mut h = DefaultHasher::new();
+    svg.hash(&mut h);
+    h.finish()
+}
+
+fn rgba_css(c: Rgba) -> String {
+    let r = (c.r * 255.0).round().clamp(0.0, 255.0) as u8;
+    let g = (c.g * 255.0).round().clamp(0.0, 255.0) as u8;
+    let b = (c.b * 255.0).round().clamp(0.0, 255.0) as u8;
+    if (c.a - 1.0).abs() < 0.004 {
+        format!("#{r:02x}{g:02x}{b:02x}")
+    } else {
+        format!("rgba({r}, {g}, {b}, {:.3})", c.a)
+    }
+}
+
+/// Extracts `data-caption` strings from `<g ... data-step ...>` elements in document order.
+pub fn extract_step_captions(svg: &str) -> Vec<String> {
+    let mut captions = Vec::new();
+    let mut rest = svg;
+    while let Some(g_idx) = rest.find("<g") {
+        let after = &rest[g_idx + 2..];
+        let Some(end_tag) = after.find('>') else {
+            break;
+        };
+        let attrs = &after[..end_tag];
+        if attrs.contains("data-step") {
+            let cap = extract_attr(attrs, "data-caption").unwrap_or_default();
+            captions.push(decode_xml_entities(&cap));
+        }
+        rest = &after[end_tag + 1..];
+    }
+    captions
+}
+
+fn extract_attr(attrs: &str, name: &str) -> Option<String> {
+    let needle = format!("{name}=");
+    let idx = attrs.find(&needle)?;
+    let val = &attrs[idx + needle.len()..];
+    let quote = val.as_bytes().first().copied()?;
+    if quote != b'"' && quote != b'\'' {
+        return None;
+    }
+    let inner = &val[1..];
+    let end = inner.find(quote as char)?;
+    Some(inner[..end].to_string())
+}
+
+fn decode_xml_entities(s: &str) -> String {
+    s.replace("&amp;", "&")
+        .replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&quot;", "\"")
+        .replace("&#39;", "'")
+        .replace("&apos;", "'")
+}
+
+/// Substitutes CSS `var(--...)` tokens, injects `#arrow`/`#arrow-quiet` `<defs>` and text halo `<style>`,
+/// and optionally hides `<g data-step>` groups beyond `shown_steps` with `opacity="0"`.
+pub fn preprocess_svg(svg: &str, t: &Theme, shown_steps: Option<usize>) -> String {
+    let paper_hex = to_hex(t.c.paper);
+    let ink_hex = to_hex(t.c.ink);
+    let graphite_hex = to_hex(t.c.graphite);
+    let faint_hex = to_hex(t.c.faint);
+    let rule_hex = to_hex(t.c.rule);
+    let riddle_hex = to_hex(t.c.riddle);
+    let shelf_hex = to_hex(t.c.shelf);
+    let code_hex = to_hex(t.c.code);
+    let wash_css = rgba_css(theme::over(t.c.riddle_wash, t.c.paper));
+    let line_css = rgba_css(t.c.riddle_line);
+
+    let mut out = svg
+        .replace("var(--ink)", &ink_hex)
+        .replace("var(--paper)", &paper_hex)
+        .replace("var(--graphite)", &graphite_hex)
+        .replace("var(--faint)", &faint_hex)
+        .replace("var(--rule)", &rule_hex)
+        .replace("var(--riddle)", &riddle_hex)
+        .replace("var(--riddle-wash)", &wash_css)
+        .replace("var(--riddle-line)", &line_css)
+        .replace("var(--shelf)", &shelf_hex)
+        .replace("var(--code)", &code_hex)
+        // Per Drawing.svelte:160, drawings always keep serif lettering for `--font-voice`.
+        .replace("var(--font-voice)", fonts::SERIF)
+        .replace("var(--font-serif)", fonts::SERIF)
+        .replace("var(--font-sans)", fonts::SANS)
+        .replace("var(--font-mono)", fonts::mono());
+
+    // Inject arrowhead markers and paper halo behind text right after the opening `<svg ...>` tag.
+    let defs_and_style = format!(
+        concat!(
+            "<defs>",
+            "<marker id=\"arrow\" viewBox=\"0 0 8 8\" refX=\"7\" refY=\"4\" markerWidth=\"7\" markerHeight=\"7\" orient=\"auto-start-reverse\">",
+            "<path d=\"M 1 1 L 7 4 L 1 7\" fill=\"none\" stroke=\"{ink}\" stroke-width=\"1.2\" stroke-linecap=\"round\" stroke-linejoin=\"round\"/>",
+            "</marker>",
+            "<marker id=\"arrow-quiet\" viewBox=\"0 0 8 8\" refX=\"7\" refY=\"4\" markerWidth=\"7\" markerHeight=\"7\" orient=\"auto-start-reverse\">",
+            "<path d=\"M 1 1 L 7 4 L 1 7\" fill=\"none\" stroke=\"{graphite}\" stroke-width=\"1.2\" stroke-linecap=\"round\" stroke-linejoin=\"round\"/>",
+            "</marker>",
+            "</defs>",
+            "<style>text {{ paint-order: stroke; stroke: {paper}; stroke-width: 4px; stroke-linejoin: round; font-weight: 420; }}</style>"
+        ),
+        ink = ink_hex,
+        graphite = graphite_hex,
+        paper = paper_hex,
+    );
+
+    if let Some(svg_start) = out.find("<svg") {
+        if let Some(rel_end) = out[svg_start..].find('>') {
+            let insert_at = svg_start + rel_end + 1;
+            out.insert_str(insert_at, &defs_and_style);
+        }
+    }
+
+    if let Some(limit) = shown_steps {
+        out = hide_steps_after(&out, limit);
+    }
+
+    out
+}
+
+fn hide_steps_after(svg: &str, shown: usize) -> String {
+    let mut result = String::with_capacity(svg.len() + 64);
+    let mut rest = svg;
+    let mut step_idx = 0usize;
+    while let Some(g_idx) = rest.find("<g") {
+        result.push_str(&rest[..g_idx]);
+        let after = &rest[g_idx..];
+        let Some(end_tag) = after.find('>') else {
+            result.push_str(after);
+            return result;
+        };
+        let tag = &after[..=end_tag];
+        if tag.contains("data-step") {
+            step_idx += 1;
+            if step_idx > shown {
+                result.push_str(&tag[..tag.len() - 1]);
+                result.push_str(" opacity=\"0\">");
+            } else {
+                result.push_str(tag);
+            }
+        } else {
+            result.push_str(tag);
+        }
+        rest = &after[end_tag + 1..];
+    }
+    result.push_str(rest);
+    result
+}
+
+fn parse_viewbox(svg: &str) -> Option<(f32, f32, f32, f32)> {
+    let start = svg.find("<svg")?;
+    let end = svg[start..].find('>')? + start;
+    let attrs = &svg[start..end];
+    let vb = extract_attr(attrs, "viewBox")?;
+    let nums: Vec<f32> = vb
+        .split(|c: char| c.is_whitespace() || c == ',')
+        .filter(|s| !s.is_empty())
+        .filter_map(|s| s.parse::<f32>().ok())
+        .collect();
+    if nums.len() == 4 {
+        Some((nums[0], nums[1], nums[2], nums[3]))
+    } else {
+        None
+    }
+}
+
+fn replace_viewbox(svg: &str, x: f32, y: f32, w: f32, h: f32) -> String {
+    let Some(start) = svg.find("<svg") else {
+        return svg.to_string();
+    };
+    let Some(rel_end) = svg[start..].find('>') else {
+        return svg.to_string();
+    };
+    let tag = &svg[start..start + rel_end];
+    let Some(vb_idx) = tag.find("viewBox=") else {
+        return svg.to_string();
+    };
+    let after_eq = &tag[vb_idx + 8..];
+    let Some(quote) = after_eq.as_bytes().first().copied() else {
+        return svg.to_string();
+    };
+    let Some(close_rel) = after_eq[1..].find(quote as char) else {
+        return svg.to_string();
+    };
+    let abs_start = start + vb_idx;
+    let abs_end = abs_start + 8 + 1 + close_rel + 1;
+    let replacement = format!("viewBox=\"{x:.2} {y:.2} {w:.2} {h:.2}\"");
+    let mut out = String::with_capacity(svg.len() + 16);
+    out.push_str(&svg[..abs_start]);
+    out.push_str(&replacement);
+    out.push_str(&svg[abs_end..]);
+    out
+}
+
+fn usvg_options() -> resvg::usvg::Options<'static> {
+    resvg::usvg::Options {
+        fontdb: FONT_DB.clone(),
+        font_family: fonts::SERIF.to_string(),
+        ..Default::default()
+    }
+}
+
+/// Renders an AI SVG drawing with theme substitution, arrowhead defs, viewBox cropping, and step visibility.
+/// Results are cached by `(svg_hash, ThemeFingerprint, shown_steps)`.
+pub fn render_drawing(svg: &str, t: &Theme, shown_steps: Option<usize>) -> Result<Arc<RenderedDrawing>, String> {
+    let key = DrawingCacheKey {
+        svg_hash: hash_svg(svg),
+        theme: ThemeFingerprint::of(t),
+        shown_steps,
+    };
+    {
+        let cache = DRAWING_CACHE.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(hit) = cache.get(&key) {
+            return hit.clone();
+        }
+    }
+
+    let result = rasterize_drawing(svg, t, shown_steps);
+    let mut cache = DRAWING_CACHE.lock().unwrap_or_else(|e| e.into_inner());
+    if cache.len() >= MAX_CACHE_ENTRIES {
+        cache.clear();
+    }
+    cache.insert(key, result.clone());
+    result
+}
+
+fn rasterize_drawing(svg: &str, t: &Theme, shown_steps: Option<usize>) -> Result<Arc<RenderedDrawing>, String> {
+    let captions = extract_step_captions(svg);
+    let opts = usvg_options();
+
+    // Measure full-visibility bounding box so vertical cropping stays identical across all steps.
+    let full_svg = preprocess_svg(svg, t, None);
+    let full_tree = resvg::usvg::Tree::from_str(&full_svg, &opts).map_err(|e| e.to_string())?;
+    let crop_vb = if let Some((vx, _vy, vw, _vh)) = parse_viewbox(&full_svg) {
+        let bbox = full_tree.root().bounding_box();
+        if bbox.height() > 0.0 && vw > 0.0 {
+            Some((vx, bbox.top() - VIEWBOX_PAD, vw, bbox.height() + VIEWBOX_PAD * 2.0))
+        } else {
+            None
+        }
+    } else {
+        None
+    };
+
+    let mut active_svg = preprocess_svg(svg, t, shown_steps);
+    if let Some((x, y, w, h)) = crop_vb {
+        active_svg = replace_viewbox(&active_svg, x, y, w, h);
+    }
+
+    let tree = resvg::usvg::Tree::from_str(&active_svg, &opts).map_err(|e| e.to_string())?;
+    let sz = tree.size();
+    let logical_w = sz.width().max(1.0);
+    let logical_h = sz.height().max(1.0);
+    let pw = (logical_w * RASTER_SCALE).ceil().max(1.0) as u32;
+    let ph = (logical_h * RASTER_SCALE).ceil().max(1.0) as u32;
+
+    let mut pm = resvg::tiny_skia::Pixmap::new(pw, ph).ok_or_else(|| "pixmap allocation failed".to_string())?;
+    resvg::render(&tree, resvg::tiny_skia::Transform::from_scale(RASTER_SCALE, RASTER_SCALE), &mut pm.as_mut());
+
+    // Convert premultiplied tiny_skia RGBA to unpremultiplied BGRA for GPUI RenderImage,
+    // and keep unpremultiplied RGBA copy for test inspection.
+    let src = pm.data();
+    let mut bgra = vec![0u8; src.len()];
+    let mut rgba = vec![0u8; src.len()];
+    for ((s, d_bgra), d_rgba) in src
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .zip(bgra.as_chunks_mut::<4>().0.iter_mut())
+        .zip(rgba.as_chunks_mut::<4>().0.iter_mut())
+    {
+        let a = s[3];
+        if a == 0 {
+            continue;
+        }
+        let af = f32::from(a) / 255.0;
+        let ur = (f32::from(s[0]) / af).round().clamp(0.0, 255.0) as u8;
+        let ug = (f32::from(s[1]) / af).round().clamp(0.0, 255.0) as u8;
+        let ub = (f32::from(s[2]) / af).round().clamp(0.0, 255.0) as u8;
+        d_bgra[0] = ub;
+        d_bgra[1] = ug;
+        d_bgra[2] = ur;
+        d_bgra[3] = a;
+        d_rgba[0] = ur;
+        d_rgba[1] = ug;
+        d_rgba[2] = ub;
+        d_rgba[3] = a;
+    }
+
+    let img = image::RgbaImage::from_raw(pw, ph, bgra).ok_or_else(|| "image buffer mismatch".to_string())?;
+    let render_img = Arc::new(RenderImage::new(smallvec![image::Frame::new(img)]));
+    Ok(Arc::new(RenderedDrawing {
+        image: render_img,
+        width: logical_w,
+        height: logical_h,
+        captions,
+        rgba: Arc::from(rgba),
+    }))
+}
+
+#[derive(Clone, Debug)]
+struct PlaybackState {
+    svg_hash: u64,
+    shown: usize,
+    playing: bool,
+    started_at: Instant,
+}
+
+/// Renders an AI drawing card (`pending` / `failed` / `done`) with step playback controls and optional
+/// "See it larger" button (`Drawing.svelte`).
+#[allow(clippy::too_many_arguments)]
+pub fn render_drawing_card(
+    id: impl Into<ElementId>,
+    status: DrawingState,
+    svg: Option<&str>,
+    fresh: bool,
+    size: DrawingSize,
+    forced_step: Option<usize>,
+    on_larger: Option<OnLarger>,
+    window: &mut Window,
+    cx: &mut App,
+) -> AnyElement {
+    let id: ElementId = id.into();
+    let t = theme(cx);
+
+    match status {
+        DrawingState::None => div().into_any_element(),
+        DrawingState::Pending => div()
+            .flex()
+            .items_center()
+            .gap(px(9.))
+            .py(px(6.))
+            .font_family(t.font.serif)
+            .text_size(px(15.))
+            .text_color(t.c.faint)
+            .child(effects::blot_waiting((id, "sketch-blot"), "sketch", r(15.), t.c.riddle, window, cx))
+            .child("Sketching it…")
+            .into_any_element(),
+        DrawingState::Failed => div()
+            .py(px(6.))
+            .font_family(t.font.serif)
+            .text_size(px(14.))
+            .text_color(t.c.faint)
+            .child("Couldn’t sketch that.")
+            .into_any_element(),
+        DrawingState::Done => {
+            let Some(svg_str) = svg else {
+                return div().into_any_element();
+            };
+            let captions = extract_step_captions(svg_str);
+            let total = captions.len();
+            let svg_h = hash_svg(svg_str);
+            let now = cx.background_executor().now();
+
+            let state = window.use_keyed_state((id.clone(), "playback"), cx, |_, _| PlaybackState {
+                svg_hash: svg_h,
+                shown: if fresh && total > 0 { 0 } else { total },
+                playing: fresh && total > 0,
+                started_at: now,
+            });
+
+            let (shown, _playing) = {
+                let mut st = state.read(cx).clone();
+                let mut mutated = false;
+                if st.svg_hash != svg_h {
+                    st.svg_hash = svg_h;
+                    st.shown = if fresh && total > 0 { 0 } else { total };
+                    st.playing = fresh && total > 0;
+                    st.started_at = now;
+                    mutated = true;
+                }
+                if let Some(step) = forced_step {
+                    let clamped = step.min(total);
+                    if st.shown != clamped || st.playing {
+                        st.shown = clamped;
+                        st.playing = false;
+                        mutated = true;
+                    }
+                } else if st.playing && total > 0 {
+                    let elapsed = now.saturating_duration_since(st.started_at);
+                    let elapsed_ms = elapsed.as_millis() as u64;
+                    let target = if elapsed_ms < STEP_INITIAL_MS {
+                        0
+                    } else {
+                        (1 + (elapsed_ms - STEP_INITIAL_MS) / STEP_INTERVAL_MS).min(total as u64) as usize
+                    };
+                    if target != st.shown {
+                        st.shown = target;
+                        mutated = true;
+                    }
+                    if st.shown >= total {
+                        st.playing = false;
+                        mutated = true;
+                    } else {
+                        window.request_animation_frame();
+                    }
+                }
+                if mutated {
+                    state.update(cx, |s, _| *s = st.clone());
+                }
+                (st.shown, st.playing)
+            };
+
+            let shown_opt = (total > 0).then_some(shown);
+            let Ok(rendered) = render_drawing(svg_str, &t, shown_opt) else {
+                return div()
+                    .py(px(6.))
+                    .font_family(t.font.serif)
+                    .text_size(px(14.))
+                    .text_color(t.c.faint)
+                    .child("Couldn’t sketch that.")
+                    .into_any_element();
+            };
+
+            let (max_w, max_h) = match size {
+                DrawingSize::Margin => (320.0, 320.0),
+                DrawingSize::Large => (416.0, 440.0),
+                DrawingSize::Dialog => (640.0, 560.0),
+            };
+            // Scale SVG proportionally to fit within (max_w, max_h), preserving aspect ratio.
+            let scale = (max_w / rendered.width).min(max_h / rendered.height).min(2.0);
+            let draw_w = (rendered.width * scale).round();
+            let draw_h = (rendered.height * scale).round();
+
+            let mut figure = div().flex().flex_col().w_full();
+            figure = match size {
+                DrawingSize::Margin => figure.max_w(px(320.)),
+                DrawingSize::Large => figure,
+                DrawingSize::Dialog => figure.max_w(px(640.)).mx_auto(),
+            };
+
+            figure = figure.child(
+                div()
+                    .w_full()
+                    .flex()
+                    .justify_center()
+                    .child(
+                        img(ImageSource::Render(rendered.image.clone()))
+                            .w(px(draw_w))
+                            .h(px(draw_h)),
+                    ),
+            );
+
+            if total > 0 {
+                let display_idx = shown.max(1);
+                let caption = captions.get(display_idx.saturating_sub(1)).cloned().unwrap_or_default();
+                let prev_disabled = shown <= 1;
+                let next_disabled = shown >= total;
+
+                let st_prev = state.clone();
+                let st_next = state.clone();
+                let st_replay = state.clone();
+
+                let controls = div()
+                    .flex()
+                    .flex_none()
+                    .items_center()
+                    .gap(px(2.))
+                    .font_family(t.font.sans)
+                    .text_size(px(12.))
+                    .line_height(px(24.))
+                    .text_color(t.c.faint)
+                    .child(step_button(
+                        (id.clone(), "prev"),
+                        Icon::ChevronLeft,
+                        14.0,
+                        prev_disabled,
+                        &t,
+                        move |_, _, cx| {
+                            st_prev.update(cx, |s, cx| {
+                                s.playing = false;
+                                s.shown = s.shown.saturating_sub(1).max(1);
+                                cx.notify();
+                            });
+                        },
+                    ))
+                    .child(
+                        div()
+                            .min_w(px(28.))
+                            .text_center()
+                            .child(format!("{display_idx}/{total}")),
+                    )
+                    .child(step_button(
+                        (id.clone(), "next"),
+                        Icon::ChevronRight,
+                        14.0,
+                        next_disabled,
+                        &t,
+                        move |_, _, cx| {
+                            st_next.update(cx, |s, cx| {
+                                s.playing = false;
+                                s.shown = (s.shown + 1).min(total);
+                                cx.notify();
+                            });
+                        },
+                    ))
+                    .child(step_button(
+                        (id.clone(), "replay"),
+                        Icon::RotateCcw,
+                        13.0,
+                        false,
+                        &t,
+                        move |_, window, cx| {
+                            let now = cx.background_executor().now();
+                            st_replay.update(cx, |s, cx| {
+                                s.shown = 0;
+                                s.playing = true;
+                                s.started_at = now;
+                                cx.notify();
+                            });
+                            window.request_animation_frame();
+                        },
+                    ));
+
+                figure = figure.child(
+                    div()
+                        .flex()
+                        .items_start()
+                        .justify_between()
+                        .gap(px(12.))
+                        .mt(px(10.))
+                        .min_h(px(24.))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .font_family(t.font.serif)
+                                .text_size(px(15.))
+                                .line_height(relative(1.4))
+                                .text_color(t.c.graphite)
+                                .child(caption),
+                        )
+                        .child(controls),
+                );
+            }
+
+            if let Some(cb) = on_larger {
+                if size != DrawingSize::Dialog {
+                    let larger_id: ElementId = (id, "larger").into();
+                    let (hovered, on_hover) = ui::hover(&larger_id, window, cx);
+                    figure = figure.child(
+                        div()
+                            .id(larger_id)
+                            .mt(px(4.))
+                            .self_start()
+                            .font_family(t.font.sans)
+                            .text_size(px(12.5))
+                            .line_height(relative(1.55))
+                            .text_color(if hovered { t.c.graphite } else { t.c.faint })
+                            .cursor_pointer()
+                            .on_hover(on_hover)
+                            .on_click(move |_, window, cx| {
+                                cx.stop_propagation();
+                                cb(window, cx);
+                            })
+                            .child("See it larger"),
+                    );
+                }
+            }
+
+            figure.into_any_element()
+        }
+    }
+}
+
+fn step_button(
+    id: impl Into<ElementId>,
+    ic: Icon,
+    size: f32,
+    disabled: bool,
+    t: &Theme,
+    on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+) -> AnyElement {
+    let mut btn = div()
+        .id(id)
+        .size(px(24.))
+        .rounded(px(6.))
+        .flex()
+        .items_center()
+        .justify_center()
+        .text_color(t.c.faint)
+        .child(icon_with_stroke(ic, r(size), Stroke::W16).text_color(t.c.faint));
+    if disabled {
+        btn = btn.opacity(0.35);
+    } else {
+        btn = btn
+            .cursor_pointer()
+            .hover(|s| s.text_color(t.c.ink))
+            .on_click(move |e, window, cx| {
+                cx.stop_propagation();
+                on_click(e, window, cx);
+            });
+    }
+    btn.into_any_element()
+}
+
+/// Full-screen / expanded drawing lightbox (`src/lib/components/DrawingDialog.svelte`, spec 4.14).
+pub struct DrawingDialog {
+    last_svg: Option<String>,
+    forced_step: Option<usize>,
+}
+
+impl DrawingDialog {
+    pub fn new(cx: &mut Context<Self>) -> Self {
+        let models = Models::get(cx).clone();
+        cx.observe(&models.layers, |_, _, cx| cx.notify()).detach();
+        cx.observe_global::<ThemeState>(|_, cx| cx.notify()).detach();
+        Self { last_svg: None, forced_step: None }
+    }
+
+    /// Pins the dialog's drawing step (used by parity states to match a specific step frame).
+    pub fn set_forced_step(&mut self, step: Option<usize>, cx: &mut Context<Self>) {
+        self.forced_step = step;
+        cx.notify();
+    }
+
+    fn close(window: &mut Window, cx: &mut App) {
+        Models::cloned(cx).layers.update(cx, |l, cx| {
+            l.close(|layer| matches!(layer, Layer::Modal(Modal::Drawing(_))), window, cx);
+        });
+    }
+}
+
+impl Render for DrawingDialog {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let t = theme(cx);
+        let models = Models::get(cx).clone();
+        let active_svg = models
+            .layers
+            .read(cx)
+            .stack()
+            .filter_map(|l| match l {
+                Layer::Modal(Modal::Drawing(svg)) => Some(svg.clone()),
+                _ => None,
+            })
+            .last();
+        let open = active_svg.is_some();
+        if let Some(svg) = active_svg {
+            self.last_svg = Some(svg);
+        }
+
+        let Some(scrim_v) = presence("drawing-dialog-scrim", open, Enter::Veil { ms: 200 }, window, cx) else {
+            self.last_svg = None;
+            return div().into_any_element();
+        };
+        let card_v = presence("drawing-dialog-card", open, Enter::Pop { from: 0.98, ms: 200 }, window, cx);
+
+        let vw = f32::from(window.viewport_size().width);
+        let vh = f32::from(window.viewport_size().height);
+        let card_w = 760.0f32.min((vw - 48.0).max(320.0));
+
+        let mut layer = div()
+            .test_id(TestId::DrawingDialog)
+            .absolute()
+            .inset_0()
+            .flex()
+            .items_center()
+            .justify_center()
+            .p(px(24.))
+            .child(
+                div()
+                    .id("drawing-dialog-scrim-bg")
+                    .absolute()
+                    .inset_0()
+                    .bg(t.mix.frosted)
+                    .opacity(scrim_v.opacity)
+                    .on_mouse_down(MouseButton::Left, |_, window, cx| {
+                        cx.stop_propagation();
+                        Self::close(window, cx);
+                    }),
+            );
+
+        if let (Some(v), Some(svg_str)) = (card_v, self.last_svg.as_deref()) {
+            let close_btn = close_button(
+                "drawing-dialog-close",
+                Some(Box::new(|_, window, cx| Self::close(window, cx))),
+                window,
+                cx,
+            );
+            let header = div()
+                .flex()
+                .items_center()
+                .justify_between()
+                .mb(px(18.))
+                .child(
+                    div()
+                        .font_family(t.font.voice)
+                        .text_size(px(18.))
+                        .font_weight(FontWeight::NORMAL)
+                        .text_color(t.c.riddle)
+                        .child("The drawing, larger"),
+                )
+                .child(close_btn);
+
+            let drawing_el = render_drawing_card(
+                "drawing-dialog-canvas",
+                DrawingState::Done,
+                Some(svg_str),
+                true,
+                DrawingSize::Dialog,
+                self.forced_step,
+                None,
+                window,
+                cx,
+            );
+
+            let card = div()
+                .id("drawing-dialog-card-box")
+                .relative()
+                .w(px(card_w))
+                .max_h(px((vh - 48.0).max(200.0)))
+                .pt(px(22.))
+                .px(px(28.))
+                .pb(px(30.))
+                .rounded(px(14.))
+                .bg(t.c.paper)
+                .shadow(shadows(&t.shadow.lift))
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .child(header)
+                .child(drawing_el);
+
+            layer = layer.child(card.visual("drawing-dialog-card-visual", v));
+        }
+
+        layer.into_any_element()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use core::prelude::v1::test;
+    use crate::theme::{Theme, ThemeInputs};
+    use duragon_core::model::Appearance;
+
+    const SAMPLE_SVG: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 170" style="fill:none;stroke-linecap:round;stroke-linejoin:round">
+<g data-step="1" data-caption="Light comes in">
+<path d="M20 30 Q40 52 62 74" stroke="var(--ink)" stroke-width="1.3" marker-end="url(#arrow)"/>
+<text x="10" y="14" font-size="12" fill="var(--graphite)" style="font-family:var(--font-sans)">sunlight</text>
+</g>
+<g data-step="2" data-caption="The chloroplast catches it">
+<path d="M110 100 Q112 70 160 68 Q208 70 210 100 Q208 130 160 132 Q112 130 110 100 Z" stroke="var(--ink)" stroke-width="1.6" style="fill:var(--riddle-wash)"/>
+<text x="124" y="156" font-size="14" fill="var(--ink)" style="font-family:var(--font-voice)">chloroplast</text>
+</g>
+</svg>"#;
+
+    #[test]
+    fn substitutes_css_vars_injects_arrows_and_re_renders_on_theme_change() {
+        let light = Theme::resolve(&ThemeInputs { appearance: Appearance::Light, ..Default::default() }, false);
+        let dark = Theme::resolve(&ThemeInputs { appearance: Appearance::Dark, ..Default::default() }, false);
+
+        let pre = preprocess_svg(SAMPLE_SVG, &light, Some(2));
+        assert!(!pre.contains("var(--"), "all CSS vars must be substituted: {pre}");
+        assert!(pre.contains("id=\"arrow\""), "arrow marker def must be injected");
+        assert!(pre.contains("paint-order: stroke"), "text halo style must be injected");
+
+        let r_light = render_drawing(SAMPLE_SVG, &light, Some(2)).expect("light render");
+        let r_dark = render_drawing(SAMPLE_SVG, &dark, Some(2)).expect("dark render");
+        assert_eq!(r_light.captions, vec!["Light comes in", "The chloroplast catches it"]);
+        assert!(r_light.width > 100.0 && r_light.height > 50.0);
+        assert_ne!(r_light.rgba.as_ref(), r_dark.rgba.as_ref(), "dark theme must produce updated pixels");
+
+        // Step 1 hides step 2 so pixel output differs from step 2.
+        let r_step1 = render_drawing(SAMPLE_SVG, &light, Some(1)).expect("step 1 render");
+        assert_ne!(r_step1.rgba.as_ref(), r_light.rgba.as_ref(), "step 1 and step 2 must differ");
+    }
+}
