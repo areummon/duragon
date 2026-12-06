@@ -4,10 +4,13 @@
 //! prosemirror-transform and prosemirror-state's transaction, `history` is prosemirror-history, and `commands` and
 //! `pm_commands` are the Tiptap and ProseMirror commands the editor runs. Positions count UTF-8 bytes in text where
 //! ProseMirror counts UTF-16 units; that is the one intended difference and no stored value depends on it.
+pub mod anchors;
+pub mod changes;
 pub mod clipboard;
 pub mod commands;
 pub(crate) mod content;
 pub mod corpus;
+pub mod decorations;
 pub mod find;
 pub(crate) mod fit;
 pub mod history;

@@ -7,6 +7,7 @@ use gpui_kit::{AppContext, ClipboardItem, Context, Entity, PathPromptOptions, Ta
 use super::chat::Chat;
 use super::export::{self, ExportFormat};
 use super::layers::{Layer, Modal, SidebarMode};
+use super::threads::Threads;
 use super::toasts::ToastAction;
 use super::Models;
 use crate::editor::open::{view_of, ActiveNote};
@@ -31,6 +32,7 @@ pub struct NoteScope {
     pub id: String,
     pub note: Entity<OpenNote>,
     pub editor: Option<Entity<NoteEditor>>,
+    pub threads: Entity<Threads>,
     pub chat: Entity<Chat>,
 }
 
@@ -105,12 +107,18 @@ impl Session {
         self.visited.push(id.clone());
         let select_title = std::mem::take(&mut self.focus_title);
         let editor = view_of(&note, select_title, cx).ok();
+        let threads_id = id.clone();
+        let threads = cx.new(|cx| Threads::new(threads_id, cx));
+        if let Some(ref ed) = editor {
+            let th = threads.clone();
+            ed.update(cx, |e, cx| e.attach_threads(th, cx));
+        }
         cx.set_global(ActiveNote(editor.clone().map(|view| (id.clone(), view))));
         let entity = cx.new(|_| OpenNote::new(note));
         let chat_id = id.clone();
         let chat = cx.new(|cx| Chat::new(chat_id, prev_pinned, cx));
         Models::cloned(cx).voice.update(cx, |v, cx| v.attach_scope(editor.as_ref(), &chat, cx));
-        self.scope = Some(NoteScope { id: id.clone(), note: entity, editor, chat });
+        self.scope = Some(NoteScope { id: id.clone(), note: entity, editor, threads, chat });
         self.backlinks.clear();
         let bl = Services::query(cx, move |s| s.db.list_backlinks(&id));
         let expected = self.scope.as_ref().map(|s| s.id.clone());

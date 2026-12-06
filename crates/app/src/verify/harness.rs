@@ -40,8 +40,16 @@ pub struct Harness {
     pub window: AnyWindowHandle,
     pub workspace: Option<Entity<Workspace>>,
     // Dropped last: the app writes into the directory until it closes.
-    _rt: tokio::runtime::Runtime,
+    _rt: Option<tokio::runtime::Runtime>,
     _tmp: tempfile::TempDir,
+}
+
+impl Drop for Harness {
+    fn drop(&mut self) {
+        if let Some(rt) = self._rt.take() {
+            rt.shutdown_background();
+        }
+    }
 }
 
 /// What the window shows.
@@ -103,6 +111,8 @@ pub fn launch_with(fixture: Fixture, root: Root, window_size: Size<Pixels>) -> H
     let boot_dirs = dirs.clone();
     let (window, workspace, first_theme) = cx.update(|cx| {
         crate::boot::start(cx, &boot_dirs, handle).expect("boot");
+        // Never invoke the real `claude` CLI from headless tests unless a test explicitly installs a fake binary.
+        cx.global_mut::<crate::services::Services>().ai.bin = Some(std::path::PathBuf::from(crate::services::DISABLED_AI_BIN));
         let (window, workspace) = match root {
             Root::App => {
                 let (w, ws) = crate::boot::open_view_with_window(cx, window_size, Workspace::new).expect("window");
@@ -114,7 +124,7 @@ pub fn launch_with(fixture: Fixture, root: Root, window_size: Size<Pixels>) -> H
     });
     // The baselines are 1x screenshots; the headless window defaults to 2x.
     cx.simulate_window_scale_factor_change(window, 1.0);
-    let mut harness = Harness { cx, dirs, first_theme, window, workspace, _rt: rt, _tmp: tmp };
+    let mut harness = Harness { cx, dirs, first_theme, window, workspace, _rt: Some(rt), _tmp: tmp };
     harness.settle();
     harness
 }
