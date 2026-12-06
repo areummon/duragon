@@ -246,6 +246,13 @@ pub fn render_math(tex: &str, display: bool, font_size: f32, ink: Rgba) -> Resul
 /// Name of the custom `MarkdownNode` used for inline RaTeX math atoms in `editor_host`.
 pub const MATH_NODE_NAME: &str = "duragon-math";
 
+/// Name of the custom `MarkdownNode` used for inline `q-mark` widgets in marks mode (E7 follow-up 1).
+pub const QMARK_NODE_NAME: &str = "duragon-qmark";
+
+/// Payload carried by a `QMARK_NODE_NAME` custom `MarkdownNode`.
+#[derive(Clone)]
+pub struct QMarkInlineAtom(pub gpui_kit::AnyView);
+
 struct MathInlinePlugin;
 
 impl MarkdownPlugin for MathInlinePlugin {
@@ -276,10 +283,42 @@ impl MarkdownPlugin for MathInlinePlugin {
     }
 }
 
-/// Shared `MarkdownExtensions` bundle registering the inline RaTeX math renderer.
+struct QMarkInlinePlugin;
+
+impl MarkdownPlugin for QMarkInlinePlugin {
+    fn name(&self) -> &str {
+        QMARK_NODE_NAME
+    }
+
+    fn parse(
+        &self,
+        _node: &gpui_kit::base::text::markdown_ast::Node,
+        _cx: &gpui_kit::base::text::MarkdownParseContext<'_>,
+    ) -> Option<MarkdownNode> {
+        None
+    }
+
+    fn render_inline(
+        &self,
+        node: &MarkdownNode,
+        _context: &InlineRenderContext,
+        _window: &mut Window,
+        _cx: &mut gpui_kit::App,
+    ) -> Option<InlineElement> {
+        let atom = node.data::<QMarkInlineAtom>()?;
+        Some(InlineElement::new(atom.0.clone()).with_baseline(px(11.0)))
+    }
+}
+
+/// Shared `MarkdownExtensions` bundle registering inline RaTeX math and marks-mode `q-mark` atoms.
 pub fn math_markdown_extensions() -> Arc<MarkdownExtensions> {
-    static EXT: LazyLock<Arc<MarkdownExtensions>> =
-        LazyLock::new(|| Arc::new(MarkdownExtensions::default().plugin(MathInlinePlugin)));
+    static EXT: LazyLock<Arc<MarkdownExtensions>> = LazyLock::new(|| {
+        Arc::new(
+            MarkdownExtensions::default()
+                .plugin(MathInlinePlugin)
+                .plugin(QMarkInlinePlugin),
+        )
+    });
     EXT.clone()
 }
 

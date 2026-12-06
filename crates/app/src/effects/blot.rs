@@ -145,6 +145,88 @@ pub fn blot_waiting(
         .into_any_element()
 }
 
+/// Paints a freshly landed ink blot (spec 3.2: `blot-splat` 0.12 -> 1.0 over 460ms `Ease::Splat`
+/// with overshoot, body drying 0.9 -> 0.45 over 3.4s `Ease::In`, and a paper sheen highlight
+/// scaled to 45% offset (-1.6, -1.6) fading 0.55 -> 0 over 2.6s after 200ms).
+/// Under reduced motion, paints statically with 0 animation frames.
+pub fn blot_landing(
+    id: impl Into<ElementId>,
+    seed: &str,
+    size: Rems,
+    color: Rgba,
+    paper: Rgba,
+    window: &mut Window,
+    cx: &mut App,
+) -> AnyElement {
+    use crate::motion::{frames, keyframes, Ease, Motion, Reduced};
+
+    let id: ElementId = id.into();
+    let splat_frames = frames(Ease::Splat, [(0.0, 0.12f32), (1.0, 1.0f32)]);
+    let dry_frames = frames(Ease::In, [(0.0, 0.9f32), (1.0, 0.45f32)]);
+    let sheen_frames = frames(Ease::Settle, [(0.0, 0.55f32), (1.0, 0.0f32)]);
+
+    let scale = keyframes((id.clone(), "splat-sc"), &splat_frames, Motion::new(460, Ease::Splat), false, Reduced::Value(1.0), window, cx);
+    let body_op = keyframes((id.clone(), "splat-dry"), &dry_frames, Motion::new(3400, Ease::In), false, Reduced::Value(1.0), window, cx);
+    let sheen_op = keyframes(
+        (id, "splat-sheen"),
+        &sheen_frames,
+        Motion::new(2600, Ease::Settle).delay(200),
+        false,
+        Reduced::Value(0.0),
+        window,
+        cx,
+    );
+
+    let pts = blot_points(seed);
+    div()
+        .flex_none()
+        .size(size)
+        .child(
+            canvas(
+                |_, _, _| (),
+                move |bounds, (), window, _| {
+                    let mid = |a: (f32, f32), b: (f32, f32)| ((a.0 + b.0) * 0.5, (a.1 + b.1) * 0.5);
+                    let map = |(x, y): (f32, f32)| {
+                        let sx = bounds.origin.x + bounds.size.width * ((x * scale - VIEW_MIN) / VIEW_SPAN);
+                        let sy = bounds.origin.y + bounds.size.height * ((y * scale - VIEW_MIN) / VIEW_SPAN);
+                        point(sx, sy)
+                    };
+                    let mut builder = PathBuilder::fill();
+                    builder.move_to(map(mid(pts[SEGMENTS - 1], pts[0])));
+                    for i in 0..SEGMENTS {
+                        let ctrl = pts[i];
+                        let to = mid(ctrl, pts[(i + 1) % SEGMENTS]);
+                        builder.curve_to(map(to), map(ctrl));
+                    }
+                    builder.close();
+                    if let Ok(path) = builder.build() {
+                        window.paint_path(path, Hsla::from(color).opacity(body_op));
+                    }
+                    if sheen_op > 0.005 {
+                        let map_sheen = |(x, y): (f32, f32)| {
+                            let sx = bounds.origin.x + bounds.size.width * (((x * 0.45 - 1.6) * scale - VIEW_MIN) / VIEW_SPAN);
+                            let sy = bounds.origin.y + bounds.size.height * (((y * 0.45 - 1.6) * scale - VIEW_MIN) / VIEW_SPAN);
+                            point(sx, sy)
+                        };
+                        let mut sbuilder = PathBuilder::fill();
+                        sbuilder.move_to(map_sheen(mid(pts[SEGMENTS - 1], pts[0])));
+                        for i in 0..SEGMENTS {
+                            let ctrl = pts[i];
+                            let to = mid(ctrl, pts[(i + 1) % SEGMENTS]);
+                            sbuilder.curve_to(map_sheen(to), map_sheen(ctrl));
+                        }
+                        sbuilder.close();
+                        if let Ok(path) = sbuilder.build() {
+                            window.paint_path(path, Hsla::from(paper).opacity(sheen_op));
+                        }
+                    }
+                },
+            )
+            .size_full(),
+        )
+        .into_any_element()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

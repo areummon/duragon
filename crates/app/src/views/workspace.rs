@@ -27,6 +27,7 @@ use super::mind_dialog::MindDialog;
 use super::page::Page;
 use super::palette::CommandPalette;
 use super::sidebar::Sidebar;
+use super::thread_dialog::ThreadDialog;
 use super::top_bar::TopBar;
 use super::trash::TrashDialog;
 
@@ -61,6 +62,7 @@ pub struct Workspace {
     pub selection_toolbar: Entity<SelectionToolbar>,
     pub chat: Entity<ChatPanel>,
     pub palette: Entity<CommandPalette>,
+    pub thread_dialog: Entity<ThreadDialog>,
     pub trash: Entity<TrashDialog>,
     pub history: Entity<HistoryDialog>,
     pub drawing_dialog: Entity<DrawingDialog>,
@@ -115,6 +117,7 @@ impl Workspace {
             selection_toolbar,
             chat: cx.new(|cx| ChatPanel::new(window, cx)),
             palette: cx.new(|cx| CommandPalette::new(window, cx)),
+            thread_dialog: cx.new(ThreadDialog::new),
             trash: cx.new(|cx| TrashDialog::new(window, cx)),
             history: cx.new(|cx| HistoryDialog::new(window, cx)),
             drawing_dialog: cx.new(DrawingDialog::new),
@@ -159,7 +162,10 @@ impl Workspace {
         if self.sidebar.update(cx, |sb, cx| sb.close_popovers(window, cx)) {
             return true;
         }
-        if self.page.update(cx, |p, cx| p.close_header_menu(cx)) {
+        if self.page.update(cx, |p, cx| p.close_header_menu(cx) || p.close_margin_menus(cx)) {
+            return true;
+        }
+        if self.thread_dialog.update(cx, |td, cx| td.close_menu(cx)) {
             return true;
         }
         if self.trash.update(cx, |tr, cx| tr.handle_escape(cx)) {
@@ -168,7 +174,16 @@ impl Workspace {
         if self.customize.update(cx, |c, cx| c.handle_escape(cx)) {
             return true;
         }
-        Models::cloned(cx).layers.update(cx, |l, cx| l.close_top(window, cx)) || stopped_voice
+        if Models::cloned(cx).layers.update(cx, |l, cx| l.close_top(window, cx)) {
+            return true;
+        }
+        if let Some(threads) = Models::get(cx).session.read(cx).scope().map(|s| s.threads.clone()) {
+            if threads.read(cx).open.is_some() {
+                threads.update(cx, |th, cx| th.open_thread(None, cx));
+                return true;
+            }
+        }
+        stopped_voice
     }
 }
 
@@ -342,10 +357,11 @@ impl Render for Workspace {
         // 5c. Chat panel (scrim z 38, drawer z 40).
         root = root.child(self.chat.clone());
 
-        // 6. Modals in spec 4 Z-order: Command Palette (z 50), Trash (z 55), History (z 60),
+        // 6. Modals in spec 4 Z-order: Command Palette (z 50), ThreadDialog & Trash (z 55), History (z 60),
         //    DrawingDialog (z 60), Customize (z 70), Mind Dialog (z 75).
         root = root
             .child(self.palette.clone())
+            .child(self.thread_dialog.clone())
             .child(self.trash.clone())
             .child(self.history.clone())
             .child(self.drawing_dialog.clone())

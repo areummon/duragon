@@ -33,12 +33,13 @@ pub struct LeafInfo {
 /// Shared sink for the caret's painted window bounds (used for scroll-into-view).
 pub type CaretBoundsCell = Rc<Cell<Option<Bounds<Pixels>>>>;
 
-/// A dotted underline painted from `FrameGeometry::line_rects` (anchored quotes & reading-along targets).
+/// An underline painted from `FrameGeometry::line_rects` (anchored quotes: dotted when resting, solid when active).
 #[derive(Clone, Debug)]
 pub struct DottedUnderline {
     pub range: Range<Pos>,
     pub color: Hsla,
     pub thickness: f32,
+    pub solid: bool,
 }
 
 pub struct EditorElement {
@@ -137,18 +138,22 @@ impl Element for EditorElement {
             }
         }
         for d in &self.dotted_underlines {
-            let dot = px(d.thickness.max(1.2));
-            let step = px((d.thickness * 3.0).max(4.0));
             for r in frame.line_rects(d.range.clone()) {
-                let y = r.bottom() + px(1.0);
-                let mut x = r.left();
-                let right = r.right();
-                while x < right {
-                    let w = dot.min(right - x);
-                    let mut quad = fill(Bounds::new(point(x, y), size(w, dot)), d.color);
-                    quad.corner_radii = gpui_kit::Corners::all(dot * 0.5);
-                    window.paint_quad(quad);
-                    x += step;
+                let y = r.bottom() + px(2.0);
+                if d.solid {
+                    window.paint_quad(fill(Bounds::new(point(r.left(), y), size(r.size.width, px(d.thickness))), d.color));
+                } else {
+                    let dot = px(d.thickness.max(1.0));
+                    let step = px((d.thickness * 3.0).max(3.5));
+                    let mut x = r.left();
+                    let right = r.right();
+                    while x < right {
+                        let w = dot.min(right - x);
+                        let mut quad = fill(Bounds::new(point(x, y), size(w, dot)), d.color);
+                        quad.corner_radii = gpui_kit::Corners::all(dot * 0.5);
+                        window.paint_quad(quad);
+                        x += step;
+                    }
                 }
             }
         }

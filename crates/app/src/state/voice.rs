@@ -11,6 +11,7 @@ use gpui_kit::{App, Context, Entity, Subscription, Window};
 
 use super::chat::{Chat, ChatEvent};
 use super::layers::{CustomizePage, Layer, Modal};
+use super::threads::{Threads, ThreadsEvent};
 use super::toasts::ToastAction;
 use super::Models;
 use crate::editor::view::{EditorEvent, NoteEditor};
@@ -244,6 +245,7 @@ impl Voice {
     pub fn attach_scope(
         &mut self,
         editor: Option<&Entity<NoteEditor>>,
+        threads: &Entity<Threads>,
         chat: &Entity<Chat>,
         cx: &mut Context<Self>,
     ) {
@@ -255,6 +257,11 @@ impl Voice {
                 }
             }));
         }
+        self.scope_subs.push(cx.subscribe(threads, |this, _, event: &ThreadsEvent, cx| {
+            if let ThreadsEvent::RiddledMessage { note_id, message_id, text } = event {
+                this.auto_speak(note_id, message_id, Author::Riddled, text, cx);
+            }
+        }));
         self.scope_subs.push(cx.subscribe(chat, |this, _, event: &ChatEvent, cx| match event {
             ChatEvent::MessageArrived(msg) => {
                 this.auto_speak(&msg.note_id, &msg.id, msg.author, &msg.text, cx);

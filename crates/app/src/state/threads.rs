@@ -20,6 +20,8 @@ use crate::services::{AiJob, Services};
 pub const ANCHOR_FRESH_MS: u64 = 900;
 /// Reply threads that arrived within 4000ms get a quiet empty line opened below them (`riddle.svelte.ts:26`).
 pub const JUST_ARRIVED_MS: u64 = 4000;
+/// A thread that just arrived gets the full tether for 2400ms (`Margin.svelte:65`).
+pub const TETHER_NEW_MS: u64 = 2400;
 
 const ASKING_TASKS: &[AiTask] = &[AiTask::Read, AiTask::Answer, AiTask::Ask, AiTask::Visualize];
 
@@ -47,6 +49,12 @@ struct FreshWindow {
 pub enum ThreadsEvent {
     Arrived(String),
     MessageArrived(String),
+    /// Emitted when a new `Author::Riddled` message arrives so `Voice::auto_speak` can read it aloud.
+    RiddledMessage {
+        note_id: String,
+        message_id: String,
+        text: String,
+    },
     Changed,
 }
 
@@ -68,6 +76,19 @@ pub struct Threads {
 
 impl Threads {
     pub fn new(note_id: String, cx: &mut Context<Self>) -> Self {
+        if let Some(models) = cx.try_global::<Models>() {
+            let layers = models.layers.clone();
+            cx.subscribe(&layers, |this, _, event: &super::LayersEvent, cx| {
+                if let super::LayersEvent::Closed(super::Layer::ThreadFold(closed_id)) = event {
+                    if this.open.as_deref() == Some(closed_id.as_str()) {
+                        this.open = None;
+                        cx.emit(ThreadsEvent::Changed);
+                        cx.notify();
+                    }
+                }
+            })
+            .detach();
+        }
         let id_for_db = note_id.clone();
         let load = Services::query(cx, move |s| s.db.list_threads(&id_for_db));
         cx.spawn(async move |this, cx| {
@@ -158,6 +179,96 @@ impl Threads {
             return false;
         };
         cx.background_executor().now().saturating_duration_since(*at) < Duration::from_millis(JUST_ARRIVED_MS)
+    }
+
+    /// The newest thread that arrived within `TETHER_NEW_MS` (2400ms), for the unasked arrival tether.
+    pub fn latest_arrived_id(&self, cx: &App) -> Option<String> {
+        let now = cx.background_executor().now();
+        let win = Duration::from_millis(TETHER_NEW_MS);
+        self.arrived
+            .iter()
+            .filter(|(_, at)| now.saturating_duration_since(**at) < win)
+            .max_by_key(|(_, at)| **at)
+            .map(|(id, _)| id.clone())
+    }
+
+    /// Formats a thread's conversation as plain text for Copy (`threads.svelte.ts:threadText`).
+    pub fn thread_text(thread: &Thread, mind_name: &str) -> String {
+        let mut out = String::new();
+        if !thread.quote.trim().is_empty() {
+            out.push_str("> ");
+            out.push_str(thread.quote.trim());
+            out.push_str("\n\n");
+        }
+        for (i, m) in thread.messages.iter().enumerate() {
+            if i > 0 {
+                out.push_str("\n\n");
+            }
+            let who = match m.author {
+                Author::You => "You",
+                Author::Riddled => mind_name,
+            };
+            out.push_str(who);
+            out.push_str(": ");
+            out.push_str(m.text.trim());
+        }
+        out
+    }
+
+    /// Turns a thread into a new note in SQLite, upserts it into `Library`, and opens it (`threads.svelte.ts:makeNote`).
+    pub fn make_note(&mut self, id: String, cx: &mut Context<Self>) {
+        let task = Services::query(cx, move |s| s.db.thread_to_note(&id));
+        cx.spawn(async move |_, cx| {
+            if let Ok(note) = task.await {
+                let meta = note.meta.clone();
+                let open_id = note.meta.id.clone();
+                cx.update(|cx| {
+                    let models = Models::cloned(cx);
+                    models.library.update(cx, |lib, cx| lib.upsert(meta, cx));
+                    models.session.update(cx, |s, cx| s.open_note(open_id, cx));
+                });
+            }
+        })
+        .detach();
+    }
+
+    /// Opens or folds a thread and keeps `Layers` (`Layer::ThreadFold`) in sync for Escape handling.
+    pub fn open_thread_in(&mut self, id: Option<String>, window: &mut gpui_kit::Window, cx: &mut Context<Self>) {
+        self.open_thread(id.clone(), cx);
+        if cx.try_global::<Models>().is_none() {
+            return;
+        }
+        let layers = Models::cloned(cx).layers;
+        layers.update(cx, |l, cx| {
+            l.close(|layer| matches!(layer, super::Layer::ThreadFold(_)), window, cx);
+            if let Some(tid) = id {
+                l.open(super::Layer::ThreadFold(tid), window, cx);
+            }
+        });
+    }
+
+    /// Seeds a thread directly in memory (used by parity states and headless tests).
+    pub fn seed_thread(&mut self, thread: Thread, mark_arrived: bool, cx: &mut Context<Self>) {
+        let now = cx.background_executor().now();
+        if let Some(i) = self.list.iter().position(|t| t.id == thread.id) {
+            self.list[i] = thread;
+        } else {
+            if mark_arrived {
+                self.arrived.insert(thread.id.clone(), now);
+            }
+            self.list.push(thread);
+        }
+        self.refresh_open_flag(cx);
+        cx.emit(ThreadsEvent::Changed);
+        cx.notify();
+    }
+
+    /// Seeds an active thinking entry directly (used by `reading-pencil` & `inline-answer-thinking` parity states).
+    pub fn seed_thinking(&mut self, task: AiTask, target: String, cx: &mut Context<Self>) {
+        self.seq += 1;
+        self.thinking.push(ThinkingEntry { id: self.seq, task, target });
+        cx.emit(ThreadsEvent::Changed);
+        cx.notify();
     }
 
     pub fn is_text_fresh(&self, message_id: &str, cx: &App) -> bool {
@@ -328,15 +439,22 @@ impl Threads {
                     return;
                 }
                 let thread_id = thread.id.clone();
+                let mut new_riddled: Vec<(String, String)> = Vec::new();
                 if let Some(i) = self.list.iter().position(|x| x.id == thread.id) {
                     let prev_msgs = self.list[i].messages.clone();
                     for m in &thread.messages {
                         let before = prev_msgs.iter().find(|x| x.id == m.id);
+                        if before.is_none() && m.author == Author::Riddled {
+                            new_riddled.push((m.id.clone(), m.text.clone()));
+                        }
                         self.note_message(m, before, now);
                     }
                     self.list[i] = thread;
                 } else {
                     for m in &thread.messages {
+                        if m.author == Author::Riddled {
+                            new_riddled.push((m.id.clone(), m.text.clone()));
+                        }
                         self.note_message(m, None, now);
                     }
                     self.arrived.insert(thread.id.clone(), now);
@@ -345,6 +463,13 @@ impl Threads {
                 self.drop_thinking(|t| ASKING_TASKS.contains(&t.task));
                 self.refresh_open_flag(cx);
                 cx.emit(ThreadsEvent::Arrived(thread_id));
+                for (message_id, text) in new_riddled {
+                    cx.emit(ThreadsEvent::RiddledMessage {
+                        note_id: self.note_id.clone(),
+                        message_id,
+                        text,
+                    });
+                }
                 cx.notify();
             }
             CoreEvent::Message(msg) => {
@@ -360,13 +485,22 @@ impl Threads {
                 let before = self.list[idx].messages.iter().find(|x| x.id == msg.id).cloned();
                 let is_riddled = msg.author == Author::Riddled;
                 let msg_id = msg.id.clone();
+                let msg_text = msg.text.clone();
+                let is_new_riddled = is_riddled && before.is_none();
                 self.note_message(&msg, before.as_ref(), now);
                 merge_message(&mut self.list[idx], msg);
                 if is_riddled {
                     self.replying.remove(&tid);
                     self.drop_thinking(|t| t.task == AiTask::Reply);
                 }
-                cx.emit(ThreadsEvent::MessageArrived(msg_id));
+                cx.emit(ThreadsEvent::MessageArrived(msg_id.clone()));
+                if is_new_riddled {
+                    cx.emit(ThreadsEvent::RiddledMessage {
+                        note_id: self.note_id.clone(),
+                        message_id: msg_id,
+                        text: msg_text,
+                    });
+                }
                 cx.notify();
             }
             CoreEvent::Quiet { note_id, target } => {

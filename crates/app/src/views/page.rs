@@ -12,6 +12,7 @@ use crate::theme::{theme, Theme, ThemeState};
 use crate::ui;
 use crate::verify::test_id::{TestId, TestIdExt};
 
+use super::margin::MarginLayer;
 use super::note_header::NoteHeaderRow;
 use super::tell_card::{render_brief_bar, TellCard};
 
@@ -28,6 +29,7 @@ pub struct Page {
     drag: Option<ActiveWidthDrag>,
     pub header: Entity<NoteHeaderRow>,
     pub tell_card: Entity<TellCard>,
+    pub margin: Entity<MarginLayer>,
     last_note_id: Option<String>,
     observed_chat: Option<(EntityId, Subscription)>,
 }
@@ -43,13 +45,18 @@ impl Page {
         cx.observe_global::<ThemeState>(|_, cx| cx.notify()).detach();
         let header = cx.new(NoteHeaderRow::new);
         let tell_card = cx.new(|cx| TellCard::new(window, cx));
+        let margin = cx.new(MarginLayer::new);
         cx.observe(&header, |_, _, cx| cx.notify()).detach();
         cx.observe(&tell_card, |_, _, cx| cx.notify()).detach();
-        Self { scroll: ScrollHandle::new(), drag: None, header, tell_card, last_note_id: None, observed_chat: None }
+        Self { scroll: ScrollHandle::new(), drag: None, header, tell_card, margin, last_note_id: None, observed_chat: None }
     }
 
     pub fn close_header_menu(&mut self, cx: &mut Context<Self>) -> bool {
         self.header.update(cx, |h, cx| h.close_menu(cx))
+    }
+
+    pub fn close_margin_menus(&mut self, cx: &mut Context<Self>) -> bool {
+        self.margin.update(cx, |m, cx| m.close_menus(cx))
     }
 
     /// Programmatically scrolls the page (used by parity states such as `app-scrolled`).
@@ -376,7 +383,9 @@ impl Render for Page {
 
         let scrolled = models.layout.read(cx).scrolled;
         if let Some(scope) = &open_scope {
-            page_col = page_col.child(self.render_note_slot(scope, scrolled, vh, &t, window, cx));
+            page_col = page_col
+                .child(self.render_note_slot(scope, scrolled, vh, &t, window, cx))
+                .child(self.margin.clone());
         }
 
         let stage = div()
@@ -393,8 +402,22 @@ impl Render for Page {
             .size_full()
             .on_mouse_down(
                 MouseButton::Left,
-                cx.listener(|this, _, _, cx| {
+                cx.listener(|this, _, window, cx| {
                     this.close_header_menu(cx);
+                    this.close_margin_menus(cx);
+                    // Clicking outside an open, unpinned thread folds it (`Thread.svelte:136-141`).
+                    if let Some(threads) = Models::get(cx).session.read(cx).scope().map(|s| s.threads.clone()) {
+                        let should_fold = {
+                            let th = threads.read(cx);
+                            th.open
+                                .as_deref()
+                                .and_then(|id| th.find(id))
+                                .is_some_and(|t| !t.pinned)
+                        };
+                        if should_fold {
+                            threads.update(cx, |th, cx| th.open_thread_in(None, window, cx));
+                        }
+                    }
                 }),
             )
             .child(

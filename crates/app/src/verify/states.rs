@@ -2,7 +2,7 @@
 //! and the steps that put the app in it. Every entry in [`ALL`] maps 1:1 to `<name>.png` in `baseline/`.
 use std::time::Duration;
 
-use duragon_core::model::{Appearance, Author, DeleteMode, DrawingState, Message, Symbol};
+use duragon_core::model::{AiTask, Appearance, Author, DeleteMode, DrawingState, Message, Symbol, Thread, ThreadKind, ThreadStatus};
 use gpui_kit::{px, size, Focusable};
 use serde_json::json;
 
@@ -669,6 +669,228 @@ fn prep_listening_pill(h: &mut Harness) {
     h.draw().advance(Duration::from_millis(500));
 }
 
+fn prep_just_my_words(h: &mut Harness) {
+    h.cx.update_window(h.window, |_, _, cx| {
+        Models::cloned(cx).settings.update(cx, |s, cx| s.update(|v| v.just_my_words = true, cx));
+    })
+    .expect("just my words");
+    h.settle();
+    h.draw().advance(Duration::from_millis(500));
+}
+
+fn first_question_thread_id(h: &mut Harness) -> String {
+    h.draw();
+    let mut found = None;
+    h.cx.update_window(h.window, |_, _, cx| {
+        if let Some(scope) = Models::get(cx).session.read(cx).scope() {
+            found = scope
+                .threads
+                .read(cx)
+                .list
+                .iter()
+                .find(|t| t.kind == ThreadKind::Question)
+                .map(|t| t.id.clone());
+        }
+    })
+    .expect("read thread id");
+    found.expect("seeded question thread")
+}
+
+fn prep_thread_open(h: &mut Harness) {
+    let tid = first_question_thread_id(h);
+    h.cx.update_window(h.window, |_, window, cx| {
+        if let Some(threads) = Models::get(cx).session.read(cx).scope().map(|s| s.threads.clone()) {
+            threads.update(cx, |th, cx| th.open_thread_in(Some(tid), window, cx));
+        }
+    })
+    .expect("open thread");
+    h.draw().advance(Duration::from_millis(1600));
+}
+
+fn prep_thread_menu(h: &mut Harness) {
+    let tid = first_question_thread_id(h);
+    prep_thread_open(h);
+    let ws = h.workspace.clone().expect("workspace");
+    h.cx.update_window(h.window, |_, _, cx| {
+        let margin = ws.read(cx).page.read(cx).margin.clone();
+        margin.update(cx, |m, cx| m.set_thread_menu(&tid, true, cx));
+    })
+    .expect("open thread menu");
+    h.draw().advance(Duration::from_millis(300));
+}
+
+fn prep_thread_dialog(h: &mut Harness) {
+    let tid = first_question_thread_id(h);
+    prep_thread_open(h);
+    h.cx.update_window(h.window, |_, window, cx| {
+        Models::cloned(cx)
+            .layers
+            .update(cx, |l, cx| l.open(Layer::Modal(Modal::ThreadFull(tid)), window, cx));
+    })
+    .expect("open thread dialog");
+    h.draw().advance(Duration::from_millis(500));
+}
+
+const CHLOROPHYLL_PROMPT: &str = "Duragon, what is chlorophyll?";
+const CHLOROPHYLL_REPLY: &str =
+    "Here is how I would put it: what is chlorophyll comes down to a few moving parts that depend on each other. Tell me where that does not fit what you had in mind.";
+const STROMA_LINE: &str = "The light reactions make ATP in the stroma of the leaf.";
+const STROMA_QUESTION: &str = "What happens at the edges here, when the input is empty or enormous?";
+
+fn chlorophyll_fixture(appearance: Appearance) -> Fixture {
+    let mut f = mock_fixture(appearance);
+    f.notes[1].1 = json!({
+        "type": "doc",
+        "content": [
+            { "type": "title", "content": [{ "type": "text", "text": "Welcome to Duragon" }] },
+            { "type": "paragraph", "content": [{ "type": "text", "text": "Duragon is a quiet notebook. You write, and Claude reads along. When something is worth a second look, it asks a question in the margin instead of interrupting." }] },
+            { "type": "paragraph", "content": [{ "type": "text", "text": "Address it by name and it answers right under your line. When a picture would help, it sketches one. You can also open the chat to talk about the whole note." }] },
+            { "type": "paragraph", "content": [{ "type": "text", "text": format!("Your notes live on this machine. Try writing something wrong on purpose. {QUOTE} Then see what comes back.") }] },
+            { "type": "paragraph", "content": [{ "type": "text", "text": CHLOROPHYLL_PROMPT }] },
+            { "type": "paragraph" }
+        ]
+    });
+    f
+}
+
+fn reading_pencil_fixture(appearance: Appearance) -> Fixture {
+    let mut f = mock_fixture(appearance);
+    f.notes[1].1 = json!({
+        "type": "doc",
+        "content": [
+            { "type": "title", "content": [{ "type": "text", "text": "Welcome to Duragon" }] },
+            { "type": "paragraph", "content": [{ "type": "text", "text": "Duragon is a quiet notebook. You write, and Claude reads along. When something is worth a second look, it asks a question in the margin instead of interrupting." }] },
+            { "type": "paragraph", "content": [{ "type": "text", "text": "Address it by name and it answers right under your line. When a picture would help, it sketches one. You can also open the chat to talk about the whole note." }] },
+            { "type": "paragraph", "content": [{ "type": "text", "text": format!("Your notes live on this machine. Try writing something wrong on purpose. {QUOTE} Then see what comes back.") }] },
+            { "type": "paragraph", "content": [{ "type": "text", "text": CHLOROPHYLL_PROMPT }] },
+            { "type": "paragraph" },
+            { "type": "paragraph", "content": [{ "type": "text", "text": STROMA_LINE }] }
+        ]
+    });
+    f
+}
+
+fn seed_inline_answer(h: &mut Harness) -> String {
+    let note_id = h.snapshot().open_note_id.expect("open note id");
+    let tid = "inline-reply-1".to_string();
+    h.cx.update_window(h.window, |_, _, cx| {
+        if let Some(threads) = Models::get(cx).session.read(cx).scope().map(|s| s.threads.clone()) {
+            let thread = Thread {
+                id: tid.clone(),
+                note_id: note_id.clone(),
+                kind: ThreadKind::Reply,
+                quote: CHLOROPHYLL_PROMPT.into(),
+                status: ThreadStatus::Open,
+                pinned: false,
+                created_at: 2,
+                messages: vec![Message {
+                    id: "inline-msg-1".into(),
+                    note_id: note_id.clone(),
+                    thread_id: Some(tid.clone()),
+                    author: Author::Riddled,
+                    text: CHLOROPHYLL_REPLY.into(),
+                    drawing: DrawingState::None,
+                    svg: None,
+                    sources: Vec::new(),
+                    symbols: Vec::new(),
+                    trimmed: false,
+                    created_at: 2,
+                }],
+            };
+            threads.update(cx, |th, cx| th.seed_thread(thread, false, cx));
+        }
+    })
+    .expect("seed inline answer");
+    tid
+}
+
+fn prep_inline_answer_thinking(h: &mut Harness) {
+    h.draw();
+    h.cx.update_window(h.window, |_, _, cx| {
+        if let Some(threads) = Models::get(cx).session.read(cx).scope().map(|s| s.threads.clone()) {
+            threads.update(cx, |th, cx| th.seed_thinking(AiTask::Answer, CHLOROPHYLL_PROMPT.into(), cx));
+        }
+    })
+    .expect("seed answer thinking");
+    h.draw().advance(Duration::from_millis(700));
+}
+
+fn prep_inline_answer(h: &mut Harness) {
+    h.draw();
+    seed_inline_answer(h);
+    h.draw().advance(Duration::from_millis(600));
+}
+
+fn prep_inline_answer_open(h: &mut Harness) {
+    h.draw();
+    let tid = seed_inline_answer(h);
+    h.cx.update_window(h.window, |_, window, cx| {
+        if let Some(threads) = Models::get(cx).session.read(cx).scope().map(|s| s.threads.clone()) {
+            threads.update(cx, |th, cx| th.open_thread_in(Some(tid), window, cx));
+        }
+    })
+    .expect("open inline answer");
+    h.draw().advance(Duration::from_millis(900));
+}
+
+fn prep_reading_pencil(h: &mut Harness) {
+    h.draw();
+    seed_inline_answer(h);
+    h.cx.update_window(h.window, |_, _, cx| {
+        if let Some(threads) = Models::get(cx).session.read(cx).scope().map(|s| s.threads.clone()) {
+            threads.update(cx, |th, cx| th.seed_thinking(AiTask::Read, STROMA_LINE.into(), cx));
+        }
+    })
+    .expect("seed reading pencil");
+    h.draw().advance(Duration::from_millis(700));
+}
+
+fn prep_thread_arrived(h: &mut Harness) {
+    h.draw();
+    seed_inline_answer(h);
+    let note_id = h.snapshot().open_note_id.expect("open note id");
+    h.cx.update_window(h.window, |_, _, cx| {
+        if let Some(threads) = Models::get(cx).session.read(cx).scope().map(|s| s.threads.clone()) {
+            let thread = Thread {
+                id: "arrived-q-2".into(),
+                note_id: note_id.clone(),
+                kind: ThreadKind::Question,
+                quote: STROMA_LINE.into(),
+                status: ThreadStatus::Open,
+                pinned: false,
+                created_at: i64::MAX - 1,
+                messages: vec![Message {
+                    id: "arrived-msg-2".into(),
+                    note_id: note_id.clone(),
+                    thread_id: Some("arrived-q-2".into()),
+                    author: Author::Riddled,
+                    text: STROMA_QUESTION.into(),
+                    drawing: DrawingState::None,
+                    svg: None,
+                    sources: Vec::new(),
+                    symbols: Vec::new(),
+                    trimmed: false,
+                    created_at: i64::MAX - 1,
+                }],
+            };
+            threads.update(cx, |th, cx| th.seed_thread(thread, false, cx));
+        }
+    })
+    .expect("seed arrived thread");
+    h.draw().advance(Duration::from_millis(600));
+}
+
+fn prep_marks_card_open(h: &mut Harness) {
+    let tid = first_question_thread_id(h);
+    h.cx.update_window(h.window, |_, window, cx| {
+        if let Some(threads) = Models::get(cx).session.read(cx).scope().map(|s| s.threads.clone()) {
+            threads.update(cx, |th, cx| th.open_thread_in(Some(tid), window, cx));
+        }
+    })
+    .expect("open marks card");
+    h.draw().advance(Duration::from_millis(1200));
+}
+
 /// Every named parity state. Every entry here must map to an existing `<name>.png` in the baseline directory.
 pub const ALL: &[State] = &[
     State { name: "app-default-light", root: Root::App, size: (1280., 860.), appearance: Appearance::Light, masks: &[], fixture: mock_fixture, prepare: settle_shell },
@@ -776,6 +998,29 @@ pub const ALL: &[State] = &[
     // P9: voice listening pill
     State { name: "listening-pill-light", root: Root::App, size: (1280., 860.), appearance: Appearance::Light, masks: &[], fixture: mock_fixture, prepare: prep_listening_pill },
     State { name: "listening-pill-dark", root: Root::App, size: (1280., 860.), appearance: Appearance::Dark, masks: &[], fixture: mock_fixture, prepare: prep_listening_pill },
+    // P8: margin, threads, reading pencil, marks mode, inline answers, just-my-words
+    State { name: "just-my-words-light", root: Root::App, size: (1280., 860.), appearance: Appearance::Light, masks: &[], fixture: mock_fixture, prepare: prep_just_my_words },
+    State { name: "just-my-words-dark", root: Root::App, size: (1280., 860.), appearance: Appearance::Dark, masks: &[], fixture: mock_fixture, prepare: prep_just_my_words },
+    State { name: "thread-open-light", root: Root::App, size: (1280., 860.), appearance: Appearance::Light, masks: &[], fixture: mock_fixture, prepare: prep_thread_open },
+    State { name: "thread-open-dark", root: Root::App, size: (1280., 860.), appearance: Appearance::Dark, masks: &[], fixture: mock_fixture, prepare: prep_thread_open },
+    State { name: "thread-menu-light", root: Root::App, size: (1280., 860.), appearance: Appearance::Light, masks: &[], fixture: mock_fixture, prepare: prep_thread_menu },
+    State { name: "thread-menu-dark", root: Root::App, size: (1280., 860.), appearance: Appearance::Dark, masks: &[], fixture: mock_fixture, prepare: prep_thread_menu },
+    State { name: "thread-dialog-light", root: Root::App, size: (1280., 860.), appearance: Appearance::Light, masks: &[], fixture: mock_fixture, prepare: prep_thread_dialog },
+    State { name: "thread-dialog-dark", root: Root::App, size: (1280., 860.), appearance: Appearance::Dark, masks: &[], fixture: mock_fixture, prepare: prep_thread_dialog },
+    State { name: "thread-arrived-light", root: Root::App, size: (1280., 860.), appearance: Appearance::Light, masks: &[], fixture: reading_pencil_fixture, prepare: prep_thread_arrived },
+    State { name: "thread-arrived-dark", root: Root::App, size: (1280., 860.), appearance: Appearance::Dark, masks: &[], fixture: reading_pencil_fixture, prepare: prep_thread_arrived },
+    State { name: "reading-pencil-light", root: Root::App, size: (1280., 860.), appearance: Appearance::Light, masks: &[], fixture: reading_pencil_fixture, prepare: prep_reading_pencil },
+    State { name: "reading-pencil-dark", root: Root::App, size: (1280., 860.), appearance: Appearance::Dark, masks: &[], fixture: reading_pencil_fixture, prepare: prep_reading_pencil },
+    State { name: "marks-mode-light", root: Root::App, size: (1000., 860.), appearance: Appearance::Light, masks: &[], fixture: mock_fixture, prepare: settle_shell },
+    State { name: "marks-mode-dark", root: Root::App, size: (1000., 860.), appearance: Appearance::Dark, masks: &[], fixture: mock_fixture, prepare: settle_shell },
+    State { name: "marks-card-open-light", root: Root::App, size: (1000., 860.), appearance: Appearance::Light, masks: &[], fixture: mock_fixture, prepare: prep_marks_card_open },
+    State { name: "marks-card-open-dark", root: Root::App, size: (1000., 860.), appearance: Appearance::Dark, masks: &[], fixture: mock_fixture, prepare: prep_marks_card_open },
+    State { name: "inline-answer-thinking-light", root: Root::App, size: (1280., 860.), appearance: Appearance::Light, masks: &[], fixture: chlorophyll_fixture, prepare: prep_inline_answer_thinking },
+    State { name: "inline-answer-thinking-dark", root: Root::App, size: (1280., 860.), appearance: Appearance::Dark, masks: &[], fixture: chlorophyll_fixture, prepare: prep_inline_answer_thinking },
+    State { name: "inline-answer-light", root: Root::App, size: (1280., 860.), appearance: Appearance::Light, masks: &[], fixture: chlorophyll_fixture, prepare: prep_inline_answer },
+    State { name: "inline-answer-dark", root: Root::App, size: (1280., 860.), appearance: Appearance::Dark, masks: &[], fixture: chlorophyll_fixture, prepare: prep_inline_answer },
+    State { name: "inline-answer-open-light", root: Root::App, size: (1280., 860.), appearance: Appearance::Light, masks: &[], fixture: chlorophyll_fixture, prepare: prep_inline_answer_open },
+    State { name: "inline-answer-open-dark", root: Root::App, size: (1280., 860.), appearance: Appearance::Dark, masks: &[], fixture: chlorophyll_fixture, prepare: prep_inline_answer_open },
 ];
 
 /// Kit gallery render states (not baseline-backed screens; rendered via `parity --gallery`).

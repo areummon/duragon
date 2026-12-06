@@ -217,7 +217,7 @@ impl NoteEditor {
                     editor.riddle.changes.clear_read_target();
                     editor.sync_anchors_and_line_after(&threads, cx);
                 }
-                ThreadsEvent::MessageArrived(_) => {
+                ThreadsEvent::MessageArrived(_) | ThreadsEvent::RiddledMessage { .. } => {
                     cx.notify();
                 }
             }
@@ -742,6 +742,23 @@ impl NoteEditor {
         self.set_selection(next, false, cx);
     }
 
+    /// Returns the open `Question` thread id whose anchor range contains `pos`, if any (E7 follow-up 2).
+    fn question_anchor_at(&self, pos: Pos, threads: &Entity<crate::state::Threads>, cx: &App) -> Option<String> {
+        let th = threads.read(cx);
+        for t in &th.list {
+            if t.status == duragon_core::model::ThreadStatus::Open
+                && t.kind == duragon_core::model::ThreadKind::Question
+            {
+                if let Some(range) = self.riddle.anchors.range(&t.id) {
+                    if pos >= range.start && pos < range.end {
+                        return Some(t.id.clone());
+                    }
+                }
+            }
+        }
+        None
+    }
+
     // --- Mouse selection ---
 
     fn on_mouse_down(&mut self, e: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
@@ -753,6 +770,15 @@ impl NoteEditor {
             if let Some(target) = self.math_click_target(pos) {
                 self.set_selection(Selection::cursor(target), false, cx);
                 return;
+            }
+            if !super::riddle::is_just_my_words(cx) {
+                if let Some(threads) = self.riddle.threads.clone() {
+                    if let Some(tid) = self.question_anchor_at(pos, &threads, cx) {
+                        cx.stop_propagation();
+                        threads.update(cx, |th, cx| th.open_thread_in(Some(tid), window, cx));
+                        return;
+                    }
+                }
             }
         }
         match e.click_count {
@@ -779,7 +805,23 @@ impl NoteEditor {
     }
 
     fn on_mouse_move(&mut self, e: &MouseMoveEvent, _window: &mut Window, cx: &mut Context<Self>) {
-        let Some(mode) = self.dragging else { return };
+        let Some(mode) = self.dragging else {
+            if !super::riddle::is_just_my_words(cx) {
+                if let Some(threads) = self.riddle.threads.clone() {
+                    let hit = self
+                        .geometry
+                        .borrow()
+                        .pos_at(e.position)
+                        .and_then(|pos| self.question_anchor_at(pos, &threads, cx));
+                    threads.update(cx, |th, cx| {
+                        if th.hover != hit {
+                            th.set_hover(hit, cx);
+                        }
+                    });
+                }
+            }
+            return;
+        };
         if e.pressed_button != Some(MouseButton::Left) {
             self.dragging = None;
             return;
@@ -1384,13 +1426,39 @@ impl Render for NoteEditor {
         self.riddle.last_widgets = decos.widgets.iter().map(|w| w.key.snap_name()).collect();
 
         let mut after_block_widgets: HashMap<usize, Vec<AnyView>> = HashMap::new();
+        let mut inline_widgets: Vec<(Pos, AnyView)> = Vec::new();
         for w in &decos.widgets {
-            if let duragon_editor::decorations::Slot::AfterTopLevel(top_idx) = w.slot {
-                if let Some(view) = self.widgets.view(&w.key) {
-                    after_block_widgets.entry(top_idx).or_default().push(view);
+            match w.slot {
+                duragon_editor::decorations::Slot::AfterTopLevel(top_idx) => {
+                    if let Some(view) = self.widgets.view(&w.key) {
+                        after_block_widgets.entry(top_idx).or_default().push(view);
+                    }
+                }
+                duragon_editor::decorations::Slot::Inline => {
+                    if let Some(view) = self.widgets.view(&w.key) {
+                        inline_widgets.push((w.at, view));
+                    }
                 }
             }
         }
+        let projected: Vec<Rc<Projected>> = if inline_widgets.is_empty() {
+            projected
+        } else {
+            projected
+                .into_iter()
+                .enumerate()
+                .map(|(k, p)| {
+                    let origin = origins[k];
+                    let block_end = Pos::new(origin.get() + blocks[k].size());
+                    let has_hit = inline_widgets.iter().any(|(pos, _)| *pos >= origin && *pos <= block_end);
+                    if has_hit {
+                        Rc::new(super::project::splice_inline_widgets(&p, origin, &inline_widgets))
+                    } else {
+                        p
+                    }
+                })
+                .collect()
+        };
 
         self.rendered = blocks.iter().map(Node::key).collect();
         self.math_atoms_frame.clear();
@@ -1471,23 +1539,18 @@ impl Render for NoteEditor {
                 InlineStyle::SelPin => push_range(&mut decorations, d.range.clone(), t.c.riddle_wash.into()),
                 InlineStyle::Selection => push_range(&mut decorations, d.range.clone(), t.mix.selection.into()),
                 InlineStyle::ReadingTarget => {
-                    push_range(&mut decorations, d.range.clone(), Hsla::from(t.c.riddle_wash).opacity(0.6));
-                    dotted_underlines.push(super::element::DottedUnderline {
-                        range: d.range.clone(),
-                        color: t.c.riddle_line.into(),
-                        thickness: 1.4,
-                    });
+                    // Painted by `ReadingPencil` in `MarginLayer` (wobbly pencil underline + breathing blot).
                 }
                 InlineStyle::Anchor { active, kind, .. } => {
-                    if *active {
-                        push_range(&mut decorations, d.range.clone(), t.c.riddle_wash.into());
-                    }
-                    if *kind == AnchorKind::Question || *active {
-                        let color: Hsla = if *active { t.c.riddle.into() } else { t.c.riddle_line.into() };
+                    if *kind == AnchorKind::Question {
+                        if *active {
+                            push_range(&mut decorations, d.range.clone(), t.c.riddle_wash.into());
+                        }
                         dotted_underlines.push(super::element::DottedUnderline {
                             range: d.range.clone(),
-                            color,
-                            thickness: 1.5,
+                            color: t.c.riddle_line.into(),
+                            thickness: 1.0,
+                            solid: *active,
                         });
                     }
                 }

@@ -94,7 +94,17 @@ pub fn launch_with(fixture: Fixture, root: Root, window_size: Size<Pixels>) -> H
     }
     for (note_title, quote) in &fixture.open_threads {
         if let Some((_, id)) = created_ids.iter().rev().find(|(t, _)| t == note_title) {
-            db.create_thread(id, ThreadKind::Question, quote).expect("seed thread");
+            let thread = db.create_thread(id, ThreadKind::Question, quote).expect("seed thread");
+            if quote == "Photosynthesis happens in the mitochondria." {
+                db.add_message(
+                    id,
+                    Some(&thread.id),
+                    duragon_core::model::Author::Riddled,
+                    "Is that where it happens? What does the mitochondria do, and which part of the cell handles light?",
+                    duragon_core::model::DrawingState::None,
+                )
+                .expect("seed thread message");
+            }
         }
     }
     if let Some(appearance) = fixture.appearance {

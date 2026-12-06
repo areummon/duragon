@@ -1,0 +1,647 @@
+//! Margin layer, tether, and reading pencil (`Margin.svelte`, `Tether.svelte`, `ReadingPencil.svelte`,
+//! spec 3.3, 3.5, 4.6 & 4.12).
+//!
+//! Mounted inside `Page`'s `.page` column alongside `NoteEditor`. Reads same-frame anchor/block
+//! geometry from `NoteEditor::geometry()`, stacks margin thread cards without overlap, paints the
+//! hand-drawn tether and reading pencil, and honors `JustMyWords` and `QuestionPlacement`.
+use std::cell::{Cell, RefCell};
+use std::collections::{HashMap, HashSet};
+use std::rc::Rc;
+use std::time::{Duration, Instant};
+
+use duragon_core::model::{AiTask, QuestionPlacement, ThreadKind, ThreadStatus};
+use duragon_editor::anchors::find_quote;
+use gpui_kit::*;
+
+use crate::editor::geometry::FrameGeometry;
+use crate::effects;
+use crate::effects::pencil::{
+    gutter_segments, measure_pencil_lines, paint_pencil_stroke, stroke_timing, underline_segments, PencilStyle,
+    GUTTER_FROM,
+};
+use crate::effects::tether::{paint_tether, tether_progress, TetherSpec};
+use crate::motion::{tokens, transition_visual, Visual};
+use crate::state::layout::MARGIN_GAP;
+use crate::state::Models;
+use crate::theme::{theme, ThemeState};
+use crate::ui::r;
+
+use super::thread_card::{MarginSide, ThreadCard, ThreadVariant};
+
+pub const SLOT_GAP: f32 = 16.0;
+pub const DEFAULT_CARD_HEIGHT: f32 = 60.0;
+const BLOT_C: f32 = -0.5;
+const BLOT_Y: f32 = 12.5;
+const QUOTE_GAP: f32 = 9.0;
+const QUIET_MS: u64 = 2400;
+
+/// Pure input to [`layout_margin_slots`] for one open question thread.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SlotInput {
+    pub id: String,
+    pub created_at: i64,
+    /// Anchor top in page-local coordinates, or `None` when orphaned (quoted words edited away).
+    pub anchor_top: Option<f32>,
+    /// Last known anchor top before becoming orphaned.
+    pub last_top: Option<f32>,
+    /// Measured card height from previous layout, or `None` to use `DEFAULT_CARD_HEIGHT` (60px).
+    pub measured_height: Option<f32>,
+}
+
+/// Pure output of [`layout_margin_slots`].
+#[derive(Clone, Debug, PartialEq)]
+pub struct PlacedSlot {
+    pub id: String,
+    pub side: MarginSide,
+    pub y: f32,
+    pub height: f32,
+    pub orphan: bool,
+}
+
+/// Stacks margin thread cards without overlap (`Margin.svelte:33-62`).
+///
+/// - In `QuestionPlacement::Both`, every second thread in ascending `created_at` order goes `Left`,
+///   others go `Right`. In `QuestionPlacement::Right`, all go `Right`.
+/// - Threads are sorted by `(effective_top, created_at)` and placed at `max(top, prev_bottom + gap)`.
+/// - Orphaned threads with a `last_top` stay there; never-anchored orphans go at `prev_bottom + gap + 24`.
+pub fn layout_margin_slots(
+    inputs: &[SlotInput],
+    placement: QuestionPlacement,
+    gap: f32,
+) -> Vec<PlacedSlot> {
+    if inputs.is_empty() || placement == QuestionPlacement::Marks {
+        return Vec::new();
+    }
+
+    // Creation-order index determines left/right side in `Both` mode.
+    let mut by_created: Vec<&SlotInput> = inputs.iter().collect();
+    by_created.sort_by_key(|a| a.created_at);
+    let side_map: HashMap<&str, MarginSide> = by_created
+        .iter()
+        .enumerate()
+        .map(|(idx, s)| {
+            let side = if placement == QuestionPlacement::Both && idx % 2 == 1 {
+                MarginSide::Left
+            } else {
+                MarginSide::Right
+            };
+            (s.id.as_str(), side)
+        })
+        .collect();
+
+    struct Pending<'a> {
+        input: &'a SlotInput,
+        top: f32,
+        orphan: bool,
+    }
+    let mut pending: Vec<Pending<'_>> = inputs
+        .iter()
+        .map(|s| {
+            let orphan = s.anchor_top.is_none();
+            let top = s.anchor_top.or(s.last_top).unwrap_or(f32::INFINITY);
+            Pending { input: s, top, orphan }
+        })
+        .collect();
+
+    pending.sort_by(|a, b| {
+        a.top
+            .total_cmp(&b.top)
+            .then_with(|| a.input.created_at.cmp(&b.input.created_at))
+    });
+
+    let mut bottom_left = -gap;
+    let mut bottom_right = -gap;
+    let mut out = Vec::with_capacity(pending.len());
+
+    for p in pending {
+        let side = *side_map.get(p.input.id.as_str()).unwrap_or(&MarginSide::Right);
+        let prev_bottom = match side {
+            MarginSide::Left => &mut bottom_left,
+            MarginSide::Right => &mut bottom_right,
+        };
+        let y = if p.top.is_finite() {
+            p.top.max(*prev_bottom + gap)
+        } else {
+            *prev_bottom + gap + 24.0
+        };
+        let h = p.input.measured_height.unwrap_or(DEFAULT_CARD_HEIGHT).max(1.0);
+        *prev_bottom = y + h;
+        out.push(PlacedSlot {
+            id: p.input.id.clone(),
+            side,
+            y,
+            height: h,
+            orphan: p.orphan,
+        });
+    }
+
+    out
+}
+
+/// Element wrapper that records a slot's measured height into `heights` during `prepaint`.
+struct MeasureHeight {
+    id: String,
+    heights: Rc<RefCell<HashMap<String, f32>>>,
+    changed: Rc<Cell<bool>>,
+    child: AnyElement,
+}
+
+impl Element for MeasureHeight {
+    type RequestLayoutState = ();
+    type PrepaintState = ();
+
+    fn id(&self) -> Option<ElementId> {
+        None
+    }
+    fn source_location(&self) -> Option<&'static std::panic::Location<'static>> {
+        None
+    }
+
+    fn request_layout(&mut self, _: Option<&GlobalElementId>, _: Option<&InspectorElementId>, window: &mut Window, cx: &mut App) -> (LayoutId, ()) {
+        (self.child.request_layout(window, cx), ())
+    }
+
+    fn prepaint(&mut self, _: Option<&GlobalElementId>, _: Option<&InspectorElementId>, bounds: Bounds<Pixels>, _: &mut (), window: &mut Window, cx: &mut App) {
+        self.child.prepaint(window, cx);
+        let h = f32::from(bounds.size.height);
+        if h > 1.0 {
+            let mut map = self.heights.borrow_mut();
+            let prev = map.get(&self.id).copied().unwrap_or(0.0);
+            if (prev - h).abs() > 1.0 {
+                map.insert(self.id.clone(), h);
+                self.changed.set(true);
+            }
+        }
+    }
+
+    fn paint(&mut self, _: Option<&GlobalElementId>, _: Option<&InspectorElementId>, _: Bounds<Pixels>, _: &mut (), _: &mut (), window: &mut Window, cx: &mut App) {
+        self.child.paint(window, cx);
+    }
+}
+
+/// Margin layer mounted in `Page` alongside `NoteEditor`.
+pub struct MarginLayer {
+    last_note_id: Option<String>,
+    observed_threads: Option<(EntityId, Subscription)>,
+    observed_editor: Option<(EntityId, Subscription)>,
+    cards: HashMap<String, Entity<ThreadCard>>,
+    heights: Rc<RefCell<HashMap<String, f32>>>,
+    height_changed: Rc<Cell<bool>>,
+    last_top: HashMap<String, f32>,
+    page_origin: Rc<Cell<Option<Point<Pixels>>>>,
+    /// Tracks when each reading target started drawing so `ReadingPencil` animates linearly.
+    pencil_started: HashMap<String, Instant>,
+    /// Whether the previous frame had empty editor geometry while threads existed (triggers one follow-up frame).
+    pending_geo_sync: bool,
+}
+
+impl MarginLayer {
+    pub fn new(cx: &mut Context<Self>) -> Self {
+        let models = Models::get(cx).clone();
+        cx.observe(&models.session, |_, _, cx| cx.notify()).detach();
+        cx.observe(&models.settings, |_, _, cx| cx.notify()).detach();
+        cx.observe(&models.layout, |_, _, cx| cx.notify()).detach();
+        cx.observe(&models.voice, |_, _, cx| cx.notify()).detach();
+        cx.observe_global::<ThemeState>(|_, cx| cx.notify()).detach();
+        Self {
+            last_note_id: None,
+            observed_threads: None,
+            observed_editor: None,
+            cards: HashMap::new(),
+            heights: Rc::default(),
+            height_changed: Rc::new(Cell::new(false)),
+            last_top: HashMap::new(),
+            page_origin: Rc::new(Cell::new(None)),
+            pencil_started: HashMap::new(),
+            pending_geo_sync: false,
+        }
+    }
+
+    pub fn close_menus(&mut self, cx: &mut Context<Self>) -> bool {
+        let mut closed = false;
+        for card in self.cards.values() {
+            if card.update(cx, |c, cx| c.close_menu(cx)) {
+                closed = true;
+            }
+        }
+        closed
+    }
+
+    /// Opens or closes the `...` thread menu for `thread_id` (used by `thread-menu` parity state).
+    pub fn set_thread_menu(&mut self, thread_id: &str, open: bool, cx: &mut Context<Self>) {
+        if let Some(card) = self.cards.get(thread_id) {
+            card.update(cx, |c, cx| c.set_menu_open(open, cx));
+        }
+    }
+
+    pub fn card_for(&self, thread_id: &str) -> Option<Entity<ThreadCard>> {
+        self.cards.get(thread_id).cloned()
+    }
+}
+
+impl Render for MarginLayer {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let t = theme(cx);
+        let models = Models::get(cx).clone();
+        let Some(scope) = models.session.read(cx).scope().cloned() else {
+            return div().into_any_element();
+        };
+
+        // Reset per-note layout caches on note switch.
+        if self.last_note_id.as_deref() != Some(scope.id.as_str()) {
+            self.last_note_id = Some(scope.id.clone());
+            self.cards.clear();
+            self.heights.borrow_mut().clear();
+            self.last_top.clear();
+            self.pencil_started.clear();
+        }
+
+        // Observe the active note's `Threads` and `NoteEditor`.
+        let threads = scope.threads.clone();
+        if self.observed_threads.as_ref().map(|(id, _)| *id) != Some(threads.entity_id()) {
+            let sub = cx.observe(&threads, |_, _, cx| cx.notify());
+            self.observed_threads = Some((threads.entity_id(), sub));
+        }
+        let editor = scope.editor.clone();
+        let editor_id = editor.as_ref().map(Entity::entity_id);
+        if self.observed_editor.as_ref().map(|(id, _)| *id) != editor_id {
+            self.observed_editor = editor.as_ref().map(|ed| {
+                let sub = cx.observe(ed, |_, _, cx| cx.notify());
+                (ed.entity_id(), sub)
+            });
+        }
+
+        let settings = models.settings.read(cx).value().clone();
+        if settings.just_my_words {
+            return div().into_any_element();
+        }
+
+        let Some(editor) = editor else {
+            return div().into_any_element();
+        };
+
+        let layout = models.layout.read(cx);
+        let page_width = layout.rendered_page_width(&settings);
+        let margin_w = layout.margin_width(&settings);
+        let use_marks = layout.use_marks(&settings);
+        let resizing = layout.drag_width.is_some();
+
+        let geo_rc: Rc<RefCell<FrameGeometry>> = editor.read(cx).geometry.clone();
+        let origin_rc = self.page_origin.clone();
+
+        // Snapshot reading-along targets and quiet marks for `ReadingPencil`.
+        let now = cx.background_executor().now();
+        let (thinking_targets, quiet_marks, question_threads, open_id, hover_id, arrived_id) = {
+            let th = threads.read(cx);
+            let thinking_targets: Vec<String> = th
+                .thinking
+                .iter()
+                .filter(|e| matches!(e.task, AiTask::Read | AiTask::Answer | AiTask::Ask | AiTask::Visualize))
+                .map(|e| e.target.clone())
+                .collect();
+            let quiet_marks: Vec<(u64, String, Instant)> = th
+                .quiet
+                .iter()
+                .filter(|q| now.saturating_duration_since(q.at) < Duration::from_millis(QUIET_MS))
+                .map(|q| (q.id, q.target.clone(), q.at))
+                .collect();
+            let questions: Vec<(String, i64)> = th
+                .list
+                .iter()
+                .filter(|tr| tr.status == ThreadStatus::Open && tr.kind == ThreadKind::Question)
+                .map(|tr| (tr.id.clone(), tr.created_at))
+                .collect();
+            (
+                thinking_targets,
+                quiet_marks,
+                questions,
+                th.open.clone(),
+                th.hover.clone(),
+                th.latest_arrived_id(cx),
+            )
+        };
+
+        // Sync pencil start timestamps (only active while reading targets exist).
+        let active_set: HashSet<&str> = thinking_targets.iter().map(String::as_str).collect();
+        self.pencil_started.retain(|k, _| active_set.contains(k.as_str()));
+        for target in &thinking_targets {
+            self.pencil_started.entry(target.clone()).or_insert(now);
+        }
+
+        // Compute reading-target document ranges right now.
+        let doc = editor.read(cx).state().doc.clone();
+        let reading_ranges: Vec<(String, std::ops::Range<duragon_editor::Pos>, f32)> = thinking_targets
+            .iter()
+            .filter_map(|target| {
+                let range = find_quote(&doc, target)?;
+                let started = self.pencil_started.get(target).copied().unwrap_or(now);
+                let elapsed_s = now.saturating_duration_since(started).as_secs_f32();
+                Some((target.clone(), range, elapsed_s))
+            })
+            .collect();
+
+        // Compute margin slot layout when not in marks mode and margin room exists.
+        let placed: Vec<PlacedSlot> = if !use_marks && margin_w > 0.0 && !question_threads.is_empty() {
+            let geo = geo_rc.borrow();
+            let origin_y = origin_rc.get().map(|o| f32::from(o.y));
+            let heights = self.heights.borrow();
+            let mut had_any_geo = false;
+            let mut inputs = Vec::with_capacity(question_threads.len());
+            for (tid, created_at) in &question_threads {
+                let anchor_top = editor
+                    .read(cx)
+                    .anchor_range(tid)
+                    .and_then(|r| geo.anchor_geometry(r))
+                    .and_then(|ag| {
+                        had_any_geo = true;
+                        origin_y.map(|oy| f32::from(ag.top) - oy)
+                    });
+                if let Some(top) = anchor_top {
+                    self.last_top.insert(tid.clone(), top);
+                }
+                inputs.push(SlotInput {
+                    id: tid.clone(),
+                    created_at: *created_at,
+                    anchor_top,
+                    last_top: self.last_top.get(tid).copied(),
+                    measured_height: heights.get(tid).copied(),
+                });
+            }
+            if !had_any_geo && !self.pending_geo_sync {
+                // First frame after note open: EditorElement::prepaint hasn't populated FrameGeometry yet.
+                // Schedule one frame so MarginLayer snaps to the real anchor rects immediately.
+                self.pending_geo_sync = true;
+                window.request_animation_frame();
+            } else if had_any_geo {
+                self.pending_geo_sync = false;
+            }
+            layout_margin_slots(&inputs, settings.question_placement, SLOT_GAP)
+        } else {
+            Vec::new()
+        };
+
+        // If any card's measured height changed on the previous prepaint, re-layout once.
+        if self.height_changed.replace(false) {
+            window.request_animation_frame();
+        }
+
+        // Sync live `ThreadCard` entities for placed margin threads.
+        let live_ids: HashSet<&str> = placed.iter().map(|p| p.id.as_str()).collect();
+        self.cards.retain(|k, _| live_ids.contains(k.as_str()));
+        for p in &placed {
+            let variant = ThreadVariant::Margin(p.side);
+            if let Some(card) = self.cards.get(&p.id) {
+                card.update(cx, |c, cx| c.set_variant(variant, cx));
+            } else {
+                let tid = p.id.clone();
+                let th = threads.clone();
+                let card = cx.new(|cx| ThreadCard::new(tid, variant, th, cx));
+                self.cards.insert(p.id.clone(), card);
+            }
+        }
+
+        // Focus dim id: open thread, or thread whose message is currently being spoken aloud.
+        let focus_id: Option<String> = open_id.clone().or_else(|| {
+            let v = models.voice.read(cx);
+            if !v.playing {
+                return None;
+            }
+            let sid = v.speaking_message_id.as_deref()?;
+            threads
+                .read(cx)
+                .list
+                .iter()
+                .find(|tr| tr.messages.iter().any(|m| m.id == sid))
+                .map(|tr| tr.id.clone())
+        });
+
+        // Tether target (open > hover > just-arrived within 2400ms).
+        let tether_target = open_id
+            .as_deref()
+            .or(hover_id.as_deref())
+            .or(arrived_id.as_deref())
+            .and_then(|id| {
+                let slot = placed.iter().find(|p| p.id == id && !p.orphan)?;
+                let range = editor.read(cx).anchor_range(id)?;
+                let faint = open_id.as_deref() != Some(id) && arrived_id.as_deref() != Some(id);
+                Some((slot.id.clone(), slot.side, slot.y, range, faint))
+            });
+
+        let tether_prog = tether_target.as_ref().map(|(id, _, _, _, faint)| {
+            tether_progress(SharedString::from(format!("tether-{id}-{faint}")), *faint, window, cx)
+        });
+
+        // Request frames while reading pencil is actively drawing.
+        let reduced = t.reduced_motion;
+        if !reading_ranges.is_empty() && !reduced {
+            let still_drawing = reading_ranges.iter().any(|(_, _, elapsed)| *elapsed < 2.5);
+            if still_drawing {
+                window.request_animation_frame();
+            }
+        }
+
+        let mut layer = div()
+            .id("margin-layer")
+            .absolute()
+            .inset_0();
+
+        // 1. Same-frame canvas recording `page_origin` + painting `ReadingPencil` and `Tether`.
+        let geo_for_paint = geo_rc.clone();
+        let origin_for_paint = origin_rc.clone();
+        let riddle_color = t.c.riddle;
+        let reading_ranges_paint = reading_ranges.clone();
+        let tether_for_paint = tether_target.clone();
+        let tether_prog_val = tether_prog.unwrap_or(1.0);
+
+        layer = layer.child(
+            canvas(
+                move |bounds, _, _| {
+                    origin_for_paint.set(Some(bounds.origin));
+                    bounds.origin
+                },
+                move |_bounds, page_origin, window, _| {
+                    let geo = geo_for_paint.borrow();
+
+                    // Paint ReadingPencil strokes (same-frame geometry).
+                    for (_, range, elapsed_s) in &reading_ranges_paint {
+                        let rects = geo.line_rects(range.clone());
+                        let lines = measure_pencil_lines(&rects, page_origin);
+                        if lines.is_empty() {
+                            continue;
+                        }
+                        if lines.len() >= GUTTER_FROM {
+                            if let Some((start, segs)) = gutter_segments(&lines) {
+                                let prog = if reduced { 1.0 } else { (*elapsed_s / 0.9).clamp(0.0, 1.0) };
+                                let style = PencilStyle {
+                                    progress: prog,
+                                    main_width: 1.4,
+                                    grain_offset: (0.7, 0.4),
+                                    color: riddle_color,
+                                    opacity_scale: 1.0,
+                                };
+                                paint_pencil_stroke(start, &segs, style, page_origin, window);
+                            }
+                        } else {
+                            let timing = stroke_timing(&lines);
+                            for (i, (line, tm)) in lines.iter().zip(&timing).enumerate() {
+                                let (start, segs) = underline_segments(*line, i + 1);
+                                let prog = if reduced || tm.draw <= 0.001 {
+                                    1.0
+                                } else {
+                                    ((*elapsed_s - tm.delay) / tm.draw).clamp(0.0, 1.0)
+                                };
+                                let style = PencilStyle {
+                                    progress: prog,
+                                    main_width: 1.3,
+                                    grain_offset: (0.4, 0.7),
+                                    color: riddle_color,
+                                    opacity_scale: 1.0,
+                                };
+                                paint_pencil_stroke(start, &segs, style, page_origin, window);
+                            }
+                        }
+                    }
+
+                    // Paint Tether (same-frame geometry).
+                    if let Some((_, side, slot_y, range, faint)) = &tether_for_paint {
+                        if let Some(ag) = geo.anchor_geometry(range.clone()) {
+                            let ox = f32::from(page_origin.x);
+                            let oy = f32::from(page_origin.y);
+                            let right = *side == MarginSide::Right;
+                            let spec = TetherSpec {
+                                sx: if right { f32::from(ag.end_x) - ox + QUOTE_GAP } else { f32::from(ag.start_x) - ox - QUOTE_GAP },
+                                sy: if right { f32::from(ag.end_y) - oy } else { f32::from(ag.start_y) - oy },
+                                ex: if right { page_width + MARGIN_GAP + BLOT_C - 11.0 } else { -MARGIN_GAP - BLOT_C + 11.0 },
+                                ey: *slot_y + BLOT_Y,
+                                faint: *faint,
+                            };
+                            paint_tether(spec, tether_prog_val, riddle_color, page_origin, window);
+                        }
+                    }
+                },
+            )
+            .absolute()
+            .inset_0(),
+        );
+
+        // 2. Breathing 11px `reading` blot past the last line of each active reading target.
+        if let Some(page_origin) = origin_rc.get() {
+            let geo = geo_rc.borrow();
+            for (idx, (_, range, _)) in reading_ranges.iter().enumerate() {
+                let rects = geo.line_rects(range.clone());
+                let lines = measure_pencil_lines(&rects, page_origin);
+                if let Some(last) = lines.last() {
+                    layer = layer.child(
+                        div()
+                            .absolute()
+                            .left(px(last.x2 + 10.0))
+                            .top(px(last.mid - 5.5))
+                            .child(effects::blot_waiting(
+                                SharedString::from(format!("reading-blot-{idx}")),
+                                "reading",
+                                r(11.),
+                                t.c.riddle,
+                                window,
+                                cx,
+                            )),
+                    );
+                }
+            }
+
+            // Quiet marks ("Nothing to add.") fading over 2400ms.
+            for (_qid, target, at) in &quiet_marks {
+                if let Some(range) = find_quote(&doc, target) {
+                    let rects = geo.line_rects(range);
+                    let lines = measure_pencil_lines(&rects, page_origin);
+                    if let Some(last) = lines.last() {
+                        let elapsed = now.saturating_duration_since(*at).as_secs_f32() / (QUIET_MS as f32 / 1000.0);
+                        let op = if reduced {
+                            0.8
+                        } else if elapsed < 0.15 {
+                            (elapsed / 0.15).clamp(0.0, 1.0)
+                        } else if elapsed < 0.75 {
+                            1.0
+                        } else {
+                            (1.0 - (elapsed - 0.75) / 0.25).clamp(0.0, 1.0)
+                        };
+                        if !reduced && elapsed < 1.0 {
+                            window.request_animation_frame();
+                        }
+                        layer = layer.child(
+                            div()
+                                .absolute()
+                                .left(px(last.x2 + 10.0))
+                                .top(px(last.y - 19.0))
+                                .opacity(op)
+                                .font_family(t.font.voice)
+                                .text_size(px(14.))
+                                .line_height(relative(1.0))
+                                .whitespace_nowrap()
+                                .text_color(t.c.graphite)
+                                .child("Nothing to add."),
+                        );
+                    }
+                }
+            }
+        }
+
+        // 3. Margin thread slots (render non-menu slots first, menu-open slot last so its popover paints on top).
+        let mut ordered_slots = placed;
+        ordered_slots.sort_by_key(|p| {
+            self.cards
+                .get(&p.id)
+                .is_some_and(|c| c.read(cx).menu_open())
+        });
+
+        for slot in ordered_slots {
+            let Some(card) = self.cards.get(&slot.id).cloned() else {
+                continue;
+            };
+            let target_op = if slot.orphan {
+                0.5
+            } else if focus_id.as_deref().is_some_and(|fid| fid != slot.id.as_str()) {
+                0.4
+            } else {
+                1.0
+            };
+
+            let (slot_y, slot_op) = if resizing {
+                (slot.y, target_op)
+            } else {
+                let v = transition_visual(
+                    SharedString::from(format!("margin-slot-{}", slot.id)),
+                    Visual::SHOWN.with_offset(0.0, slot.y).with_opacity(target_op),
+                    tokens::SLOT,
+                    window,
+                    cx,
+                );
+                (f32::from(v.offset.y), v.opacity)
+            };
+
+            let left_x = match slot.side {
+                MarginSide::Right => page_width + MARGIN_GAP,
+                MarginSide::Left => -MARGIN_GAP - margin_w,
+            };
+
+            let measured = MeasureHeight {
+                id: slot.id.clone(),
+                heights: self.heights.clone(),
+                changed: self.height_changed.clone(),
+                child: card.into_any_element(),
+            };
+
+            layer = layer.child(
+                div()
+                    .id(SharedString::from(format!("margin-slot-el-{}", slot.id)))
+                    .absolute()
+                    .top(px(slot_y))
+                    .left(px(left_x))
+                    .w(px(margin_w))
+                    .opacity(slot_op)
+                    .child(measured),
+            );
+        }
+
+        layer.into_any_element()
+    }
+}

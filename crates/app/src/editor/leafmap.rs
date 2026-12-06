@@ -101,6 +101,80 @@ impl LeafMap {
         LeafMap { start: Pos::new(self.start.get() + origin.get()), segs: self.segs.clone(), pos_len: self.pos_len, byte_len: self.byte_len }
     }
 
+    /// Inserts a zero-document-width opaque atom (such as an inline `q-mark` widget) at `byte_at`,
+    /// shifting all subsequent leaf byte offsets by `added_bytes` while preserving document positions.
+    pub fn insert_opaque_zero(&self, byte_at: usize, added_bytes: usize) -> Self {
+        let mut out = Vec::with_capacity(self.segs.len() + 2);
+        let mut inserted = false;
+        let mut shift = 0usize;
+        for seg in self.segs.iter() {
+            match seg {
+                Seg::Text { pos, byte, len } => {
+                    let b_end = *byte + *len;
+                    if !inserted && byte_at >= *byte && byte_at <= b_end {
+                        let left = byte_at - *byte;
+                        let right = b_end - byte_at;
+                        if left > 0 {
+                            out.push(Seg::Text { pos: *pos, byte: *byte + shift, len: left });
+                        }
+                        let split_pos = *pos + left as u32;
+                        out.push(Seg::Opaque {
+                            pos: split_pos..split_pos,
+                            bytes: (byte_at + shift)..(byte_at + shift + added_bytes),
+                        });
+                        shift += added_bytes;
+                        inserted = true;
+                        if right > 0 {
+                            out.push(Seg::Text { pos: split_pos, byte: byte_at + shift, len: right });
+                        }
+                    } else {
+                        out.push(Seg::Text { pos: *pos, byte: *byte + shift, len: *len });
+                    }
+                }
+                Seg::Opaque { pos, bytes } => {
+                    if !inserted && byte_at <= bytes.start {
+                        out.push(Seg::Opaque {
+                            pos: pos.start..pos.start,
+                            bytes: (byte_at + shift)..(byte_at + shift + added_bytes),
+                        });
+                        shift += added_bytes;
+                        inserted = true;
+                    }
+                    out.push(Seg::Opaque {
+                        pos: pos.clone(),
+                        bytes: (bytes.start + shift)..(bytes.end + shift),
+                    });
+                }
+                Seg::Hidden { pos, byte } => {
+                    if !inserted && byte_at <= *byte {
+                        out.push(Seg::Opaque {
+                            pos: pos.start..pos.start,
+                            bytes: (byte_at + shift)..(byte_at + shift + added_bytes),
+                        });
+                        shift += added_bytes;
+                        inserted = true;
+                    }
+                    out.push(Seg::Hidden { pos: pos.clone(), byte: *byte + shift });
+                }
+            }
+        }
+        if !inserted {
+            let end_pos = self.pos_len;
+            let end_byte = self.byte_len + shift;
+            out.push(Seg::Opaque {
+                pos: end_pos..end_pos,
+                bytes: end_byte..(end_byte + added_bytes),
+            });
+            shift += added_bytes;
+        }
+        Self {
+            start: self.start,
+            segs: out.into(),
+            pos_len: self.pos_len,
+            byte_len: self.byte_len + shift,
+        }
+    }
+
     /// The position of the first character.
     pub fn start(&self) -> Pos {
         self.start

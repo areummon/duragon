@@ -15,7 +15,7 @@ use gpui_kit::base::text::MarkdownNode;
 use gpui_kit::{Hsla, Rgba};
 
 use super::leafmap::{LeafMap, LeafMapBuilder};
-use super::math::{math_font_size, render_math, RenderedMath, MATH_NODE_NAME};
+use super::math::{math_font_size, render_math, QMarkInlineAtom, RenderedMath, MATH_NODE_NAME, QMARK_NODE_NAME};
 use crate::theme::{TextColor, Theme};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -60,6 +60,7 @@ pub struct Underline {
     pub thickness: Option<f32>,
 }
 
+#[derive(Clone)]
 pub struct Leaf {
     pub key: u64,
     pub text: Arc<str>,
@@ -77,9 +78,71 @@ pub struct Leaf {
     pub math_atoms: Vec<MathAtom>,
 }
 
+#[derive(Clone)]
 pub struct Projected {
     pub tree: Container,
     pub leaves: Vec<Leaf>,
+}
+
+/// Returns a copy of `projected` with any `Slot::Inline(pos)` `QMarkView` widgets spliced into
+/// the matching paragraph leaves as zero-doc-width inline atoms (`QMARK_NODE_NAME`).
+pub fn splice_inline_widgets(
+    projected: &Projected,
+    block_origin: Pos,
+    widgets: &[(Pos, gpui_kit::AnyView)],
+) -> Projected {
+    let mut out = projected.clone();
+    let atom_len = '\u{FFFC}'.len_utf8();
+
+    for leaf in &mut out.leaves {
+        let shifted_start = Pos::new(block_origin.get() + leaf.map.start().get());
+        let shifted_end = Pos::new(block_origin.get() + leaf.map.end().get());
+        let mut hits: Vec<(usize, gpui_kit::AnyView)> = widgets
+            .iter()
+            .filter(|(pos, _)| *pos >= shifted_start && *pos <= shifted_end)
+            .map(|(pos, view)| {
+                let rel_pos = Pos::new(pos.get() - block_origin.get());
+                (leaf.map.to_byte(rel_pos), view.clone())
+            })
+            .collect();
+        if hits.is_empty() {
+            continue;
+        }
+        hits.sort_by_key(|(b, _)| *b);
+
+        // Rebuild the paragraph's text and inline nodes with `\u{FFFC}` QMark atoms spliced in.
+        let orig_text = leaf.text.clone();
+        let mut new_text = String::with_capacity(orig_text.len() + hits.len() * atom_len);
+        let mut para = Paragraph::default().with_leaf_key(leaf.key);
+        let mut new_map = leaf.map.clone();
+        let mut cursor = 0usize;
+        let mut shift = 0usize;
+
+        for (byte_at, view) in hits {
+            let split = byte_at.min(orig_text.len());
+            if split > cursor {
+                let chunk = &orig_text[cursor..split];
+                new_text.push_str(chunk);
+                para.push(InlineNode::new(chunk.to_string()));
+            }
+            new_text.push('\u{FFFC}');
+            para.push(InlineNode::custom(MarkdownNode::new(QMARK_NODE_NAME, QMarkInlineAtom(view))));
+            new_map = new_map.insert_opaque_zero(split + shift, atom_len);
+            shift += atom_len;
+            cursor = split;
+        }
+        if cursor < orig_text.len() {
+            let tail = &orig_text[cursor..];
+            new_text.push_str(tail);
+            para.push(InlineNode::new(tail.to_string()));
+        }
+
+        leaf.text = new_text.into();
+        leaf.node = BlockNode::Paragraph(para);
+        leaf.map = new_map;
+    }
+
+    out
 }
 
 /// What a projection depends on besides the node. Rebuilt when the theme or the note size changes.

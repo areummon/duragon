@@ -1,0 +1,1191 @@
+//! Thread card, inline thread body, marks-mode card, dialog thread body, and `ThreadMenu`
+//! (`Thread.svelte`, `ThreadMenu.svelte`, `Sources.svelte`, spec 4.6 & 4.17).
+use std::sync::Arc;
+use std::time::Duration;
+
+use duragon_core::model::{Author, DrawingState, Message, Source, Thread, ThreadStatus};
+use gpui_kit::prelude::FluentBuilder;
+use gpui_kit::*;
+
+use crate::effects;
+use crate::motion::{frames, keyframes, presence, Ease, Enter, Motion, Reduced, VisualExt};
+use crate::state::threads::Threads;
+use crate::state::{Layer, Modal, Models};
+use crate::theme::{theme, Theme, ThemeState};
+use crate::ui::{self, icon_with_stroke, r, Icon, Stroke};
+use crate::views::drawing::{render_drawing_card, DrawingSize, OnLarger};
+use crate::views::ink_text::{ask_about_symbol, render_ink_text, InkTextProps, OnAskSymbol};
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum MarginSide {
+    Left,
+    Right,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum ThreadVariant {
+    Margin(MarginSide),
+    Inline,
+    Card,
+    Dialog,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum ThreadAction {
+    Full,
+    Resolve,
+    Copy,
+    Speak,
+    Note,
+    Margin,
+    Dismiss,
+}
+
+impl ThreadVariant {
+    pub fn actions(self) -> &'static [ThreadAction] {
+        match self {
+            Self::Inline => &[
+                ThreadAction::Copy,
+                ThreadAction::Speak,
+                ThreadAction::Note,
+                ThreadAction::Margin,
+                ThreadAction::Dismiss,
+            ],
+            Self::Dialog => &[
+                ThreadAction::Resolve,
+                ThreadAction::Copy,
+                ThreadAction::Speak,
+                ThreadAction::Note,
+                ThreadAction::Dismiss,
+            ],
+            Self::Margin(_) | Self::Card => &[
+                ThreadAction::Full,
+                ThreadAction::Resolve,
+                ThreadAction::Copy,
+                ThreadAction::Speak,
+                ThreadAction::Note,
+                ThreadAction::Dismiss,
+            ],
+        }
+    }
+}
+
+fn active_mind_name(cx: &App) -> String {
+    let Some(models) = cx.try_global::<Models>() else {
+        return "Duragon".to_string();
+    };
+    let Some(scope) = models.session.read(cx).scope() else {
+        return "Duragon".to_string();
+    };
+    let rid = &scope.note.read(cx).note.riddler_id;
+    models
+        .library
+        .read(cx)
+        .minds
+        .iter()
+        .find(|m| m.id == *rid)
+        .map(|m| m.name.clone())
+        .unwrap_or_else(|| "Duragon".to_string())
+}
+
+fn host_of(url: &str) -> String {
+    let stripped = url
+        .strip_prefix("https://")
+        .or_else(|| url.strip_prefix("http://"))
+        .unwrap_or(url);
+    let host = stripped.split('/').next().unwrap_or(stripped);
+    host.strip_prefix("www.").unwrap_or(host).to_string()
+}
+
+/// Renders up to 3 source links (`Sources.svelte`, spec 4.17).
+pub fn render_sources(sources: &[Source], t: &Theme) -> Option<AnyElement> {
+    if sources.is_empty() {
+        return None;
+    }
+    let mut row = div()
+        .mt(px(8.))
+        .flex()
+        .flex_wrap()
+        .items_center()
+        .gap(px(6.))
+        .font_family(t.font.sans)
+        .text_size(px(12.5))
+        .line_height(relative(1.4))
+        .text_color(t.c.faint)
+        .child(icon_with_stroke(Icon::Globe, r(12.), Stroke::W15).text_color(t.c.faint));
+
+    for (i, src) in sources.iter().take(3).enumerate() {
+        if i > 0 {
+            row = row.child(div().text_color(t.c.faint).child("·"));
+        }
+        let url = src.url.clone();
+        let label = host_of(&src.url);
+        row = row.child(
+            div()
+                .id(SharedString::from(format!("source-{i}-{label}")))
+                .cursor_pointer()
+                .hover(|s| s.text_color(t.c.ink).underline())
+                .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                    cx.stop_propagation();
+                    if url.starts_with("https://") || url.starts_with("http://") {
+                        cx.open_url(&url);
+                    }
+                })
+                .child(label),
+        );
+    }
+    Some(row.into_any_element())
+}
+
+pub type OnMenuClose = Arc<dyn Fn(&mut Window, &mut App)>;
+pub type OnThreadLeave = Arc<dyn Fn(ThreadStatus, &mut Window, &mut App)>;
+
+/// Props for [`render_thread_menu`].
+pub struct ThreadMenuProps<'a> {
+    pub menu_id: SharedString,
+    pub thread: &'a Thread,
+    pub actions: &'a [ThreadAction],
+    pub threads: Entity<Threads>,
+    pub on_close: OnMenuClose,
+    pub on_leave: Option<OnThreadLeave>,
+}
+
+/// Renders the `ThreadMenu` popover (`ThreadMenu.svelte`, spec 4.6).
+pub fn render_thread_menu(props: ThreadMenuProps<'_>, t: &Theme, window: &mut Window, cx: &mut App) -> AnyElement {
+    let ThreadMenuProps { menu_id, thread, actions, threads, on_close, on_leave } = props;
+    let last_mind = thread.messages.iter().rev().find(|m| m.author == Author::Riddled).cloned();
+    let playing = cx.try_global::<Models>().is_some_and(|m| {
+        let v = m.voice.read(cx);
+        v.playing && last_mind.as_ref().is_some_and(|lm| v.speaking_message_id.as_deref() == Some(lm.id.as_str()))
+    });
+
+    let mut list = div()
+        .id(menu_id.clone())
+        .min_w(px(148.))
+        .p(px(4.))
+        .rounded(px(10.))
+        .bg(t.c.paper)
+        .border_1()
+        .border_color(t.c.rule)
+        .shadow(ui::shadows(&t.shadow.lift))
+        .flex()
+        .flex_col()
+        .font_family(t.font.sans)
+        .text_size(px(13.))
+        .line_height(relative(1.3))
+        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation());
+
+    for &action in actions {
+        let label: &'static str = match action {
+            ThreadAction::Full => "Open full screen",
+            ThreadAction::Resolve => "Resolve",
+            ThreadAction::Copy => "Copy",
+            ThreadAction::Speak => {
+                if playing {
+                    "Stop reading"
+                } else {
+                    "Read aloud"
+                }
+            }
+            ThreadAction::Note => "Make a note",
+            ThreadAction::Margin => "Move to margin",
+            ThreadAction::Dismiss => "Dismiss",
+        };
+        let item_id = SharedString::from(format!("{menu_id}-{label}"));
+        let thread_clone = thread.clone();
+        let threads_clone = threads.clone();
+        let on_close_c = on_close.clone();
+        let on_leave_c = on_leave.clone();
+        let last_mind_c = last_mind.clone();
+
+        list = list.child(
+            div()
+                .id(item_id)
+                .flex()
+                .items_center()
+                .min_h(px(32.))
+                .px(px(10.))
+                .py(px(6.))
+                .rounded(px(7.))
+                .whitespace_nowrap()
+                .text_color(t.c.graphite)
+                .cursor_pointer()
+                .hover(|s| s.bg(t.c.shelf).text_color(t.c.ink))
+                .on_mouse_down(MouseButton::Left, move |_, window, cx| {
+                    cx.stop_propagation();
+                    on_close_c(window, cx);
+                    match action {
+                        ThreadAction::Full => {
+                            if let Some(models) = cx.try_global::<Models>() {
+                                let layers = models.layers.clone();
+                                let tid = thread_clone.id.clone();
+                                layers.update(cx, |l, cx| {
+                                    l.open(Layer::Modal(Modal::ThreadFull(tid)), window, cx);
+                                });
+                            }
+                        }
+                        ThreadAction::Resolve => {
+                            if let Some(ref leave) = on_leave_c {
+                                leave(ThreadStatus::Resolved, window, cx);
+                            } else {
+                                let tid = thread_clone.id.clone();
+                                threads_clone.update(cx, |th, cx| th.set_status(tid, ThreadStatus::Resolved, cx));
+                            }
+                        }
+                        ThreadAction::Dismiss => {
+                            if let Some(ref leave) = on_leave_c {
+                                leave(ThreadStatus::Dismissed, window, cx);
+                            } else {
+                                let tid = thread_clone.id.clone();
+                                threads_clone.update(cx, |th, cx| th.set_status(tid, ThreadStatus::Dismissed, cx));
+                            }
+                        }
+                        ThreadAction::Copy => {
+                            let mind = active_mind_name(cx);
+                            let txt = Threads::thread_text(&thread_clone, &mind);
+                            cx.write_to_clipboard(ClipboardItem::new_string(txt));
+                        }
+                        ThreadAction::Speak => {
+                            if let (Some(lm), Some(models)) = (last_mind_c.as_ref(), cx.try_global::<Models>()) {
+                                let voice = models.voice.clone();
+                                if playing {
+                                    voice.update(cx, |v, cx| v.stop_speaking(cx));
+                                } else {
+                                    voice.update(cx, |v, cx| v.read_aloud(Some(lm.id.clone()), lm.text.clone(), None, cx));
+                                }
+                            }
+                        }
+                        ThreadAction::Note => {
+                            let tid = thread_clone.id.clone();
+                            threads_clone.update(cx, |th, cx| th.make_note(tid, cx));
+                        }
+                        ThreadAction::Margin => {
+                            let tid = thread_clone.id.clone();
+                            threads_clone.update(cx, |th, cx| th.move_to_margin(tid, cx));
+                        }
+                    }
+                })
+                .child(label),
+        );
+    }
+
+    let vis = presence(
+        (menu_id.clone(), "rise"),
+        true,
+        Enter::Rise { y: -4.0, scale: 0.97, ms: 160 },
+        window,
+        cx,
+    )
+    .unwrap_or(crate::motion::Visual::SHOWN);
+
+    list.visual(SharedString::from(format!("{menu_id}-vis")), vis).into_any_element()
+}
+
+/// Interactive thread view for all four variants (`margin`, `inline`, `card`, `dialog`).
+pub struct ThreadCard {
+    pub thread_id: String,
+    pub variant: ThreadVariant,
+    threads: Entity<Threads>,
+    draft: String,
+    focus: FocusHandle,
+    scroll: ScrollHandle,
+    menu_open: bool,
+    leaving: bool,
+    autofocused_inline: bool,
+}
+
+impl ThreadCard {
+    pub fn new(thread_id: String, variant: ThreadVariant, threads: Entity<Threads>, cx: &mut Context<Self>) -> Self {
+        cx.observe(&threads, |_, _, cx| cx.notify()).detach();
+        if let Some(models) = cx.try_global::<Models>() {
+            let voice = models.voice.clone();
+            cx.observe(&voice, |_, _, cx| cx.notify()).detach();
+        }
+        cx.observe_global::<ThemeState>(|_, cx| cx.notify()).detach();
+        Self {
+            thread_id,
+            variant,
+            threads,
+            draft: String::new(),
+            focus: cx.focus_handle(),
+            scroll: ScrollHandle::new(),
+            menu_open: false,
+            leaving: false,
+            autofocused_inline: false,
+        }
+    }
+
+    pub fn set_variant(&mut self, variant: ThreadVariant, cx: &mut Context<Self>) {
+        if self.variant != variant {
+            self.variant = variant;
+            cx.notify();
+        }
+    }
+
+    pub fn menu_open(&self) -> bool {
+        self.menu_open
+    }
+
+    pub fn set_menu_open(&mut self, open: bool, cx: &mut Context<Self>) {
+        if self.menu_open != open {
+            self.menu_open = open;
+            cx.notify();
+        }
+    }
+
+    pub fn close_menu(&mut self, cx: &mut Context<Self>) -> bool {
+        if self.menu_open {
+            self.menu_open = false;
+            cx.notify();
+            true
+        } else {
+            false
+        }
+    }
+
+    pub fn draft(&self) -> &str {
+        &self.draft
+    }
+
+    pub fn set_draft(&mut self, text: impl Into<String>, cx: &mut Context<Self>) {
+        self.draft = text.into();
+        cx.notify();
+    }
+
+    pub fn submit(&mut self, cx: &mut Context<Self>) {
+        let trimmed = self.draft.trim().to_string();
+        if trimmed.is_empty() {
+            return;
+        }
+        self.draft.clear();
+        let tid = self.thread_id.clone();
+        self.threads.update(cx, |th, cx| th.reply(tid, trimmed, cx));
+        cx.notify();
+    }
+
+    pub fn leave(&mut self, status: ThreadStatus, cx: &mut Context<Self>) {
+        self.menu_open = false;
+        self.leaving = true;
+        cx.notify();
+        let tid = self.thread_id.clone();
+        let threads = self.threads.clone();
+        cx.spawn(async move |_, cx| {
+            cx.background_executor().timer(Duration::from_millis(200)).await;
+            cx.update(|cx| {
+                threads.update(cx, |th, cx| th.set_status(tid, status, cx));
+            });
+        })
+        .detach();
+    }
+
+    fn on_reply_key_down(&mut self, e: &KeyDownEvent, _window: &mut Window, cx: &mut Context<Self>) {
+        let k = &e.keystroke;
+        let mod_key = k.modifiers.control || k.modifiers.platform;
+        if k.key.eq_ignore_ascii_case("escape") {
+            return;
+        }
+        if matches!(k.key.as_str(), "enter" | "return") {
+            cx.stop_propagation();
+            if k.modifiers.shift {
+                self.draft.push('\n');
+                cx.notify();
+            } else {
+                self.submit(cx);
+            }
+            return;
+        }
+        if k.key == "backspace" {
+            cx.stop_propagation();
+            self.draft.pop();
+            cx.notify();
+            return;
+        }
+        if mod_key && k.key.eq_ignore_ascii_case("v") {
+            cx.stop_propagation();
+            if let Some(item) = cx.read_from_clipboard() {
+                if let Some(txt) = item.text() {
+                    self.draft.push_str(&txt);
+                    cx.notify();
+                }
+            }
+            return;
+        }
+        if !mod_key && !k.modifiers.alt {
+            if let Some(ch) = &k.key_char {
+                if !ch.is_empty() && !ch.chars().all(|c| c.is_control()) {
+                    cx.stop_propagation();
+                    self.draft.push_str(ch);
+                    cx.notify();
+                }
+            }
+        }
+    }
+
+    fn render_message(
+        &self,
+        m: &Message,
+        idx: usize,
+        metrics: (f32, f32),
+        t: &Theme,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let (font_size, line_height) = metrics;
+        let mt = if idx == 0 {
+            0.0
+        } else if matches!(self.variant, ThreadVariant::Inline) {
+            12.0
+        } else {
+            16.0
+        };
+
+        if m.author == Author::You {
+            return div()
+                .mt(px(mt))
+                .w_full()
+                .font_family(t.font.sans)
+                .text_size(px(15.))
+                .line_height(relative(1.55))
+                .text_color(t.c.graphite)
+                .child(m.text.clone())
+                .into_any_element();
+        }
+
+        let threads_ref = self.threads.read(cx);
+        let elapsed_ms = threads_ref.text_fresh_elapsed_ms(&m.id, cx);
+        let draw_fresh = threads_ref.is_drawing_fresh(&m.id, cx);
+        let playing = cx.try_global::<Models>().is_some_and(|models| {
+            let v = models.voice.read(cx);
+            v.playing && v.speaking_message_id.as_deref() == Some(m.id.as_str())
+        });
+
+        let threads_for_ask = self.threads.clone();
+        let tid_for_ask = self.thread_id.clone();
+        let on_ask: Option<OnAskSymbol> = Some(Arc::new(move |sym, _, cx| {
+            let prompt = ask_about_symbol(&sym);
+            threads_for_ask.update(cx, |th, cx| th.reply(tid_for_ask.clone(), prompt, cx));
+        }));
+
+        let ink_el = render_ink_text(
+            InkTextProps {
+                id: SharedString::from(format!("thread-ink-{}-{}", self.thread_id, m.id)).into(),
+                text: &m.text,
+                font_family: t.font.voice,
+                font_size,
+                line_height,
+                para_gap: font_size * 0.7,
+                color: t.c.riddle,
+                elapsed_ms,
+                copyable: true,
+                symbols: &m.symbols,
+                on_ask,
+            },
+            window,
+            cx,
+        );
+
+        let mid_speak = m.id.clone();
+        let mtext_speak = m.text.clone();
+        let speak_btn = div()
+            .id(SharedString::from(format!("thread-speak-{}", m.id)))
+            .flex_none()
+            .size(px(20.))
+            .ml(px(6.))
+            .rounded_full()
+            .flex()
+            .items_center()
+            .justify_center()
+            .text_color(t.c.faint)
+            .cursor_pointer()
+            .hover(|s| s.text_color(t.c.ink))
+            .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                cx.stop_propagation();
+                if let Some(models) = cx.try_global::<Models>() {
+                    let voice = models.voice.clone();
+                    if playing {
+                        voice.update(cx, |v, cx| v.stop_speaking(cx));
+                    } else {
+                        voice.update(cx, |v, cx| v.read_aloud(Some(mid_speak.clone()), mtext_speak.clone(), None, cx));
+                    }
+                }
+            })
+            .child(if playing {
+                div().size(px(8.)).rounded(px(1.5)).bg(t.c.ink).into_any_element()
+            } else {
+                icon_with_stroke(Icon::Volume2, r(12.), Stroke::W17)
+                    .text_color(t.c.faint)
+                    .into_any_element()
+            });
+
+        let text_el: AnyElement = if matches!(self.variant, ThreadVariant::Inline) && idx == 0 {
+            let threads_close = self.threads.clone();
+            div()
+                .id(SharedString::from(format!("inline-first-close-{}", self.thread_id)))
+                .flex_1()
+                .min_w_0()
+                .cursor_pointer()
+                .on_mouse_down(MouseButton::Left, move |_, window, cx| {
+                    cx.stop_propagation();
+                    threads_close.update(cx, |th, cx| th.open_thread_in(None, window, cx));
+                })
+                .child(ink_el)
+                .into_any_element()
+        } else {
+            div().flex_1().min_w_0().child(ink_el).into_any_element()
+        };
+
+        let mut msg_col = div()
+            .mt(px(mt))
+            .w_full()
+            .flex()
+            .flex_col()
+            .child(div().flex().items_end().w_full().child(text_el).child(speak_btn));
+
+        if let Some(src_el) = render_sources(&m.sources, t) {
+            msg_col = msg_col.child(src_el);
+        }
+
+        if m.trimmed {
+            msg_col = msg_col.child(
+                div()
+                    .mt(px(6.))
+                    .font_family(t.font.sans)
+                    .text_size(px(12.5))
+                    .line_height(relative(1.4))
+                    .text_color(t.c.faint)
+                    .child("Read around this passage; the note was too long to read whole."),
+            );
+        }
+
+        if m.drawing != DrawingState::None {
+            let draw_size = match self.variant {
+                ThreadVariant::Dialog => DrawingSize::Dialog,
+                ThreadVariant::Margin(_) => DrawingSize::Margin,
+                ThreadVariant::Inline | ThreadVariant::Card => DrawingSize::Large,
+            };
+            let on_larger: Option<OnLarger> = m.svg.clone().map(|svg_str| {
+                Arc::new(move |window: &mut Window, cx: &mut App| {
+                    if let Some(models) = cx.try_global::<Models>() {
+                        let layers = models.layers.clone();
+                        layers.update(cx, |l, cx| {
+                            l.open(Layer::Modal(Modal::Drawing(svg_str.clone())), window, cx);
+                        });
+                    }
+                }) as OnLarger
+            });
+            let art_mt = if matches!(self.variant, ThreadVariant::Dialog) { 18.0 } else { 14.0 };
+            msg_col = msg_col.child(
+                div().mt(px(art_mt)).w_full().child(render_drawing_card(
+                    SharedString::from(format!("thread-draw-{}-{}", self.thread_id, m.id)),
+                    m.drawing,
+                    m.svg.as_deref(),
+                    draw_fresh,
+                    draw_size,
+                    None,
+                    on_larger,
+                    window,
+                    cx,
+                )),
+            );
+        }
+
+        msg_col.into_any_element()
+    }
+}
+
+impl Render for ThreadCard {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let t = theme(cx);
+        let (thread, unfolded, waiting, fresh, first_elapsed_ms, drawn_fresh) = {
+            let threads_ref = self.threads.read(cx);
+            let Some(thread) = threads_ref.find(&self.thread_id).cloned() else {
+                return div().into_any_element();
+            };
+            let unfolded = threads_ref.open.as_deref() == Some(self.thread_id.as_str());
+            let waiting = threads_ref.replying.contains(&self.thread_id);
+            let fresh = thread.messages.iter().any(|m| threads_ref.is_text_fresh(&m.id, cx));
+            let first_elapsed_ms = thread
+                .messages
+                .first()
+                .and_then(|m| threads_ref.text_fresh_elapsed_ms(&m.id, cx));
+            let drawn_fresh = thread
+                .messages
+                .iter()
+                .find(|m| m.drawing != DrawingState::None)
+                .is_some_and(|d| threads_ref.is_drawing_fresh(&d.id, cx));
+            (thread, unfolded, waiting, fresh, first_elapsed_ms, drawn_fresh)
+        };
+        let is_open = matches!(self.variant, ThreadVariant::Dialog | ThreadVariant::Inline | ThreadVariant::Card) || unfolded;
+        let first = thread.messages.first().cloned();
+        let replies = thread.messages.len().saturating_sub(1);
+        let drawn = thread.messages.iter().find(|m| m.drawing != DrawingState::None).cloned();
+
+        // Inline variant autofocuses the reply field once when opened (`Thread.svelte:96-98`).
+        if matches!(self.variant, ThreadVariant::Inline) && !self.autofocused_inline {
+            self.autofocused_inline = true;
+            window.focus(&self.focus, cx);
+        }
+
+        let note_size = f32::from(t.size.note);
+        let (font_size, line_height) = match self.variant {
+            ThreadVariant::Dialog => (17.0, 1.5),
+            ThreadVariant::Card | ThreadVariant::Inline => (note_size * 1.06, 1.55),
+            ThreadVariant::Margin(_) => (16.0, 1.5),
+        };
+
+        let mut root = div()
+            .id(SharedString::from(format!("thread-card-{}-{:?}", self.thread_id, self.variant)))
+            .relative()
+            .w_full()
+            .font_family(t.font.voice)
+            .text_size(px(font_size))
+            .line_height(relative(line_height))
+            .text_color(t.c.riddle)
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation());
+
+        // Hover tracking for margin tether.
+        if matches!(self.variant, ThreadVariant::Margin(_)) {
+            let tid_hover = self.thread_id.clone();
+            let threads_hover = self.threads.clone();
+            root = root.on_hover(move |hovered, _, cx| {
+                let next = if *hovered { Some(tid_hover.clone()) } else { None };
+                threads_hover.update(cx, |th, cx| {
+                    if *hovered || th.hover.as_deref() == Some(tid_hover.as_str()) {
+                        th.set_hover(next, cx);
+                    }
+                });
+            });
+        }
+
+        if self.leaving {
+            root = root.opacity(0.0).top(px(4.));
+        }
+
+        match self.variant {
+            ThreadVariant::Margin(MarginSide::Right) => {
+                root = root.pl(px(21.));
+            }
+            ThreadVariant::Margin(MarginSide::Left) => {
+                root = root.pr(px(21.));
+            }
+            ThreadVariant::Card => {
+                root = root
+                    .my(px(14.))
+                    .px(px(20.))
+                    .pt(px(18.))
+                    .pb(px(14.))
+                    .rounded(px(14.))
+                    .border_1()
+                    .border_color(t.c.rule)
+                    .bg(t.c.paper);
+            }
+            ThreadVariant::Inline | ThreadVariant::Dialog => {}
+        }
+
+        // Margin blot + vertical edge line (when open).
+        if let ThreadVariant::Margin(side) = self.variant {
+            let blot_el: AnyElement = if fresh {
+                effects::blot_landing(
+                    SharedString::from(format!("thread-blot-{}", self.thread_id)),
+                    &self.thread_id,
+                    r(17.),
+                    t.c.riddle,
+                    t.c.paper,
+                    window,
+                    cx,
+                )
+            } else {
+                effects::blot(&self.thread_id, r(17.), t.c.riddle).into_any_element()
+            };
+            let mut slot = div().absolute().top(px(4.)).flex().child(blot_el);
+            slot = match side {
+                MarginSide::Right => slot.left(px(-9.)),
+                MarginSide::Left => slot.right(px(-9.)),
+            };
+            root = root.child(slot);
+
+            if is_open {
+                let kf = frames(Ease::Tether, [(0.0, 0.0f32), (1.0, 1.0f32)]);
+                let edge_frac = keyframes(
+                    SharedString::from(format!("thread-edge-{}", self.thread_id)),
+                    &kf,
+                    Motion::new(700, Ease::Tether).delay(640),
+                    false,
+                    Reduced::Value(1.0),
+                    window,
+                    cx,
+                );
+                let edge_color = Hsla::from(t.c.riddle).opacity(0.32);
+                let mut edge = div()
+                    .absolute()
+                    .top(px(26.))
+                    .bottom_0()
+                    .w(px(1.5))
+                    .child(
+                        canvas(
+                            |_, _, _| (),
+                            move |bounds, (), window, _| {
+                                let h = bounds.size.height * edge_frac;
+                                if h > px(0.5) {
+                                    window.paint_quad(fill(
+                                        Bounds::new(bounds.origin, size(px(1.5), h)),
+                                        edge_color,
+                                    ));
+                                }
+                            },
+                        )
+                        .size_full(),
+                    );
+                edge = match side {
+                    MarginSide::Right => edge.left(px(-1.5)),
+                    MarginSide::Left => edge.right(px(-1.5)),
+                };
+                root = root.child(edge);
+            }
+        }
+
+        if !is_open {
+            // Collapsed margin thread card.
+            let is_left = matches!(self.variant, ThreadVariant::Margin(MarginSide::Left));
+            let tid_open = self.thread_id.clone();
+            let threads_open = self.threads.clone();
+            let mut btn = div()
+                .id(SharedString::from(format!("thread-first-{}", self.thread_id)))
+                .w_full()
+                .flex()
+                .flex_col()
+                .cursor_pointer()
+                .on_mouse_down(MouseButton::Left, move |_, window, cx| {
+                    cx.stop_propagation();
+                    threads_open.update(cx, |th, cx| th.open_thread_in(Some(tid_open.clone()), window, cx));
+                });
+            if is_left {
+                btn = btn.text_right().items_end();
+            }
+            if let Some(m) = first {
+                btn = btn.child(render_ink_text(
+                    InkTextProps {
+                        id: SharedString::from(format!("thread-collapsed-ink-{}", m.id)).into(),
+                        text: &m.text,
+                        font_family: t.font.voice,
+                        font_size,
+                        line_height,
+                        para_gap: font_size * 0.7,
+                        color: t.c.riddle,
+                        elapsed_ms: first_elapsed_ms,
+                        copyable: false,
+                        symbols: &[],
+                        on_ask: None,
+                    },
+                    window,
+                    cx,
+                ));
+            }
+            if replies > 0 {
+                let label = if replies == 1 {
+                    "1 reply".to_string()
+                } else {
+                    format!("{replies} replies")
+                };
+                btn = btn.child(
+                    div()
+                        .mt(px(2.))
+                        .font_family(t.font.sans)
+                        .text_size(px(12.5))
+                        .line_height(relative(1.4))
+                        .text_color(t.c.faint)
+                        .child(label),
+                );
+            }
+
+            let mut collapsed = div().w_full().flex().flex_col().child(btn);
+            if let Some(d) = drawn {
+                let on_larger: Option<OnLarger> = d.svg.clone().map(|svg_str| {
+                    Arc::new(move |window: &mut Window, cx: &mut App| {
+                        if let Some(models) = cx.try_global::<Models>() {
+                            let layers = models.layers.clone();
+                            layers.update(cx, |l, cx| {
+                                l.open(Layer::Modal(Modal::Drawing(svg_str.clone())), window, cx);
+                            });
+                        }
+                    }) as OnLarger
+                });
+                collapsed = collapsed.child(
+                    div().mt(px(14.)).w_full().child(render_drawing_card(
+                        SharedString::from(format!("thread-collapsed-draw-{}", d.id)),
+                        d.drawing,
+                        d.svg.as_deref(),
+                        drawn_fresh,
+                        DrawingSize::Margin,
+                        None,
+                        on_larger,
+                        window,
+                        cx,
+                    )),
+                );
+            }
+            return root.child(collapsed).into_any_element();
+        }
+
+        // Open body: scrollable messages + reply form + controls row.
+        let vh = f32::from(window.viewport_size().height);
+        let scroll_y = (-f32::from(self.scroll.offset().y)).max(0.0);
+        let above = scroll_y > 8.0;
+
+        let mut msg_list = div()
+            .id(SharedString::from(format!("thread-scroll-{}", self.thread_id)))
+            .relative()
+            .w_full()
+            .flex()
+            .flex_col()
+            .pr(px(if matches!(self.variant, ThreadVariant::Inline) { 14.0 } else { 6.0 }));
+
+        match self.variant {
+            ThreadVariant::Margin(_) => {
+                msg_list = msg_list.max_h(px(vh * 0.60)).overflow_y_scroll().track_scroll(&self.scroll);
+            }
+            ThreadVariant::Inline => {
+                msg_list = msg_list.max_h(px((vh * 0.52).min(520.0))).overflow_y_scroll().track_scroll(&self.scroll);
+            }
+            ThreadVariant::Card | ThreadVariant::Dialog => {}
+        }
+
+        for (i, m) in thread.messages.iter().enumerate() {
+            msg_list = msg_list.child(self.render_message(m, i, (font_size, line_height), &t, window, cx));
+        }
+
+        if waiting {
+            msg_list = msg_list.child(
+                div().mt(px(12.)).flex().items_center().h(px(font_size * line_height)).child(
+                    effects::blot_waiting(
+                        SharedString::from(format!("thread-wait-{}", self.thread_id)),
+                        "thinking",
+                        r(15.),
+                        t.c.riddle,
+                        window,
+                        cx,
+                    ),
+                ),
+            );
+        }
+
+        let mut body = div().w_full().flex().flex_col();
+
+        // "↑ Earlier" pill when scrolled.
+        if above {
+            let scroll_handle = self.scroll.clone();
+            body = body.child(
+                div().w_full().h(px(24.)).mb(px(6.)).flex().justify_center().items_center().child(
+                    div()
+                        .id(SharedString::from(format!("thread-earlier-{}", self.thread_id)))
+                        .px(px(10.))
+                        .py(px(2.))
+                        .rounded_full()
+                        .border_1()
+                        .border_color(t.c.rule)
+                        .font_family(t.font.sans)
+                        .text_size(px(12.))
+                        .line_height(relative(1.3))
+                        .text_color(t.c.faint)
+                        .cursor_pointer()
+                        .hover(|s| s.text_color(t.c.ink))
+                        .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                            cx.stop_propagation();
+                            scroll_handle.set_offset(point(px(0.), px(0.)));
+                        })
+                        .child("↑ Earlier"),
+                ),
+            );
+        }
+
+        // Scroller wrapper with top 40px paper fade when scrolled.
+        let mut scroller_wrap = div().relative().w_full().child(msg_list);
+        if above {
+            let paper = Hsla::from(t.c.paper);
+            scroller_wrap = scroller_wrap.child(
+                div()
+                    .absolute()
+                    .top_0()
+                    .left_0()
+                    .right_0()
+                    .h(px(40.))
+                    .bg(linear_gradient(
+                        180.0,
+                        linear_color_stop(paper, 0.0),
+                        linear_color_stop(paper.opacity(0.0), 1.0),
+                    )),
+            );
+        }
+        body = body.child(scroller_wrap);
+
+        // Reply composer with focused underline gradient (`Thread.svelte:341-383`).
+        let input_focused = self.focus.is_focused(window);
+        let has_draft = !self.draft.trim().is_empty();
+        let placeholder_color = Hsla::from(t.c.faint).opacity(0.7);
+        let underline_scale = crate::motion::transition_visual(
+            SharedString::from(format!("thread-reply-line-{}", self.thread_id)),
+            if input_focused {
+                crate::motion::Visual::SHOWN
+            } else {
+                crate::motion::Visual::HIDDEN.with_scale(0.0)
+            },
+            Motion::new(460, Ease::Reply),
+            window,
+            cx,
+        );
+
+        let reply_input = div()
+            .id(SharedString::from(format!("thread-reply-input-{}", self.thread_id)))
+            .track_focus(&self.focus)
+            .flex_1()
+            .min_w_0()
+            .pb(px(6.))
+            .font_family(t.font.sans)
+            .text_size(px(15.))
+            .line_height(relative(1.55))
+            .cursor_text()
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _, window, cx| {
+                    cx.stop_propagation();
+                    window.focus(&this.focus, cx);
+                    cx.notify();
+                }),
+            )
+            .on_key_down(cx.listener(Self::on_reply_key_down))
+            .child(if self.draft.is_empty() {
+                div().text_color(placeholder_color).child("Write back…").into_any_element()
+            } else {
+                div().text_color(t.c.ink).child(self.draft.clone()).into_any_element()
+            });
+
+        let send_btn = div()
+            .id(SharedString::from(format!("thread-send-{}", self.thread_id)))
+            .flex_none()
+            .mb(px(8.))
+            .text_color(t.c.riddle)
+            .opacity(if has_draft { 1.0 } else { 0.25 })
+            .when(has_draft, |d| {
+                d.cursor_pointer().hover(|s| s.opacity(0.7)).on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(|this, _, _, cx| {
+                        cx.stop_propagation();
+                        this.submit(cx);
+                    }),
+                )
+            })
+            .child(icon_with_stroke(Icon::Send, r(15.), Stroke::W16).text_color(t.c.riddle));
+
+        let mut write_row = div()
+            .relative()
+            .mt(px(16.))
+            .w_full()
+            .flex()
+            .items_end()
+            .gap(px(8.))
+            .child(reply_input)
+            .child(send_btn);
+
+        if underline_scale.opacity > 0.01 && underline_scale.scale > 0.01 {
+            let riddle = Hsla::from(t.c.riddle);
+            let mid = riddle.opacity(0.55);
+            let frac = underline_scale.scale.clamp(0.0, 1.0);
+            let op = underline_scale.opacity.clamp(0.0, 1.0);
+            write_row = write_row.child(
+                div()
+                    .absolute()
+                    .left_0()
+                    .right_0()
+                    .bottom_0()
+                    .h(px(1.5))
+                    .opacity(op)
+                    .child(
+                        canvas(
+                            |_, _, _| (),
+                            move |bounds, (), window, _| {
+                                let w = bounds.size.width * frac;
+                                if w <= px(0.5) {
+                                    return;
+                                }
+                                let split = w * 0.62;
+                                window.paint_quad(fill(
+                                    Bounds::new(bounds.origin, size(split, px(1.5))),
+                                    linear_gradient(90.0, linear_color_stop(riddle, 0.0), linear_color_stop(mid, 1.0)),
+                                ));
+                                window.paint_quad(fill(
+                                    Bounds::new(point(bounds.origin.x + split, bounds.origin.y), size(w - split, px(1.5))),
+                                    linear_gradient(90.0, linear_color_stop(mid, 0.0), linear_color_stop(riddle.opacity(0.0), 1.0)),
+                                ));
+                            },
+                        )
+                        .size_full(),
+                    ),
+            );
+        }
+
+        body = body.child(write_row);
+
+        // Controls row (`Thread.svelte:231-243`).
+        let mut controls = div()
+            .mt(px(10.))
+            .w_full()
+            .flex()
+            .items_center()
+            .gap(px(16.))
+            .font_family(t.font.sans)
+            .text_size(px(12.5))
+            .line_height(relative(1.0))
+            .text_color(t.c.faint);
+
+        if !matches!(self.variant, ThreadVariant::Inline) {
+            controls = controls.child(
+                div()
+                    .id(SharedString::from(format!("thread-resolve-{}", self.thread_id)))
+                    .cursor_pointer()
+                    .hover(|s| s.text_color(t.c.ink))
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|this, _, _, cx| {
+                            cx.stop_propagation();
+                            this.leave(ThreadStatus::Resolved, cx);
+                        }),
+                    )
+                    .child("Resolve"),
+            );
+        }
+
+        controls = controls
+            .child(
+                div()
+                    .id(SharedString::from(format!("thread-dismiss-{}", self.thread_id)))
+                    .cursor_pointer()
+                    .hover(|s| s.text_color(t.c.ink))
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|this, _, _, cx| {
+                            cx.stop_propagation();
+                            this.leave(ThreadStatus::Dismissed, cx);
+                        }),
+                    )
+                    .child("Dismiss"),
+            )
+            .child(div().flex_1());
+
+        let rule_50 = Hsla::from(t.c.rule).opacity(0.5);
+        let pin_color = if thread.pinned { t.c.ink } else { t.c.faint };
+        let pin_icon = icon_with_stroke(Icon::Pin, r(14.), Stroke::W16)
+            .text_color(pin_color)
+            .with_transformation(Transformation::rotate(radians(if thread.pinned {
+                0.0
+            } else {
+                std::f32::consts::FRAC_PI_4
+            })));
+        controls = controls.child(
+            div()
+                .id(SharedString::from(format!("thread-pin-{}", self.thread_id)))
+                .size(px(28.))
+                .mr(px(-12.))
+                .rounded_full()
+                .flex()
+                .items_center()
+                .justify_center()
+                .text_color(pin_color)
+                .cursor_pointer()
+                .hover(|s| s.text_color(t.c.ink).bg(rule_50))
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(|this, _, _, cx| {
+                        cx.stop_propagation();
+                        let tid = this.thread_id.clone();
+                        this.threads.update(cx, |th, cx| th.toggle_pin(tid, cx));
+                    }),
+                )
+                .child(pin_icon),
+        );
+
+        if !matches!(self.variant, ThreadVariant::Dialog) {
+            let tid_full = self.thread_id.clone();
+            controls = controls.child(
+                div()
+                    .id(SharedString::from(format!("thread-full-{}", self.thread_id)))
+                    .size(px(28.))
+                    .mr(px(-12.))
+                    .rounded_full()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .text_color(t.c.faint)
+                    .cursor_pointer()
+                    .hover(|s| s.text_color(t.c.ink).bg(rule_50))
+                    .on_mouse_down(MouseButton::Left, move |_, window, cx| {
+                        cx.stop_propagation();
+                        if let Some(models) = cx.try_global::<Models>() {
+                            let layers = models.layers.clone();
+                            layers.update(cx, |l, cx| {
+                                l.open(Layer::Modal(Modal::ThreadFull(tid_full.clone())), window, cx);
+                            });
+                        }
+                    })
+                    .child(icon_with_stroke(Icon::Maximize2, r(14.), Stroke::W16).text_color(t.c.faint)),
+            );
+        }
+
+        let more_color = if self.menu_open { t.c.ink } else { t.c.faint };
+        let mut more_wrap = div().relative().child(
+            div()
+                .id(SharedString::from(format!("thread-more-{}", self.thread_id)))
+                .size(px(28.))
+                .mr(px(-12.))
+                .rounded_full()
+                .flex()
+                .items_center()
+                .justify_center()
+                .text_color(more_color)
+                .when(self.menu_open, |d| d.bg(rule_50))
+                .cursor_pointer()
+                .hover(|s| s.text_color(t.c.ink).bg(rule_50))
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(|this, _, _, cx| {
+                        cx.stop_propagation();
+                        this.menu_open = !this.menu_open;
+                        cx.notify();
+                    }),
+                )
+                .child(icon_with_stroke(Icon::Ellipsis, r(16.), Stroke::W16).text_color(more_color)),
+        );
+
+        if self.menu_open {
+            let card_weak = cx.entity().downgrade();
+            let on_close: OnMenuClose = Arc::new(move |_, cx| {
+                let _ = card_weak.update(cx, |c, cx| {
+                    c.menu_open = false;
+                    cx.notify();
+                });
+            });
+            let card_weak2 = cx.entity().downgrade();
+            let on_leave: OnThreadLeave = Arc::new(move |status, _, cx| {
+                let _ = card_weak2.update(cx, |c, cx| c.leave(status, cx));
+            });
+            let menu_el = render_thread_menu(
+                ThreadMenuProps {
+                    menu_id: SharedString::from(format!("thread-menu-{}", self.thread_id)),
+                    thread: &thread,
+                    actions: self.variant.actions(),
+                    threads: self.threads.clone(),
+                    on_close,
+                    on_leave: Some(on_leave),
+                },
+                &t,
+                window,
+                cx,
+            );
+            more_wrap = more_wrap.child(div().absolute().top_full().right_0().mt(px(4.)).child(menu_el));
+        }
+
+        controls = controls.child(more_wrap);
+        body = body.child(controls);
+
+        root.child(body).into_any_element()
+    }
+}

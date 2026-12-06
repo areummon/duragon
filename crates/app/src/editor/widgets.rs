@@ -1,4 +1,4 @@
-//! `WidgetHost` and editor decoration widget views (`design.md` §3.5, `InlineAnswer.svelte`, spec 7.11).
+//! `WidgetHost` and editor decoration widget views (`design.md` §3.5, `InlineAnswer.svelte`, spec 4.13 & 7.11).
 //!
 //! Keeps live `AnyView` instances across renders keyed by `WidgetKey` so drafts, ink-in animations,
 //! and drawing step states survive re-renders while never entering the document tree.
@@ -7,15 +7,18 @@ use std::sync::Arc;
 
 use duragon_core::model::{AiTask, Author, DrawingState};
 use duragon_editor::decorations::{Widget, WidgetKey, WidgetKind};
+use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 
 use crate::effects;
-use crate::motion::{tokens, transition_visual, Visual, VisualExt};
 use crate::state::{Layer, Modal, Models, Threads};
 use crate::theme::{theme, ThemeState};
-use crate::ui::r;
+use crate::ui::{self, icon_with_stroke, r, Icon, Stroke};
 use crate::views::drawing::{render_drawing_card, DrawingSize, OnLarger};
 use crate::views::ink_text::{render_ink_text, InkTextProps};
+use crate::views::thread_card::{
+    render_sources, render_thread_menu, OnMenuClose, ThreadCard, ThreadMenuProps, ThreadVariant,
+};
 
 #[derive(Default)]
 pub struct WidgetHost {
@@ -62,17 +65,24 @@ impl WidgetHost {
     }
 }
 
-/// Inline answer block widget (`src/lib/components/InlineAnswer.svelte`, spec 7.11).
+/// Inline answer block widget (`src/lib/components/InlineAnswer.svelte`, spec 4.13 & 7.11).
 pub struct InlineAnswerView {
     thread_id: Arc<str>,
     threads: Entity<Threads>,
+    open_card: Option<Entity<ThreadCard>>,
+    menu_open: bool,
 }
 
 impl InlineAnswerView {
     pub fn new(thread_id: Arc<str>, threads: Entity<Threads>, cx: &mut Context<Self>) -> Self {
         cx.observe(&threads, |_, _, cx| cx.notify()).detach();
         cx.observe_global::<ThemeState>(|_, cx| cx.notify()).detach();
-        Self { thread_id, threads }
+        Self {
+            thread_id,
+            threads,
+            open_card: None,
+            menu_open: false,
+        }
     }
 }
 
@@ -87,6 +97,7 @@ impl Render for InlineAnswerView {
         let first_mind = thread.messages.iter().find(|m| m.author == Author::Riddled).cloned();
         let replies = thread.messages.len().saturating_sub(1);
         let is_open = threads_ref.open.as_deref() == Some(self.thread_id.as_ref());
+        let fresh = thread.messages.iter().any(|m| threads_ref.is_text_fresh(&m.id, cx));
         let thinking = threads_ref
             .thinking
             .iter()
@@ -98,31 +109,61 @@ impl Render for InlineAnswerView {
             .as_ref()
             .is_some_and(|m| threads_ref.is_drawing_fresh(&m.id, cx));
 
-        let vis = transition_visual(
-            SharedString::from(format!("inline-answer-settle-{}", self.thread_id)),
-            Visual::SHOWN,
-            tokens::SETTLE,
-            window,
-            cx,
-        );
-
         let note_size = f32::from(t.size.note);
         let answer_size = note_size * 1.06;
-        let tid_click = self.thread_id.to_string();
-        let threads_click = self.threads.clone();
+        let blot_top = (answer_size * 1.55 - 17.0) * 0.5;
+        let blot_el: AnyElement = if fresh {
+            effects::blot_landing(
+                SharedString::from(format!("inline-answer-blot-{}", self.thread_id)),
+                &self.thread_id,
+                r(17.),
+                t.c.riddle,
+                t.c.paper,
+                window,
+                cx,
+            )
+        } else {
+            effects::blot(&self.thread_id, r(17.), t.c.riddle).into_any_element()
+        };
+
+        let row_id: ElementId = SharedString::from(format!("inline-answer-{}", self.thread_id)).into();
+        let (hovered, on_hover) = ui::hover(&row_id, window, cx);
+
+        let mut root = div()
+            .id(row_id)
+            .relative()
+            .w_full()
+            .my(px(18.))
+            .pl(px(22.))
+            .on_hover(on_hover)
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_key_down(|_, _, cx| cx.stop_propagation())
+            .child(div().absolute().left(px(-2.)).top(px(blot_top)).child(blot_el));
+
+        if is_open {
+            self.menu_open = false;
+            let card = self.open_card.get_or_insert_with(|| {
+                let tid = self.thread_id.to_string();
+                let th = self.threads.clone();
+                cx.new(|cx| ThreadCard::new(tid, ThreadVariant::Inline, th, cx))
+            });
+            return root.child(card.clone()).into_any_element();
+        }
+        self.open_card = None;
 
         let mut content = div().flex().flex_col().w_full().pr(px(32.));
 
         if let Some(m) = first_mind {
+            let tid_click = self.thread_id.to_string();
+            let threads_click = self.threads.clone();
             content = content.child(
                 div()
                     .id(SharedString::from(format!("inline-answer-body-{}", self.thread_id)))
                     .w_full()
                     .cursor_pointer()
-                    .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                    .on_mouse_down(MouseButton::Left, move |_, window, cx| {
                         cx.stop_propagation();
-                        let next = if is_open { None } else { Some(tid_click.clone()) };
-                        threads_click.update(cx, |th, cx| th.open_thread(next, cx));
+                        threads_click.update(cx, |th, cx| th.open_thread_in(Some(tid_click.clone()), window, cx));
                     })
                     .child(render_ink_text(
                         InkTextProps {
@@ -155,9 +196,13 @@ impl Render for InlineAnswerView {
                         .font_family(t.font.sans)
                         .text_size(px(12.5))
                         .line_height(relative(1.4))
-                        .text_color(t.c.faint)
+                        .text_color(if hovered { t.c.graphite } else { t.c.faint })
                         .child(label),
                 );
+            }
+
+            if let Some(src_el) = render_sources(&m.sources, &t) {
+                content = content.child(src_el);
             }
 
             if m.drawing != DrawingState::None {
@@ -182,8 +227,60 @@ impl Render for InlineAnswerView {
                     )),
                 );
             }
+
+            // Hover/open Ellipsis options menu at top-right (`InlineAnswer.svelte:37-40`).
+            let show_opts = hovered || self.menu_open;
+            if show_opts {
+                let rule_50 = Hsla::from(t.c.rule).opacity(0.5);
+                let mut opts = div().absolute().top(px(-1.)).right_0().child(
+                    div()
+                        .id(SharedString::from(format!("inline-answer-opts-{}", self.thread_id)))
+                        .size(px(28.))
+                        .rounded_full()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .text_color(if self.menu_open { t.c.ink } else { t.c.faint })
+                        .when(self.menu_open, |d| d.bg(rule_50))
+                        .cursor_pointer()
+                        .hover(|s| s.text_color(t.c.ink).bg(rule_50))
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(|this, _, _, cx| {
+                                cx.stop_propagation();
+                                this.menu_open = !this.menu_open;
+                                cx.notify();
+                            }),
+                        )
+                        .child(icon_with_stroke(Icon::Ellipsis, r(16.), Stroke::W16).text_color(if self.menu_open { t.c.ink } else { t.c.faint })),
+                );
+                if self.menu_open {
+                    let weak = cx.entity().downgrade();
+                    let on_close: OnMenuClose = Arc::new(move |_, cx| {
+                        let _ = weak.update(cx, |v, cx| {
+                            v.menu_open = false;
+                            cx.notify();
+                        });
+                    });
+                    let menu_el = render_thread_menu(
+                        ThreadMenuProps {
+                            menu_id: SharedString::from(format!("inline-answer-menu-{}", self.thread_id)),
+                            thread: &thread,
+                            actions: ThreadVariant::Inline.actions(),
+                            threads: self.threads.clone(),
+                            on_close,
+                            on_leave: None,
+                        },
+                        &t,
+                        window,
+                        cx,
+                    );
+                    opts = opts.child(div().absolute().top_full().right_0().mt(px(4.)).child(menu_el));
+                }
+                root = root.child(opts);
+            }
         } else if thinking {
-            content = content.child(effects::blot::blot_waiting(
+            content = content.child(effects::blot_waiting(
                 SharedString::from(format!("inline-answer-wait-{}", self.thread_id)),
                 "thinking",
                 r(15.),
@@ -193,28 +290,12 @@ impl Render for InlineAnswerView {
             ));
         }
 
-        let blot_top = (answer_size * 1.55 - 17.0) * 0.5;
-        div()
-            .id(SharedString::from(format!("inline-answer-{}", self.thread_id)))
-            .relative()
-            .w_full()
-            .my(px(18.))
-            .pl(px(22.))
-            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .on_key_down(|_, _, cx| cx.stop_propagation())
-            .child(
-                div()
-                    .absolute()
-                    .left(px(-2.))
-                    .top(px(blot_top))
-                    .child(effects::blot::blot(&self.thread_id, r(17.), t.c.riddle)),
-            )
-            .child(content)
-            .visual(SharedString::from(format!("inline-answer-vis-{}", self.thread_id)), vis)
+        root.child(content).into_any_element()
     }
 }
 
-/// Inline `?` / blot mark widget for marks mode (P8 refines styling; E7 mounts and toggles open).
+/// Inline `?` / blot mark widget for marks mode (`riddle.css:q-mark`, spec 3.7).
+/// 13px blot + 2.5px dot in `riddle` at 0.6 opacity (hover 1.0), margin-left 6px.
 pub struct QMarkView {
     thread_id: Arc<str>,
     threads: Entity<Threads>,
@@ -229,81 +310,51 @@ impl QMarkView {
 }
 
 impl Render for QMarkView {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = theme(cx);
         let tid = self.thread_id.to_string();
         let threads = self.threads.clone();
         let is_open = threads.read(cx).open.as_deref() == Some(self.thread_id.as_ref());
+        let id: ElementId = SharedString::from(format!("q-mark-{}", self.thread_id)).into();
+        let (hovered, on_hover) = ui::hover(&id, window, cx);
+        let opacity = if hovered || is_open { 1.0 } else { 0.6 };
+
         div()
-            .id(SharedString::from(format!("q-mark-{}", self.thread_id)))
+            .id(id)
+            .ml(px(6.))
+            .mr(px(2.))
             .flex()
             .items_center()
-            .justify_center()
+            .gap(px(2.))
+            .opacity(opacity)
             .cursor_pointer()
-            .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+            .on_hover(on_hover)
+            .on_mouse_down(MouseButton::Left, move |_, window, cx| {
                 cx.stop_propagation();
                 let next = if is_open { None } else { Some(tid.clone()) };
-                threads.update(cx, |th, cx| th.open_thread(next, cx));
+                threads.update(cx, |th, cx| th.open_thread_in(next, window, cx));
             })
             .on_key_down(|_, _, cx| cx.stop_propagation())
-            .child(effects::blot::blot(&self.thread_id, r(13.), t.c.riddle))
+            .child(effects::blot(&self.thread_id, r(13.), t.c.riddle))
+            .child(div().size(px(2.5)).rounded_full().bg(t.c.riddle))
     }
 }
 
-/// Inline thread card placeholder mounted in marks mode when a question thread is opened (P8 expands).
+/// Inline thread card mounted in marks mode when a question thread is opened (`Thread.svelte` variant `card`).
 pub struct InlineThreadCardView {
-    thread_id: Arc<str>,
-    threads: Entity<Threads>,
+    card: Entity<ThreadCard>,
 }
 
 impl InlineThreadCardView {
     pub fn new(thread_id: Arc<str>, threads: Entity<Threads>, cx: &mut Context<Self>) -> Self {
-        cx.observe(&threads, |_, _, cx| cx.notify()).detach();
-        cx.observe_global::<ThemeState>(|_, cx| cx.notify()).detach();
-        Self { thread_id, threads }
+        let tid = thread_id.to_string();
+        let card = cx.new(|cx| ThreadCard::new(tid, ThreadVariant::Card, threads, cx));
+        Self { card }
     }
 }
 
 impl Render for InlineThreadCardView {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let t = theme(cx);
-        let Some(thread) = self.threads.read(cx).find(&self.thread_id).cloned() else {
-            return div().into_any_element();
-        };
-        let first_text = thread
-            .messages
-            .iter()
-            .find(|m| m.author == Author::Riddled)
-            .map(|m| m.text.clone())
-            .unwrap_or_default();
-        div()
-            .id(SharedString::from(format!("inline-thread-card-{}", self.thread_id)))
-            .w_full()
-            .my(px(12.))
-            .p(px(14.))
-            .rounded(px(10.))
-            .border_1()
-            .border_color(t.c.rule)
-            .bg(t.c.paper)
-            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .on_key_down(|_, _, cx| cx.stop_propagation())
-            .child(render_ink_text(
-                InkTextProps {
-                    id: SharedString::from(format!("inline-thread-ink-{}", self.thread_id)).into(),
-                    text: &first_text,
-                    font_family: t.font.voice,
-                    font_size: 15.0,
-                    line_height: 1.55,
-                    para_gap: 12.0,
-                    color: t.c.riddle,
-                    elapsed_ms: None,
-                    copyable: true,
-                    symbols: &[],
-                    on_ask: None,
-                },
-                window,
-                cx,
-            ))
-            .into_any_element()
+    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+        self.card.clone()
     }
 }
