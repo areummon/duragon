@@ -127,6 +127,10 @@ pub struct NoteEditor {
     code_tools: super::code_tools::CodeToolsState,
     selection_pin: Option<Range<Pos>>,
     math_atoms_frame: Vec<(Pos, Pos, u32)>,
+
+    // --- E7 Riddle state ---
+    riddle: super::riddle::RiddleState,
+    widgets: super::widgets::WidgetHost,
 }
 
 impl Focusable for NoteEditor {
@@ -151,9 +155,11 @@ impl NoteEditor {
 
     fn with_selection(note_id: Option<String>, doc: Node, selection: Selection, cx: &mut Context<Self>) -> Self {
         let focus = cx.focus_handle();
+        let state = EditorState::load(doc, selection);
+        let riddle = super::riddle::RiddleState::new(&state);
         Self {
             note_id,
-            state: EditorState::load(doc, selection),
+            state,
             projection: Projection::default(),
             geometry: Rc::default(),
             heights: HashMap::new(),
@@ -191,7 +197,142 @@ impl NoteEditor {
             code_tools: super::code_tools::CodeToolsState::default(),
             selection_pin: None,
             math_atoms_frame: Vec::new(),
+            riddle,
+            widgets: super::widgets::WidgetHost::default(),
         }
+    }
+
+    /// Wires this editor to the open note's `Threads` entity (`design.md` §3.3 & §4).
+    /// Subscribes `NoteEditor` to `ThreadsEvent` (anchors + quiet line-after-answer) and
+    /// subscribes `Threads` to `EditorEvent::Typed` (`collapse_on_type`).
+    pub fn attach_threads(&mut self, threads: Entity<crate::state::Threads>, cx: &mut Context<Self>) {
+        self.riddle.threads = Some(threads.clone());
+        let requests = threads.read(cx).anchor_requests();
+        self.riddle.anchors.sync(&self.state.doc, &requests);
+
+        let sub_threads = cx.subscribe(&threads, |editor, threads, event, cx| {
+            use crate::state::ThreadsEvent;
+            match event {
+                ThreadsEvent::Arrived(_) | ThreadsEvent::Changed => {
+                    editor.riddle.changes.clear_read_target();
+                    editor.sync_anchors_and_line_after(&threads, cx);
+                }
+                ThreadsEvent::MessageArrived(_) => {
+                    cx.notify();
+                }
+            }
+        });
+
+        let editor_ent = cx.entity();
+        let threads_for_type = threads.clone();
+        let sub_typed = cx.subscribe(&editor_ent, move |_, _, event: &EditorEvent, cx| {
+            if *event == EditorEvent::Typed {
+                threads_for_type.update(cx, |th, cx| th.collapse_on_type(cx));
+            }
+        });
+
+        self.riddle._subs = vec![sub_threads, sub_typed];
+        cx.notify();
+    }
+
+    /// Re-syncs anchor placements with `threads` and opens the quiet empty line after any
+    /// freshly arrived (<4s) `Reply` thread (once per thread id).
+    fn sync_anchors_and_line_after(&mut self, threads: &Entity<crate::state::Threads>, cx: &mut Context<Self>) {
+        let requests = threads.read(cx).anchor_requests();
+        self.riddle.anchors.sync(&self.state.doc, &requests);
+
+        let just_arrived: Vec<(String, String)> = {
+            let th = threads.read(cx);
+            th.list
+                .iter()
+                .filter(|t| {
+                    t.status == duragon_core::model::ThreadStatus::Open
+                        && t.kind == duragon_core::model::ThreadKind::Reply
+                        && !self.riddle.placed_line_after.contains(&t.id)
+                        && th.is_just_arrived(&t.id, cx)
+                })
+                .map(|t| (t.id.clone(), t.quote.clone()))
+                .collect()
+        };
+
+        for (id, quote) in just_arrived {
+            if self.riddle.placed_line_after.len() >= 200 {
+                self.riddle.placed_line_after.clear();
+            }
+            self.riddle.placed_line_after.insert(id.clone());
+            if let Some(range) = self.riddle.anchors.range(&id) {
+                if let Some(tr) = super::riddle::line_after_answer_tx(&self.state, range.end, &quote, self.now_ms()) {
+                    self.dispatch(tr, cx);
+                }
+            }
+        }
+        cx.notify();
+    }
+
+    pub fn active_widgets(&self) -> &[String] {
+        &self.riddle.last_widgets
+    }
+
+    pub fn anchor_range(&self, thread_id: &str) -> Option<Range<Pos>> {
+        self.riddle.anchors.range(thread_id)
+    }
+
+    fn dispatch_riddle_reactions(&mut self, reactions: Vec<duragon_editor::changes::Reaction>, cx: &mut Context<Self>) {
+        let Some(note_id) = self.note_id.clone() else {
+            return;
+        };
+        if reactions.is_empty() {
+            return;
+        }
+        let threads = self.riddle.threads.clone();
+        for reaction in reactions {
+            if matches!(reaction, duragon_editor::changes::Reaction::CancelRead) {
+                super::riddle::run_reaction(&note_id, reaction, threads.as_ref(), cx);
+            } else {
+                // Flush pending doc edits into SQLite before launching the AI task so the core reads
+                // the latest typed text.
+                let flushed = self.flush(cx);
+                let note_id = note_id.clone();
+                let threads = threads.clone();
+                cx.spawn(async move |_, cx| {
+                    flushed.await;
+                    cx.update(|cx| super::riddle::run_reaction(&note_id, reaction, threads.as_ref(), cx));
+                })
+                .detach();
+            }
+        }
+    }
+
+    fn schedule_riddle_settle(&mut self, cx: &mut Context<Self>) {
+        if self.note_id.is_none() || cx.try_global::<Models>().is_none() {
+            return;
+        }
+        let delay = super::riddle::reading_pace_ms(cx);
+        self.riddle.settle_debounce = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(Duration::from_millis(delay)).await;
+            let _ = this.update(cx, |editor, cx| {
+                editor.riddle.settle_debounce = None;
+                let mind = super::riddle::active_mind_names(cx);
+                let reading = super::riddle::is_reading_along(cx);
+                let just_my_words = super::riddle::is_just_my_words(cx);
+                let open_blocks = editor.riddle.anchors.covered_top_level_blocks(&editor.state.doc);
+                let reply_counts = editor
+                    .riddle
+                    .threads
+                    .as_ref()
+                    .map(|t| t.read(cx).reply_counts_by_quote())
+                    .unwrap_or_default();
+                let reactions = editor.riddle.changes.settle(
+                    &editor.state,
+                    &mind,
+                    reading,
+                    just_my_words,
+                    &open_blocks,
+                    &reply_counts,
+                );
+                editor.dispatch_riddle_reactions(reactions, cx);
+            });
+        }));
     }
 
     pub fn embedded(mut self) -> Self {
@@ -294,21 +435,38 @@ impl NoteEditor {
         self.epoch.elapsed().as_millis() as u64
     }
 
-    /// The single mutation path: applies `tx`, updates selection/blink/scroll, emits events,
-    /// and schedules a 600ms debounced save via `Saves`.
+    /// The single mutation path: applies `tx`, updates selection/blink/scroll, maps anchors,
+    /// runs ChangeWatch, emits events, and schedules a 600ms debounced save via `Saves`.
     pub fn dispatch(&mut self, tx: Transaction, cx: &mut Context<Self>) {
         let applied = self.state.apply(tx);
-        self.state = applied.state;
+        self.state = applied.state.clone();
         self.goal_x = None;
         self.pending_scroll_caret.set(true);
         self.reset_blink(cx);
         if applied.doc_changed {
             self.dirty = true;
             self.find.remap(&self.state);
+            if let Some(ref threads) = self.riddle.threads {
+                let requests = threads.read(cx).anchor_requests();
+                self.riddle.anchors.update(&requests, &applied);
+            }
             self.schedule_save(cx);
             cx.emit(EditorEvent::Changed);
             if applied.typing {
+                let mind = super::riddle::active_mind_names(cx);
+                let just_my_words = super::riddle::is_just_my_words(cx);
+                let reply_counts = self
+                    .riddle
+                    .threads
+                    .as_ref()
+                    .map(|t| t.read(cx).reply_counts_by_quote())
+                    .unwrap_or_default();
+                let reactions = self.riddle.changes.on_edit(&self.state, &mind, just_my_words, &reply_counts);
+                self.dispatch_riddle_reactions(reactions, cx);
+                self.schedule_riddle_settle(cx);
                 cx.emit(EditorEvent::Typed);
+            } else {
+                self.riddle.changes.sync_baseline(&self.state);
             }
         } else {
             cx.emit(EditorEvent::SelectionChanged);
@@ -1215,6 +1373,25 @@ impl Render for NoteEditor {
 
         let mind_name = active_mind_name(cx);
         let caret_pos = sel.head(&self.state.doc);
+
+        // Compute pure decorations & sync live widget views (never stored in Doc).
+        let decos = super::riddle::compute_decorations(&self.state, &self.find, &self.riddle, self.selection_pin.clone(), cx);
+        if let Some(ref threads) = self.riddle.threads {
+            self.widgets.sync(&decos.widgets, threads, cx);
+        } else {
+            self.widgets.clear();
+        }
+        self.riddle.last_widgets = decos.widgets.iter().map(|w| w.key.snap_name()).collect();
+
+        let mut after_block_widgets: HashMap<usize, Vec<AnyView>> = HashMap::new();
+        for w in &decos.widgets {
+            if let duragon_editor::decorations::Slot::AfterTopLevel(top_idx) = w.slot {
+                if let Some(view) = self.widgets.view(&w.key) {
+                    after_block_widgets.entry(top_idx).or_default().push(view);
+                }
+            }
+        }
+
         self.rendered = blocks.iter().map(Node::key).collect();
         self.math_atoms_frame.clear();
         let mut leaf_infos = Vec::new();
@@ -1253,7 +1430,13 @@ impl Render for NoteEditor {
                 window,
                 cx,
             };
-            items.push(div().id(("block", b.key().get())).mt(px(top_gap)).w_full().child(d.container(&p.tree)).into_any_element());
+            let mut block_el = div().id(("block", b.key().get())).mt(px(top_gap)).w_full().child(d.container(&p.tree));
+            if let Some(views) = after_block_widgets.remove(&i) {
+                for v in views {
+                    block_el = block_el.child(v);
+                }
+            }
+            items.push(block_el.into_any_element());
         }
         if self.last_doc.as_ref().is_none_or(|d| !d.ptr_eq(&self.state.doc)) {
             let live: std::collections::HashSet<BlockKey> = self.state.doc.children().iter().map(Node::key).collect();
@@ -1265,8 +1448,9 @@ impl Render for NoteEditor {
             self.last_doc = Some(self.state.doc.clone());
         }
 
-        // Build background decorations per visible leaf (find matches, selection, ask pin).
+        // Build background decorations and dotted underlines from pure `Decorations`.
         let mut decorations: HashMap<u64, Vec<(Range<usize>, Hsla)>> = HashMap::new();
+        let mut dotted_underlines: Vec<super::element::DottedUnderline> = Vec::new();
         let push_range = |decorations: &mut HashMap<u64, Vec<(Range<usize>, Hsla)>>, range: Range<Pos>, color: Hsla| {
             for l in &leaf_infos {
                 if l.map.start() < range.end && l.map.end() > range.start {
@@ -1278,18 +1462,36 @@ impl Render for NoteEditor {
                 }
             }
         };
-        if !self.find.matches.is_empty() {
-            let match_bg: Hsla = t.c.riddle_wash.into();
-            let active_bg: Hsla = t.mix.bulb_highlight.into();
-            for (idx, m) in self.find.matches.iter().enumerate() {
-                let bg = if self.find.index == Some(idx) { active_bg } else { match_bg };
-                push_range(&mut decorations, m.clone(), bg);
+        for d in &decos.inline {
+            use duragon_editor::anchors::AnchorKind;
+            use duragon_editor::decorations::InlineStyle;
+            match &d.style {
+                InlineStyle::FindMatch => push_range(&mut decorations, d.range.clone(), t.c.riddle_wash.into()),
+                InlineStyle::FindCurrent => push_range(&mut decorations, d.range.clone(), t.mix.bulb_highlight.into()),
+                InlineStyle::SelPin => push_range(&mut decorations, d.range.clone(), t.c.riddle_wash.into()),
+                InlineStyle::Selection => push_range(&mut decorations, d.range.clone(), t.mix.selection.into()),
+                InlineStyle::ReadingTarget => {
+                    push_range(&mut decorations, d.range.clone(), Hsla::from(t.c.riddle_wash).opacity(0.6));
+                    dotted_underlines.push(super::element::DottedUnderline {
+                        range: d.range.clone(),
+                        color: t.c.riddle_line.into(),
+                        thickness: 1.4,
+                    });
+                }
+                InlineStyle::Anchor { active, kind, .. } => {
+                    if *active {
+                        push_range(&mut decorations, d.range.clone(), t.c.riddle_wash.into());
+                    }
+                    if *kind == AnchorKind::Question || *active {
+                        let color: Hsla = if *active { t.c.riddle.into() } else { t.c.riddle_line.into() };
+                        dotted_underlines.push(super::element::DottedUnderline {
+                            range: d.range.clone(),
+                            color,
+                            thickness: 1.5,
+                        });
+                    }
+                }
             }
-        }
-        if let Some(pin) = &self.selection_pin {
-            push_range(&mut decorations, pin.clone(), t.c.riddle_wash.into());
-        } else if !sel.is_empty(&self.state.doc) {
-            push_range(&mut decorations, sel.from(&self.state.doc)..sel.to(&self.state.doc), t.mix.selection.into());
         }
 
         {
@@ -1319,6 +1521,7 @@ impl Render for NoteEditor {
             });
 
         let mut el = EditorElement::new(flow.into_any_element(), leaf_infos, self.geometry.clone()).with_decorations(decorations);
+        el.dotted_underlines = dotted_underlines;
         el.input_handler = Some((self.focus.clone(), cx.entity()));
         if focused && sel.is_empty(&self.state.doc) && self.caret_visible {
             el.caret = Some((sel.head(&self.state.doc), t.c.ink.into()));

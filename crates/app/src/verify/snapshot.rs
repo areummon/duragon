@@ -25,8 +25,18 @@ pub struct AppSnapshot {
     pub last_action: Option<String>,
     pub theme: ThemeSnap,
     pub voice: VoiceSnap,
+    /// The open note's threads summary.
+    pub threads: ThreadsSnap,
     /// The open note, once it has drawn a frame.
     pub editor: Option<EditorSnap>,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
+pub struct ThreadsSnap {
+    pub count: usize,
+    pub open_count: usize,
+    pub open_id: Option<String>,
+    pub thinking: usize,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
@@ -37,6 +47,7 @@ pub struct EditorSnap {
     pub rendered: (usize, usize),
     pub leaves_with_geometry: usize,
     pub scroll_y: f32,
+    pub widgets: Vec<String>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
@@ -113,6 +124,18 @@ pub fn snapshot(cx: &App) -> AppSnapshot {
         last_action: keymap.last_dispatched().map(|a| a.id().to_string()),
         theme: ThemeSnap { dark: t.dark, switching: t.switching },
         voice: VoiceSnap { listening: models.voice.read(cx).status.as_ref().is_some_and(|s| s.listening) },
+        threads: match session.scope() {
+            Some(scope) => {
+                let th = scope.threads.read(cx);
+                ThreadsSnap {
+                    count: th.list.len(),
+                    open_count: th.open_count(),
+                    open_id: th.open.clone(),
+                    thinking: th.thinking.len(),
+                }
+            }
+            None => ThreadsSnap::default(),
+        },
         editor: editor_snapshot(cx),
     }
 }
@@ -127,5 +150,6 @@ fn editor_snapshot(cx: &App) -> Option<EditorSnap> {
         rendered: (stats.rendered.first, stats.rendered.end),
         leaves_with_geometry: view.geometry().borrow().leaves.len(),
         scroll_y: view.scroll_y(),
+        widgets: view.active_widgets().to_vec(),
     })
 }

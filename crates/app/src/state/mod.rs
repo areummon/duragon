@@ -8,6 +8,7 @@ mod library;
 pub mod saves;
 pub mod session;
 pub mod settings;
+pub mod threads;
 pub mod toasts;
 mod voice;
 
@@ -23,6 +24,7 @@ pub use library::{Cycle, Library};
 pub use saves::{SaveDoc, Saves};
 pub use session::{NoteScope, OpenNote, Session};
 pub use settings::{ConsentPrompt, ServerState, SettingsStore};
+pub use threads::{QuietEntry, ThinkingEntry, Threads, ThreadsEvent};
 pub use toasts::{ToastAction, Toasts};
 pub use voice::Voice;
 

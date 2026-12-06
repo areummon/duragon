@@ -6,15 +6,31 @@ use std::pin::Pin;
 use std::sync::Arc;
 
 use duragon_core::ai::notes_mcp::NotesSearch;
-use duragon_core::ai::Ai;
+use duragon_core::ai::{self, Ai};
 use duragon_core::credentials::CredentialsStore;
 use duragon_core::db::Db;
 use duragon_core::events::Events;
+use duragon_core::model::AiTask;
 use duragon_core::trash::{OsTrash, Trash};
 use duragon_core::voice::VoiceClient;
 use gpui_kit::{App, AppContext, Global, Task};
 
 use crate::dirs::DataDirs;
+
+/// Sentinel `ai.bin` path set by the headless test harness so non-AI UI tests never spawn the real
+/// `claude` CLI or race background tokio AI tasks with `HeadlessAppContext` teardown.
+pub const DISABLED_AI_BIN: &str = "/dev/null/duragon-ai-disabled";
+
+/// Fire-and-forget AI work (`design.md` §3.3). Results arrive as `CoreEvent`s.
+#[derive(Clone, Debug)]
+pub enum AiJob {
+    Read { note_id: String, target: String, nth: usize },
+    Answer { note_id: String, target: String, nth: usize },
+    Reply { thread_id: String, text: String },
+    Ask { note_id: String, target: String, question: Option<String>, nth: usize },
+    Visualize { note_id: String, target: String },
+    CancelRead { note_id: String },
+}
 
 #[derive(Clone)]
 pub struct Services {
@@ -87,5 +103,32 @@ impl Services {
                 Err(e) => Err(Failure(anyhow::anyhow!("the task stopped: {e}"))),
             }
         })
+    }
+
+    /// Fire-and-forget AI work. `CancelRead` runs synchronously; all other jobs spawn on the tokio runtime.
+    pub fn start_ai(cx: &App, job: AiJob) {
+        if let AiJob::CancelRead { note_id } = job {
+            ai::cancel(&note_id, AiTask::Read);
+            return;
+        }
+        let services = cx.global::<Services>().clone();
+        if services.ai.bin.as_deref() == Some(std::path::Path::new(DISABLED_AI_BIN)) {
+            return;
+        }
+        services.rt.spawn(async move {
+            let res = match job {
+                AiJob::Read { note_id, target, nth } => services.ai.read(&note_id, &target, nth).await,
+                AiJob::Answer { note_id, target, nth } => services.ai.answer(&note_id, &target, nth).await,
+                AiJob::Reply { thread_id, text } => services.ai.reply(&thread_id, &text).await,
+                AiJob::Ask { note_id, target, question, nth } => {
+                    services.ai.ask_selection(&note_id, &target, question.as_deref(), nth).await
+                }
+                AiJob::Visualize { note_id, target } => services.ai.visualize(&note_id, &target).await,
+                AiJob::CancelRead { .. } => Ok(()),
+            };
+            if let Err(e) = res {
+                eprintln!("duragon: ai task error: {e:#}");
+            }
+        });
     }
 }

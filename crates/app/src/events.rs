@@ -3,11 +3,12 @@
 use std::sync::Arc;
 
 use duragon_core::events::{CoreEvent, Events};
-use duragon_core::model::ThreadStatus;
+use duragon_core::model::{AiTask, ThreadStatus};
 use futures::channel::mpsc;
 use futures::StreamExt;
 use gpui_kit::App;
 
+use crate::services::Services;
 use crate::state::Models;
 
 pub struct GpuiEvents(mpsc::UnboundedSender<CoreEvent>);
@@ -33,29 +34,64 @@ pub fn pump(mut rx: mpsc::UnboundedReceiver<CoreEvent>, cx: &mut App) {
     .detach();
 }
 
-/// Each event has one owner. The open note's threads and chat own the note-scoped events, and they arrive with
-/// `NoteScope` (E7, P7). Until a note's scope exists they have no owner to deliver to, so those arms only keep the
-/// library's `hasOpenQuestion` current.
+/// Exhaustive router for `CoreEvent`. Note-scoped events go to the open `NoteScope` only when the note matches.
+/// `CoreEvent::Thread` recomputes `library.note_activity` (`hasOpenQuestion`) across all threads of the note.
 pub fn route(event: CoreEvent, cx: &mut App) {
     let models = Models::get(cx).clone();
     let open_scope = models.session.read(cx).scope().cloned();
     match event {
-        CoreEvent::Thinking { note_id, task, .. } => {
+        CoreEvent::Thinking { note_id, target, task } => {
             if let Some(scope) = open_scope.filter(|s| s.id == note_id) {
-                scope.chat.update(cx, |chat, cx| chat.on_thinking(task, cx));
+                if task == AiTask::Chat {
+                    scope.chat.update(cx, |chat, cx| chat.on_thinking(task, cx));
+                } else {
+                    scope.threads.update(cx, |threads, cx| {
+                        threads.apply(CoreEvent::Thinking { note_id, target, task }, cx);
+                    });
+                }
             }
         }
-        CoreEvent::Quiet { .. } => {}
-        CoreEvent::AiError { note_id, task, .. } => {
+        CoreEvent::Quiet { note_id, target } => {
             if let Some(scope) = open_scope.filter(|s| s.id == note_id) {
-                scope.chat.update(cx, |chat, cx| chat.on_error(task, cx));
+                scope.threads.update(cx, |threads, cx| {
+                    threads.apply(CoreEvent::Quiet { note_id, target }, cx);
+                });
+            }
+        }
+        CoreEvent::AiError { note_id, task, message } => {
+            if let Some(scope) = open_scope.filter(|s| s.id == note_id) {
+                if task == AiTask::Chat {
+                    scope.chat.update(cx, |chat, cx| chat.on_error(task, cx));
+                } else {
+                    scope.threads.update(cx, |threads, cx| {
+                        threads.apply(CoreEvent::AiError { note_id, task, message }, cx);
+                    });
+                }
             }
         }
         CoreEvent::Thread(thread) => {
-            let (note, open) = (thread.note_id.clone(), thread.status == ThreadStatus::Open);
-            models.library.update(cx, |library, cx| library.note_activity(&note, open, cx));
-            if let Some(scope) = open_scope.filter(|s| s.id == note) {
+            let note_id = thread.note_id.clone();
+            if let Some(scope) = open_scope.filter(|s| s.id == note_id) {
+                // `Threads::apply` merges the thread and recomputes `has_open_question` across all threads of the note.
+                scope.threads.update(cx, |threads, cx| threads.apply(CoreEvent::Thread(thread), cx));
                 scope.chat.update(cx, |chat, cx| chat.refresh_thread_counts(cx));
+            } else {
+                // Background note: recompute `has_open_question` from SQLite so resolving one thread never
+                // clears the indicator when another thread on that note is still open (P2 F7).
+                let id_for_db = note_id.clone();
+                let task = Services::query(cx, move |s| {
+                    let list = s.db.list_threads(&id_for_db)?;
+                    Ok(list.iter().any(|t| t.status == ThreadStatus::Open))
+                });
+                let library = models.library.clone();
+                cx.spawn(async move |cx| {
+                    if let Ok(has_open) = task.await {
+                        cx.update(|cx| {
+                            library.update(cx, |lib, cx| lib.note_activity(&note_id, has_open, cx));
+                        });
+                    }
+                })
+                .detach();
             }
         }
         CoreEvent::Message(msg) => {
@@ -63,6 +99,8 @@ pub fn route(event: CoreEvent, cx: &mut App) {
                 if let Some(scope) = open_scope.filter(|s| s.id == msg.note_id) {
                     scope.chat.update(cx, |chat, cx| chat.on_message(msg, cx));
                 }
+            } else if let Some(scope) = open_scope.filter(|s| s.id == msg.note_id) {
+                scope.threads.update(cx, |threads, cx| threads.apply(CoreEvent::Message(msg), cx));
             }
         }
         CoreEvent::ChatSummary { note_id, summary } => {

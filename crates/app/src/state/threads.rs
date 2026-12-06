@@ -1,0 +1,438 @@
+//! Per-note threads entity (`src/lib/state/threads.svelte.ts`, spec 5.5, design 3.3).
+//!
+//! Lives inside `NoteScope`: built when a note opens, dropped when switching notes.
+//! Owns the note's threads, thinking/quiet states, open/hover selection, and timestamp-derived
+//! freshness windows (`cx.background_executor().now()`).
+use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use duragon_core::events::CoreEvent;
+use duragon_core::model::{AiTask, Author, DrawingState, Message, Thread, ThreadKind, ThreadStatus};
+use duragon_editor::anchors::{AnchorKind, AnchorRequest, AnchorStatus};
+use gpui_kit::{App, Context, EventEmitter};
+
+use super::chat::{DRAW_FRESH_MS, INK_DRY_MS, INK_PAD_MS, INK_WORD_DUR_MS, INK_WORD_MS};
+use super::Models;
+use crate::services::{AiJob, Services};
+
+/// New anchors fade their underline in for 900ms (`riddle.svelte.ts:22`).
+pub const ANCHOR_FRESH_MS: u64 = 900;
+/// Reply threads that arrived within 4000ms get a quiet empty line opened below them (`riddle.svelte.ts:26`).
+pub const JUST_ARRIVED_MS: u64 = 4000;
+
+const ASKING_TASKS: &[AiTask] = &[AiTask::Read, AiTask::Answer, AiTask::Ask, AiTask::Visualize];
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ThinkingEntry {
+    pub id: u64,
+    pub task: AiTask,
+    pub target: String,
+}
+
+#[derive(Clone, Debug)]
+pub struct QuietEntry {
+    pub id: u64,
+    pub target: String,
+    pub at: Instant,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct FreshWindow {
+    started: Instant,
+    duration: Duration,
+}
+
+#[derive(Clone, Debug)]
+pub enum ThreadsEvent {
+    Arrived(String),
+    MessageArrived(String),
+    Changed,
+}
+
+impl EventEmitter<ThreadsEvent> for Threads {}
+
+pub struct Threads {
+    note_id: String,
+    pub list: Vec<Thread>,
+    pub thinking: Vec<ThinkingEntry>,
+    pub replying: HashSet<String>,
+    arrived: HashMap<String, Instant>,
+    fresh_text: HashMap<String, FreshWindow>,
+    fresh_draw: HashMap<String, FreshWindow>,
+    pub open: Option<String>,
+    pub hover: Option<String>,
+    pub quiet: Vec<QuietEntry>,
+    seq: u64,
+}
+
+impl Threads {
+    pub fn new(note_id: String, cx: &mut Context<Self>) -> Self {
+        let id_for_db = note_id.clone();
+        let load = Services::query(cx, move |s| s.db.list_threads(&id_for_db));
+        cx.spawn(async move |this, cx| {
+            if let Ok(loaded) = load.await {
+                let _ = this.update(cx, |threads, cx| {
+                    // Preserve any live threads that arrived before the initial DB load completed.
+                    for t in loaded {
+                        if !threads.list.iter().any(|existing| existing.id == t.id) {
+                            threads.list.push(t);
+                        }
+                    }
+                    threads.refresh_open_flag(cx);
+                    cx.emit(ThreadsEvent::Changed);
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
+
+        Self {
+            note_id,
+            list: Vec::new(),
+            thinking: Vec::new(),
+            replying: HashSet::new(),
+            arrived: HashMap::new(),
+            fresh_text: HashMap::new(),
+            fresh_draw: HashMap::new(),
+            open: None,
+            hover: None,
+            quiet: Vec::new(),
+            seq: 0,
+        }
+    }
+
+    pub fn note_id(&self) -> &str {
+        &self.note_id
+    }
+
+    pub fn find(&self, id: &str) -> Option<&Thread> {
+        self.list.iter().find(|t| t.id == id)
+    }
+
+    pub fn visible_threads(&self) -> Vec<&Thread> {
+        self.list.iter().filter(|t| t.status == ThreadStatus::Open).collect()
+    }
+
+    pub fn open_count(&self) -> usize {
+        self.list.iter().filter(|t| t.status == ThreadStatus::Open).count()
+    }
+
+    pub fn has_open_question(&self) -> bool {
+        self.list.iter().any(|t| t.status == ThreadStatus::Open)
+    }
+
+    pub fn anchor_requests(&self) -> Vec<AnchorRequest> {
+        self.list
+            .iter()
+            .filter(|t| t.status == ThreadStatus::Open)
+            .map(|t| AnchorRequest {
+                thread: Arc::from(t.id.as_str()),
+                quote: Arc::from(t.quote.as_str()),
+                kind: match t.kind {
+                    ThreadKind::Question => AnchorKind::Question,
+                    ThreadKind::Reply => AnchorKind::Reply,
+                },
+                status: match t.status {
+                    ThreadStatus::Open => AnchorStatus::Open,
+                    ThreadStatus::Resolved => AnchorStatus::Resolved,
+                    ThreadStatus::Dismissed => AnchorStatus::Dismissed,
+                },
+            })
+            .collect()
+    }
+
+    pub fn fresh_anchor_ids(&self, cx: &App) -> Vec<Arc<str>> {
+        let now = cx.background_executor().now();
+        let window = Duration::from_millis(ANCHOR_FRESH_MS);
+        self.list
+            .iter()
+            .filter(|t| t.status == ThreadStatus::Open)
+            .filter(|t| self.arrived.get(&t.id).is_some_and(|at| now.saturating_duration_since(*at) < window))
+            .map(|t| Arc::from(t.id.as_str()))
+            .collect()
+    }
+
+    pub fn is_just_arrived(&self, thread_id: &str, cx: &App) -> bool {
+        let Some(at) = self.arrived.get(thread_id) else {
+            return false;
+        };
+        cx.background_executor().now().saturating_duration_since(*at) < Duration::from_millis(JUST_ARRIVED_MS)
+    }
+
+    pub fn is_text_fresh(&self, message_id: &str, cx: &App) -> bool {
+        let Some(win) = self.fresh_text.get(message_id) else {
+            return false;
+        };
+        cx.background_executor().now().saturating_duration_since(win.started) < win.duration
+    }
+
+    pub fn text_fresh_elapsed_ms(&self, message_id: &str, cx: &App) -> Option<f32> {
+        let win = self.fresh_text.get(message_id)?;
+        let elapsed = cx.background_executor().now().saturating_duration_since(win.started);
+        (elapsed < win.duration).then_some(elapsed.as_secs_f32() * 1000.0)
+    }
+
+    pub fn is_drawing_fresh(&self, message_id: &str, cx: &App) -> bool {
+        let Some(win) = self.fresh_draw.get(message_id) else {
+            return false;
+        };
+        cx.background_executor().now().saturating_duration_since(win.started) < win.duration
+    }
+
+    pub fn reply_counts_by_quote(&self) -> HashMap<String, usize> {
+        let mut counts = HashMap::new();
+        for t in &self.list {
+            if t.kind == ThreadKind::Reply {
+                *counts.entry(t.quote.clone()).or_insert(0) += 1;
+            }
+        }
+        counts
+    }
+
+    pub fn open_thread(&mut self, id: Option<String>, cx: &mut Context<Self>) {
+        if self.open != id {
+            self.open = id;
+            cx.emit(ThreadsEvent::Changed);
+            cx.notify();
+        }
+    }
+
+    pub fn set_hover(&mut self, id: Option<String>, cx: &mut Context<Self>) {
+        if self.hover != id {
+            self.hover = id;
+            cx.notify();
+        }
+    }
+
+    /// Typing in the editor folds an open thread unless it is pinned (`threads.svelte.ts:160-163`).
+    pub fn collapse_on_type(&mut self, cx: &mut Context<Self>) {
+        let should_close = self
+            .open
+            .as_deref()
+            .and_then(|id| self.find(id))
+            .is_some_and(|t| !t.pinned);
+        if should_close {
+            self.open = None;
+            cx.emit(ThreadsEvent::Changed);
+            cx.notify();
+        }
+    }
+
+    pub fn set_status(&mut self, id: String, status: ThreadStatus, cx: &mut Context<Self>) {
+        let Some(t) = self.list.iter_mut().find(|t| t.id == id) else {
+            return;
+        };
+        t.status = status;
+        if self.open.as_deref() == Some(id.as_str()) {
+            self.open = None;
+        }
+        self.refresh_open_flag(cx);
+        cx.emit(ThreadsEvent::Changed);
+        cx.notify();
+
+        Services::query(cx, move |s| s.db.set_thread_status(&id, status)).detach();
+    }
+
+    pub fn toggle_pin(&mut self, id: String, cx: &mut Context<Self>) {
+        let Some(t) = self.list.iter_mut().find(|t| t.id == id) else {
+            return;
+        };
+        t.pinned = !t.pinned;
+        let pinned = t.pinned;
+        cx.notify();
+
+        Services::query(cx, move |s| s.db.set_thread_pinned(&id, pinned)).detach();
+    }
+
+    pub fn move_to_margin(&mut self, id: String, cx: &mut Context<Self>) {
+        let Some(t) = self.list.iter_mut().find(|t| t.id == id) else {
+            return;
+        };
+        t.kind = ThreadKind::Question;
+        if self.open.as_deref() == Some(id.as_str()) {
+            self.open = None;
+        }
+        cx.emit(ThreadsEvent::Changed);
+        cx.notify();
+
+        Services::query(cx, move |s| s.db.set_thread_kind(&id, ThreadKind::Question)).detach();
+    }
+
+    pub fn reply(&mut self, id: String, text: String, cx: &mut Context<Self>) {
+        let trimmed = text.trim().to_string();
+        if trimmed.is_empty() {
+            return;
+        }
+        let Some(t) = self.list.iter_mut().find(|t| t.id == id) else {
+            return;
+        };
+        self.seq += 1;
+        let local_id = format!("local-{}", self.seq);
+        let now_ms = crate::views::time_fmt::now_ms();
+        t.messages.push(Message {
+            id: local_id,
+            note_id: t.note_id.clone(),
+            thread_id: Some(id.clone()),
+            author: Author::You,
+            text: trimmed.clone(),
+            drawing: DrawingState::None,
+            svg: None,
+            sources: Vec::new(),
+            symbols: Vec::new(),
+            trimmed: false,
+            created_at: now_ms,
+        });
+        self.replying.insert(id.clone());
+        cx.notify();
+
+        Services::start_ai(cx, AiJob::Reply { thread_id: id, text: trimmed });
+    }
+
+    pub fn ask_selection(&mut self, target: String, question: Option<String>, nth: usize, cx: &mut Context<Self>) {
+        let q = question.and_then(|s| {
+            let trimmed = s.trim();
+            (!trimmed.is_empty()).then(|| trimmed.to_string())
+        });
+        Services::start_ai(cx, AiJob::Ask { note_id: self.note_id.clone(), target, question: q, nth });
+    }
+
+    pub fn visualize(&mut self, target: String, cx: &mut Context<Self>) {
+        Services::start_ai(cx, AiJob::Visualize { note_id: self.note_id.clone(), target });
+    }
+
+    pub fn cancel_read(&mut self, cx: &mut Context<Self>) {
+        let before = self.thinking.len();
+        self.thinking.retain(|t| t.task != AiTask::Read);
+        if self.thinking.len() != before {
+            cx.notify();
+        }
+        Services::start_ai(cx, AiJob::CancelRead { note_id: self.note_id.clone() });
+    }
+
+    /// Applies a `CoreEvent` routed to this note's `Threads` entity.
+    pub fn apply(&mut self, event: CoreEvent, cx: &mut Context<Self>) {
+        let now = cx.background_executor().now();
+        match event {
+            CoreEvent::Thinking { note_id, target, task } => {
+                if note_id != self.note_id || task == AiTask::Chat {
+                    return;
+                }
+                self.seq += 1;
+                self.thinking.push(ThinkingEntry { id: self.seq, task, target });
+                cx.emit(ThreadsEvent::Changed);
+                cx.notify();
+            }
+            CoreEvent::Thread(thread) => {
+                if thread.note_id != self.note_id {
+                    return;
+                }
+                let thread_id = thread.id.clone();
+                if let Some(i) = self.list.iter().position(|x| x.id == thread.id) {
+                    let prev_msgs = self.list[i].messages.clone();
+                    for m in &thread.messages {
+                        let before = prev_msgs.iter().find(|x| x.id == m.id);
+                        self.note_message(m, before, now);
+                    }
+                    self.list[i] = thread;
+                } else {
+                    for m in &thread.messages {
+                        self.note_message(m, None, now);
+                    }
+                    self.arrived.insert(thread.id.clone(), now);
+                    self.list.push(thread);
+                }
+                self.drop_thinking(|t| ASKING_TASKS.contains(&t.task));
+                self.refresh_open_flag(cx);
+                cx.emit(ThreadsEvent::Arrived(thread_id));
+                cx.notify();
+            }
+            CoreEvent::Message(msg) => {
+                if msg.note_id != self.note_id {
+                    return;
+                }
+                let Some(tid) = msg.thread_id.clone() else {
+                    return;
+                };
+                let Some(idx) = self.list.iter().position(|t| t.id == tid) else {
+                    return;
+                };
+                let before = self.list[idx].messages.iter().find(|x| x.id == msg.id).cloned();
+                let is_riddled = msg.author == Author::Riddled;
+                let msg_id = msg.id.clone();
+                self.note_message(&msg, before.as_ref(), now);
+                merge_message(&mut self.list[idx], msg);
+                if is_riddled {
+                    self.replying.remove(&tid);
+                    self.drop_thinking(|t| t.task == AiTask::Reply);
+                }
+                cx.emit(ThreadsEvent::MessageArrived(msg_id));
+                cx.notify();
+            }
+            CoreEvent::Quiet { note_id, target } => {
+                if note_id != self.note_id {
+                    return;
+                }
+                self.drop_thinking(|t| t.target == target);
+                self.seq += 1;
+                self.quiet.push(QuietEntry { id: self.seq, target, at: now });
+                cx.emit(ThreadsEvent::Changed);
+                cx.notify();
+            }
+            CoreEvent::AiError { note_id, task, .. } => {
+                if note_id != self.note_id || task == AiTask::Chat {
+                    return;
+                }
+                self.drop_thinking(|t| t.task == task);
+                if task == AiTask::Reply {
+                    self.replying.clear();
+                }
+                cx.emit(ThreadsEvent::Changed);
+                cx.notify();
+            }
+            CoreEvent::ChatSummary { .. } | CoreEvent::AboutUpdated(_) | CoreEvent::Voice(_) => {}
+        }
+    }
+
+    fn note_message(&mut self, m: &Message, before: Option<&Message>, now: Instant) {
+        if m.author != Author::Riddled {
+            return;
+        }
+        if before.is_none() {
+            let words = m.text.split_whitespace().count() as u64;
+            let ink_ms = INK_DRY_MS.max(words.saturating_mul(INK_WORD_MS) + INK_WORD_DUR_MS) + INK_PAD_MS;
+            self.fresh_text.insert(m.id.clone(), FreshWindow { started: now, duration: Duration::from_millis(ink_ms) });
+        }
+        if m.drawing == DrawingState::Done && before.is_none_or(|b| b.drawing != DrawingState::Done) {
+            self.fresh_draw.insert(m.id.clone(), FreshWindow { started: now, duration: Duration::from_millis(DRAW_FRESH_MS) });
+        }
+    }
+
+    fn drop_thinking(&mut self, pred: impl Fn(&ThinkingEntry) -> bool) {
+        if let Some(i) = self.thinking.iter().position(pred) {
+            self.thinking.remove(i);
+        }
+    }
+
+    fn refresh_open_flag(&self, cx: &mut Context<Self>) {
+        if cx.try_global::<Models>().is_none() {
+            return;
+        }
+        let has_open = self.has_open_question();
+        let note_id = self.note_id.clone();
+        Models::cloned(cx).library.update(cx, |lib, cx| {
+            lib.note_activity(&note_id, has_open, cx);
+        });
+    }
+}
+
+fn merge_message(thread: &mut Thread, msg: Message) {
+    let pos = thread.messages.iter().position(|x| {
+        x.id == msg.id || (x.id.starts_with("local-") && x.author == msg.author && x.text == msg.text)
+    });
+    if let Some(i) = pos {
+        thread.messages[i] = msg;
+    } else {
+        thread.messages.push(msg);
+    }
+}

@@ -90,6 +90,16 @@ pub struct FrameLeaf {
     pub text: std::sync::Arc<str>,
 }
 
+/// Same-frame anchor position for `MarginLayer` (`src/lib/state/threads.svelte.ts:Geometry`, spec 7.11).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct AnchorGeometry {
+    pub top: Pixels,
+    pub start_x: Pixels,
+    pub start_y: Pixels,
+    pub end_x: Pixels,
+    pub end_y: Pixels,
+}
+
 #[derive(Default)]
 pub struct FrameGeometry {
     pub leaves: HashMap<u64, FrameLeaf>,
@@ -193,6 +203,26 @@ impl FrameGeometry {
         let mut leaves: Vec<&FrameLeaf> = self.leaves.values().filter(|l| l.map.start() < r.end && l.map.end() > r.start).collect();
         leaves.sort_by_key(|l| l.map.start());
         leaves.into_iter().flat_map(|l| l.geo.line_rects(&l.text, l.map.to_byte(r.start.max(l.map.start()))..l.map.to_byte(r.end.min(l.map.end())))).collect()
+    }
+
+    /// Same-frame anchor geometry (`top`, `start_x`, `start_y`, `end_x`, `end_y`) for P8's `MarginLayer`.
+    pub fn anchor_geometry(&self, range: Range<Pos>) -> Option<AnchorGeometry> {
+        let lines = self.line_rects(range);
+        let first = lines.first()?;
+        let last = lines.last()?;
+        let end_x = lines.iter().map(Bounds::right).fold(first.right(), Pixels::max);
+        Some(AnchorGeometry {
+            top: first.top(),
+            start_x: first.left(),
+            start_y: first.center().y,
+            end_x,
+            end_y: last.center().y,
+        })
+    }
+
+    /// Same-frame bounds for a rendered top-level block, for P8's `MarginLayer`.
+    pub fn block_bounds(&self, key: BlockKey) -> Option<Bounds<Pixels>> {
+        self.blocks.iter().find(|(k, _)| *k == key).map(|(_, b)| *b)
     }
 }
 

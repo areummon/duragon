@@ -14,6 +14,8 @@ pub mod open;
 #[cfg(any(test, feature = "test-support"))]
 pub mod stage;
 pub mod project;
+pub mod riddle;
 pub mod toolbar;
 pub mod view;
 pub mod vim_bridge;
+pub mod widgets;

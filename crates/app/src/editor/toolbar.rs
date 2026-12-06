@@ -129,27 +129,52 @@ impl SelectionToolbar {
 
     /// Fires Riddle, Ask, or Visualize on the current selection. Returns `true` if fired.
     pub fn fire(&mut self, kind: &str, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        let Some((_, to, text)) = self.visible_selection(cx) else { return false };
+        let Some((from, to, text)) = self.visible_selection(cx) else { return false };
         let q = self.question.trim().to_string();
         let action = match kind {
-            "visualize" => SelectionAction::Visualize { text },
-            "ask" => SelectionAction::Ask { text, question: q },
-            _ => SelectionAction::Riddle { text },
+            "visualize" => SelectionAction::Visualize { text: text.clone() },
+            "ask" => SelectionAction::Ask { text: text.clone(), question: q.clone() },
+            _ => SelectionAction::Riddle { text: text.clone() },
         };
-        self.last_action = Some(action);
+        self.last_action = Some(action.clone());
         self.asking = false;
         self.question.clear();
         self.pinned_range = None;
         self.dismissed_sel = None;
-        if let Some(ed) = active_editor(cx) {
+        let scope = Models::get(cx).session.read(cx).scope().cloned();
+        let (nth, flushed) = if let Some(ed) = active_editor(cx) {
+            let nth = duragon_editor::changes::selection_occurrence(&ed.read(cx).state().doc, from, &text);
             let fh = ed.focus_handle(cx);
-            ed.update(cx, |e, cx| {
+            let flushed = ed.update(cx, |e, cx| {
                 e.set_selection_pin(None, cx);
                 let mut tr = e.state().tr(duragon_editor::Origin::Command, e.now_ms());
                 tr.set_selection(Selection::cursor(to));
                 e.dispatch(tr, cx);
+                e.flush(cx)
             });
             window.focus(&fh, cx);
+            (nth, Some(flushed))
+        } else {
+            (0, None)
+        };
+        if let Some(scope) = scope {
+            let threads = scope.threads.clone();
+            cx.spawn(async move |_, cx| {
+                if let Some(f) = flushed {
+                    f.await;
+                }
+                cx.update(|cx| {
+                    threads.update(cx, |th, cx| match action {
+                        SelectionAction::Visualize { text } => th.visualize(text, cx),
+                        SelectionAction::Ask { text, question } => {
+                            let q = (!question.is_empty()).then_some(question);
+                            th.ask_selection(text, q, nth, cx);
+                        }
+                        SelectionAction::Riddle { text } => th.ask_selection(text, None, nth, cx),
+                    });
+                });
+            })
+            .detach();
         }
         cx.notify();
         true

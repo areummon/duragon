@@ -33,11 +33,21 @@ pub struct LeafInfo {
 /// Shared sink for the caret's painted window bounds (used for scroll-into-view).
 pub type CaretBoundsCell = Rc<Cell<Option<Bounds<Pixels>>>>;
 
+/// A dotted underline painted from `FrameGeometry::line_rects` (anchored quotes & reading-along targets).
+#[derive(Clone, Debug)]
+pub struct DottedUnderline {
+    pub range: Range<Pos>,
+    pub color: Hsla,
+    pub thickness: f32,
+}
+
 pub struct EditorElement {
     child: AnyElement,
     leaves: Vec<LeafInfo>,
-    /// Background washes by leaf and byte range, painted behind the text (selection, find matches).
+    /// Background washes by leaf and byte range, painted behind the text (selection, find matches, anchor washes).
     decorations: HashMap<u64, Vec<(Range<usize>, Hsla)>>,
+    /// Dotted underlines painted over `FrameGeometry::line_rects` (anchored quotes, reading-along targets).
+    pub dotted_underlines: Vec<DottedUnderline>,
     geometry: Rc<RefCell<FrameGeometry>>,
     /// Caret position and color when focused and blink-visible.
     pub caret: Option<(Pos, Hsla)>,
@@ -59,6 +69,7 @@ impl EditorElement {
             child,
             leaves,
             decorations: HashMap::new(),
+            dotted_underlines: Vec::new(),
             geometry,
             caret: None,
             caret_block: false,
@@ -122,6 +133,22 @@ impl Element for EditorElement {
                     let baseline = r.origin.y + ascent;
                     let thickness = px(u.thickness.unwrap_or(1.0));
                     window.paint_quad(fill(Bounds::new(point(r.origin.x, baseline + px(u.offset)), size(r.size.width, thickness)), u.color));
+                }
+            }
+        }
+        for d in &self.dotted_underlines {
+            let dot = px(d.thickness.max(1.2));
+            let step = px((d.thickness * 3.0).max(4.0));
+            for r in frame.line_rects(d.range.clone()) {
+                let y = r.bottom() + px(1.0);
+                let mut x = r.left();
+                let right = r.right();
+                while x < right {
+                    let w = dot.min(right - x);
+                    let mut quad = fill(Bounds::new(point(x, y), size(w, dot)), d.color);
+                    quad.corner_radii = gpui_kit::Corners::all(dot * 0.5);
+                    window.paint_quad(quad);
+                    x += step;
                 }
             }
         }
