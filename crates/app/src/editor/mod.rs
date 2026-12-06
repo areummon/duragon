@@ -11,3 +11,4 @@ pub mod open;
 pub mod stage;
 pub mod project;
 pub mod view;
+pub mod vim_bridge;

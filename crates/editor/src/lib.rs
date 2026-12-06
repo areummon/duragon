@@ -25,6 +25,7 @@ pub(crate) mod structure;
 pub mod text;
 pub(crate) mod transform;
 pub mod tx;
+pub mod vim;
 
 pub use json::{parse_doc, to_json, to_saved_json};
 pub use mapping::{Assoc, MapResult, Mapping, StepMap};

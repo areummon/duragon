@@ -362,6 +362,26 @@ fn let_motion_finish(h: &mut Harness) {
     h.draw().advance(Duration::from_millis(800));
 }
 
+fn prep_vim_pill_normal(h: &mut Harness) {
+    h.cx.update_window(h.window, |_, _, cx| {
+        Models::cloned(cx).settings.update(cx, |s, cx| s.update(|v| v.vim_mode = true, cx));
+    })
+    .expect("enable vim");
+    h.settle();
+    h.draw().advance(Duration::from_millis(600));
+}
+
+fn prep_vim_pill_insert(h: &mut Harness) {
+    prep_vim_pill_normal(h);
+    h.cx.update_window(h.window, |_, _, cx| {
+        if let Some(ed) = Models::get(cx).session.read(cx).scope().and_then(|s| s.editor.clone()) {
+            ed.update(cx, |e, cx| e.set_vim_mode(duragon_editor::vim::VimMode::Insert, cx));
+        }
+    })
+    .expect("vim insert mode");
+    h.draw().advance(Duration::from_millis(200));
+}
+
 /// Every named parity state. Every entry here must map to an existing `<name>.png` in the baseline directory.
 pub const ALL: &[State] = &[
     State { name: "app-default-light", root: Root::App, size: (1280., 860.), appearance: Appearance::Light, masks: &[], fixture: mock_fixture, prepare: settle_shell },
@@ -430,6 +450,10 @@ pub const ALL: &[State] = &[
     State { name: "mind-dialog-dark", root: Root::App, size: (1280., 860.), appearance: Appearance::Dark, masks: &[], fixture: mock_fixture, prepare: prep_mind_dialog },
     State { name: "mind-dialog-preset-light", root: Root::App, size: (1280., 860.), appearance: Appearance::Light, masks: &[], fixture: mock_fixture, prepare: prep_mind_dialog_preset },
     State { name: "mind-dialog-preset-dark", root: Root::App, size: (1280., 860.), appearance: Appearance::Dark, masks: &[], fixture: mock_fixture, prepare: prep_mind_dialog_preset },
+    State { name: "vim-pill-normal-light", root: Root::App, size: (1280., 860.), appearance: Appearance::Light, masks: &[], fixture: mock_fixture, prepare: prep_vim_pill_normal },
+    State { name: "vim-pill-normal-dark", root: Root::App, size: (1280., 860.), appearance: Appearance::Dark, masks: &[], fixture: mock_fixture, prepare: prep_vim_pill_normal },
+    State { name: "vim-pill-insert-light", root: Root::App, size: (1280., 860.), appearance: Appearance::Light, masks: &[], fixture: mock_fixture, prepare: prep_vim_pill_insert },
+    State { name: "vim-pill-insert-dark", root: Root::App, size: (1280., 860.), appearance: Appearance::Dark, masks: &[], fixture: mock_fixture, prepare: prep_vim_pill_insert },
 ];
 
 /// Kit gallery render states (not baseline-backed screens; rendered via `parity --gallery`).

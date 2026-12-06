@@ -41,6 +41,8 @@ pub struct EditorElement {
     geometry: Rc<RefCell<FrameGeometry>>,
     /// Caret position and color when focused and blink-visible.
     pub caret: Option<(Pos, Hsla)>,
+    /// When true (Vim normal mode), paints a 7px, 1.5px-radius, 28%-opacity block caret (spec 7.9).
+    pub caret_block: bool,
     /// IME marked composition range and underline color.
     pub marked: Option<(Range<Pos>, Hsla)>,
     /// Optional IME input handler registration `(focus_handle, editor_entity)`.
@@ -59,6 +61,7 @@ impl EditorElement {
             decorations: HashMap::new(),
             geometry,
             caret: None,
+            caret_block: false,
             marked: None,
             input_handler: None,
             caret_bounds_out: None,
@@ -129,8 +132,15 @@ impl Element for EditorElement {
             }
         }
         if let Some((pos, color)) = self.caret {
-            if let Some(rect) = frame.caret(pos) {
-                window.paint_quad(fill(rect, color));
+            if let Some(mut rect) = frame.caret(pos) {
+                if self.caret_block {
+                    rect.size.width = px(7.0);
+                    let mut quad = fill(rect, color.opacity(0.28));
+                    quad.corner_radii = gpui_kit::Corners::all(px(1.5));
+                    window.paint_quad(quad);
+                } else {
+                    window.paint_quad(fill(rect, color));
+                }
             }
         }
         if let Some(done) = &self.frame_done {

@@ -8,7 +8,9 @@ use std::time::Instant;
 
 use gpui_kit::*;
 
-use crate::motion::{tokens, transition_visual, Visual};
+use duragon_editor::vim::{Pending, VimMode};
+
+use crate::motion::tokens;
 use crate::state::Models;
 use crate::theme::{theme, ThemeState, SWITCH_MS};
 use crate::ui;
@@ -56,6 +58,8 @@ pub struct Workspace {
     last_toast_text: String,
     last_toast_action: Option<SharedString>,
     last_toast_seq: u64,
+    /// Keeps `Workspace` subscribed to the active `NoteEditor` so `VimPill` updates on mode/pending changes.
+    observed_editor: Option<(EntityId, Subscription)>,
 }
 
 impl Workspace {
@@ -86,6 +90,7 @@ impl Workspace {
             last_toast_text: String::new(),
             last_toast_action: None,
             last_toast_seq: 0,
+            observed_editor: None,
         }
     }
 
@@ -137,6 +142,22 @@ impl Render for Workspace {
             }
             return empty.into_any_element();
         }
+
+        let active_editor = session.scope().and_then(|s| s.editor.clone());
+        let active_editor_id = active_editor.as_ref().map(Entity::entity_id);
+        if self.observed_editor.as_ref().map(|(id, _)| *id) != active_editor_id {
+            self.observed_editor = active_editor.as_ref().map(|ed| {
+                let sub = cx.observe(ed, |_, _, cx| cx.notify());
+                (ed.entity_id(), sub)
+            });
+        }
+        let (vim_cur_mode, vim_cur_pending) = active_editor
+            .as_ref()
+            .map(|ed| {
+                let r = ed.read(cx);
+                (r.vim_mode(), r.vim_pending())
+            })
+            .unwrap_or((VimMode::Normal, Pending::None));
 
         let vim_mode = models.settings.read(cx).value().vim_mode;
         let layers = models.layers.read(cx);
@@ -197,39 +218,16 @@ impl Render for Workspace {
             // 1. Page stage (z auto)
             .child(self.page.clone());
 
-        // 2. Vim mode pill placeholder (z 5, hidden while an overlay is open).
+        // 2. Vim mode pill (z 5, hidden while an overlay is open).
         if vim_mode {
-            let vim_op = transition_visual(
-                "vim-pill-op",
-                Visual::SHOWN.with_opacity(if overlay_open { 0.0 } else { 1.0 }),
-                tokens::UI,
+            root = root.child(super::vim_pill::render_vim_pill(
+                vim_cur_mode,
+                vim_cur_pending,
+                overlay_open,
+                &t,
                 window,
                 cx,
-            )
-            .opacity;
-            root = root.child(
-                div()
-                    .test_id(TestId::VimPill)
-                    .absolute()
-                    .left(px(24.))
-                    .bottom(px(20.))
-                    .px(px(9.))
-                    .py(px(4.))
-                    .rounded_full()
-                    .border_1()
-                    .border_color(t.c.rule)
-                    .bg(t.c.shelf)
-                    .text_size(px(11.5))
-                    .font_weight(FontWeight::MEDIUM)
-                    .line_height(relative(1.3))
-                    .letter_spacing(px(11.5 * 0.04))
-                    .text_color(t.c.ink)
-                    .opacity(vim_op)
-                    .flex()
-                    .items_center()
-                    .gap(px(6.))
-                    .child("NORMAL"),
-            );
+            ));
         }
 
         // 3. Bottom-right voice hint placeholder (`App.svelte:94`, `ui.css:38-47`).

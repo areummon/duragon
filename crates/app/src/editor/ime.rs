@@ -156,6 +156,9 @@ impl EntityInputHandler for NoteEditor {
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.vim_blocks_text_input(cx) {
+            return;
+        }
         let doc = &self.state.doc;
         let sel = self.state.selection;
         let was_marked = self.marked_range.take();
@@ -194,6 +197,9 @@ impl EntityInputHandler for NoteEditor {
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.vim_blocks_text_input(cx) {
+            return;
+        }
         let doc = &self.state.doc;
         let sel = self.state.selection;
         if self.marked_range.is_none() {

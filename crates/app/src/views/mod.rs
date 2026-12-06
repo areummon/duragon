@@ -11,6 +11,7 @@ pub mod tell_card;
 pub mod time_fmt;
 pub mod top_bar;
 pub mod trash;
+pub mod vim_pill;
 pub mod workspace;
 
 pub use workspace::Workspace;

@@ -14,6 +14,7 @@ use std::time::{Duration, Instant};
 use duragon_editor::clipboard::{self, Copied};
 use duragon_editor::commands::{self, Key};
 use duragon_editor::keymap::{self, EditorAction, Outcome};
+use duragon_editor::vim::Vim;
 use duragon_editor::{to_saved_json, BlockKey, EditorState, HeadingLevel, Mark, Node, NodeType, Pos, Selection, Transaction};
 use gpui_kit::base::text::editor_host::{FlowPosition, RenderContext};
 use gpui_kit::base::text::TextViewStyle;
@@ -114,6 +115,9 @@ pub struct NoteEditor {
     save_debounce: Option<Task<()>>,
     pending_scroll_caret: Cell<bool>,
     caret_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
+    // --- E6 Vim state ---
+    pub(crate) vim: Vim,
+    pub(crate) vim_override: Option<bool>,
 }
 
 impl Focusable for NoteEditor {
@@ -171,6 +175,8 @@ impl NoteEditor {
             save_debounce: None,
             pending_scroll_caret: Cell::new(false),
             caret_bounds: Rc::default(),
+            vim: Vim::new(),
+            vim_override: None,
         }
     }
 
@@ -1034,6 +1040,7 @@ impl Render for NoteEditor {
         el.input_handler = Some((self.focus.clone(), cx.entity()));
         if focused && sel.is_empty(&self.state.doc) && self.caret_visible {
             el.caret = Some((sel.head(&self.state.doc), t.c.ink.into()));
+            el.caret_block = self.vim_block_caret(cx);
         }
         if let Some(marked) = &self.marked_range {
             el.marked = Some((marked.clone(), t.c.ink.into()));
@@ -1065,6 +1072,7 @@ impl Render for NoteEditor {
             .on_mouse_move(cx.listener(Self::on_mouse_move))
             .on_mouse_up(MouseButton::Left, cx.listener(|this, _, _, _| this.dragging = None))
             .on_mouse_up_out(MouseButton::Left, cx.listener(|this, _, _, _| this.dragging = None))
+            .capture_key_down(cx.listener(Self::on_vim_key_down))
             .on_action(cx.listener(|this, _: &bindings::Enter, _, cx| {
                 this.run_editor_action(EditorAction::Enter, false, cx);
             }))

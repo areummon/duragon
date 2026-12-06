@@ -36,8 +36,9 @@ impl LeafGeo {
     }
 
     /// The top of the line box a caret at leaf byte `index` sits on. The caret box starts `caret_pad` lower.
+    /// Uses downstream affinity (`Caret::new`) so soft-wrap boundaries land at the start of the wrapped row.
     pub fn position_for_index(&self, index: usize) -> Point<Pixels> {
-        self.0.position_for_index(index)
+        self.0.position_for_caret(Caret::new(index))
     }
 
     /// The byte index of the caret position nearest `at`.
@@ -192,5 +193,23 @@ impl FrameGeometry {
         let mut leaves: Vec<&FrameLeaf> = self.leaves.values().filter(|l| l.map.start() < r.end && l.map.end() > r.start).collect();
         leaves.sort_by_key(|l| l.map.start());
         leaves.into_iter().flat_map(|l| l.geo.line_rects(&l.text, l.map.to_byte(r.start.max(l.map.start()))..l.map.to_byte(r.end.min(l.map.end())))).collect()
+    }
+}
+
+impl duragon_editor::vim::VisualLines for FrameGeometry {
+    fn up(&self, pos: Pos, goal_x: Option<f32>) -> Option<(Pos, f32)> {
+        self.move_vertical(pos, -1, goal_x.map(px)).map(|(p, x)| (p, f32::from(x)))
+    }
+
+    fn down(&self, pos: Pos, goal_x: Option<f32>) -> Option<(Pos, f32)> {
+        self.move_vertical(pos, 1, goal_x.map(px)).map(|(p, x)| (p, f32::from(x)))
+    }
+
+    fn line_start(&self, pos: Pos) -> Pos {
+        self.visual_line_edge(pos, false).unwrap_or(pos)
+    }
+
+    fn line_end(&self, pos: Pos) -> Pos {
+        self.visual_line_edge(pos, true).unwrap_or(pos)
     }
 }
