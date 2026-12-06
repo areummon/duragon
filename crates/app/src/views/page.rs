@@ -186,7 +186,6 @@ impl Page {
         &self,
         scope: &NoteScope,
         scrolled: bool,
-        vh: f32,
         t: &Theme,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -224,7 +223,7 @@ impl Page {
 
         slot = slot.child(div().h(px(title_gap)).flex_none());
 
-        let mut editor_body = div().min_h(px(vh * 0.5)).pb(px(64.)).w_full();
+        let mut editor_body = div().pb(px(64.)).w_full();
         if let Some(editor) = &scope.editor {
             editor_body = editor_body.child(editor.clone());
         }
@@ -278,9 +277,16 @@ impl Render for Page {
         let vh = f32::from(viewport.height);
 
         // Keep Layout's scroll threshold in sync with the scroll handle without triggering idle repaints.
-        let scroll_y = (-f32::from(self.scroll.offset().y)).max(0.0);
+        // If the pane cannot scroll past the threshold, keep the header in-flow and never trigger the scrolled pill.
+        let max_scroll = f32::from(self.scroll.max_offset().y).max(0.0);
+        let can_scroll = max_scroll > crate::state::layout::SCROLL_PILL_THRESHOLD;
+        let scroll_y = if can_scroll {
+            (-f32::from(self.scroll.offset().y)).clamp(0.0, max_scroll)
+        } else {
+            0.0
+        };
         let current_scrolled = models.layout.read(cx).scrolled;
-        let next_scrolled = scroll_y > crate::state::layout::SCROLL_PILL_THRESHOLD;
+        let next_scrolled = can_scroll && scroll_y > crate::state::layout::SCROLL_PILL_THRESHOLD;
         if next_scrolled != current_scrolled {
             models.layout.update(cx, |l, cx| l.set_scroll_y(scroll_y, cx));
         }
@@ -384,7 +390,7 @@ impl Render for Page {
         let scrolled = models.layout.read(cx).scrolled;
         if let Some(scope) = &open_scope {
             page_col = page_col
-                .child(self.render_note_slot(scope, scrolled, vh, &t, window, cx))
+                .child(self.render_note_slot(scope, scrolled, &t, window, cx))
                 .child(self.margin.clone());
         }
 
