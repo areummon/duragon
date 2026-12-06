@@ -447,6 +447,7 @@ impl Render for CustomizeDialog {
                     .inset_0()
                     .bg(t.c.veil)
                     .opacity(scrim_v.opacity)
+                    .on_scroll(|_, _, cx| cx.stop_propagation())
                     .on_mouse_down(
                         MouseButton::Left,
                         cx.listener(|this, _, window, cx| {
@@ -511,12 +512,16 @@ impl Render for CustomizeDialog {
                     .text_color(fg)
                     .cursor_pointer()
                     .on_hover(on_hov)
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        this.cancel_rebind(cx);
-                        Models::cloned(cx).layers.update(cx, |l, cx| {
-                            l.open(Layer::Modal(Modal::Customize(target_page)), window, cx);
-                        });
-                    }))
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |this, _, window, cx| {
+                            cx.stop_propagation();
+                            this.cancel_rebind(cx);
+                            Models::cloned(cx).layers.update(cx, |l, cx| {
+                                l.open(Layer::Modal(Modal::Customize(target_page)), window, cx);
+                            });
+                        }),
+                    )
                     .child(icon_with_stroke(item.icon, r(15.), Stroke::W16).text_color(ic_fg))
                     .child(div().flex_1().child(item.label));
 
@@ -627,6 +632,7 @@ impl Render for CustomizeDialog {
                         .min_h_0()
                         .overflow_y_scroll()
                         .track_scroll(&self.scroll)
+                        .on_scroll(|_, _, cx| cx.stop_propagation())
                         .pt(r(24.))
                         .px(r(40.))
                         .pb(r(40.))
@@ -659,6 +665,7 @@ impl Render for CustomizeDialog {
                 .line_height(relative(1.4))
                 .text_color(t.c.ink)
                 .flex()
+                .on_scroll(|_, _, cx| cx.stop_propagation())
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .child(nav)
                 .child(main_col)

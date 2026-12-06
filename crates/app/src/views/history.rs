@@ -193,6 +193,7 @@ impl Render for HistoryDialog {
                     .inset_0()
                     .bg(t.c.veil)
                     .opacity(scrim_v.opacity)
+                    .on_scroll(|_, _, cx| cx.stop_propagation())
                     .on_mouse_down(
                         MouseButton::Left,
                         cx.listener(|this, _, window, cx| {
@@ -220,6 +221,7 @@ impl Render for HistoryDialog {
                     .bg(t.c.paper)
                     .shadow(ui::shadows(&t.shadow.lift))
                     .text_color(t.c.ink)
+                    .on_scroll(|_, _, cx| cx.stop_propagation())
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .child(
                         div()
@@ -258,6 +260,7 @@ impl Render for HistoryDialog {
                     .min_h_0()
                     .overflow_y_scroll()
                     .track_scroll(&self.list_scroll)
+                    .on_scroll(|_, _, cx| cx.stop_propagation())
                     .px(px(10.))
                     .pb(px(14.))
                     .flex()
@@ -413,6 +416,7 @@ impl Render for HistoryDialog {
                         .min_h_0()
                         .overflow_y_scroll()
                         .track_scroll(&self.preview_scroll)
+                        .on_scroll(|_, _, cx| cx.stop_propagation())
                         .px(px(if narrow { 20. } else { 28. }))
                         .py(px(if narrow { 16. } else { 20. }))
                         .child(if body.is_empty() {
@@ -465,6 +469,7 @@ impl Render for HistoryDialog {
                     .overflow_hidden()
                     .flex()
                     .flex_row()
+                    .on_scroll(|_, _, cx| cx.stop_propagation())
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .child(aside)
                     .child(main)

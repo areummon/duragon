@@ -149,23 +149,36 @@ pub fn render_code_tools(
                     .into_any_element(),
             );
         }
+        let list = div()
+            .id(("code-lang-list", leaf_key))
+            .max_h(px(212.))
+            .overflow_y_scroll()
+            .track_scroll(&tools.picker_scroll)
+            .on_scroll(|_, _, cx| cx.stop_propagation())
+            .flex()
+            .flex_col()
+            .children(rows);
         strip = strip.child(
-            div()
-                .id(("code-lang-popover", leaf_key))
-                .absolute()
-                .top(px(26.))
-                .right_0()
-                .w(px(150.))
-                .max_h(px(220.))
-                .overflow_y_scroll()
-                .track_scroll(&tools.picker_scroll)
-                .p(px(4.))
-                .rounded(px(10.))
-                .bg(t.c.paper)
-                .border_1()
-                .border_color(t.c.rule)
-                .shadow(shadows(&t.shadow.lift))
-                .child(div().flex().flex_col().children(rows)),
+            deferred(
+                div()
+                    .id(("code-lang-popover", leaf_key))
+                    .absolute()
+                    .top(px(26.))
+                    .right_0()
+                    .w(px(150.))
+                    .max_h(px(220.))
+                    .overflow_hidden()
+                    .p(px(4.))
+                    .rounded(px(10.))
+                    .bg(t.c.paper)
+                    .border_1()
+                    .border_color(t.c.rule)
+                    .shadow(shadows(&t.shadow.lift))
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .on_scroll(|_, _, cx| cx.stop_propagation())
+                    .child(list),
+            )
+            .with_priority(35),
         );
     }
 

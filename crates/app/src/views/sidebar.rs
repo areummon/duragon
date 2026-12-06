@@ -520,7 +520,13 @@ impl Sidebar {
             .text_color(fg)
             .cursor_pointer()
             .on_hover(on_hover)
-            .on_click(cx.listener(move |this, _, window, cx| on_click(this, window, cx)))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |this, _, window, cx| {
+                    cx.stop_propagation();
+                    on_click(this, window, cx);
+                }),
+            )
             .child(icon_with_stroke(spec.ic, r(15.), Stroke::W15).text_color(fg))
             .child(div().flex_1().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().child(spec.label));
         if let Some(r_text) = spec.right {
@@ -621,11 +627,13 @@ impl Sidebar {
             .cursor_pointer()
             .on_hover(on_more_hover)
             .child(icon_with_stroke(Icon::Ellipsis, r(15.), Stroke::W15).text_color(more_fg))
-            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .on_click(cx.listener(move |this, _, window, cx| {
-                cx.stop_propagation();
-                this.open_note_menu_for(&note_id_click, window, cx);
-            }));
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |this, _, window, cx| {
+                    cx.stop_propagation();
+                    this.open_note_menu_for(&note_id_click, window, cx);
+                }),
+            );
 
         let mut row = div()
             .test_id(row_tid)
@@ -807,26 +815,28 @@ impl Sidebar {
                     .size_full(),
                 )
                 .child(icon_with_stroke(Icon::Ellipsis, r(15.), Stroke::W15).text_color(more_fg))
-                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                .on_click(cx.listener(move |this, _, window, cx| {
-                    cx.stop_propagation();
-                    let at = this
-                        .boxes
-                        .borrow()
-                        .folder_more
-                        .get(&fid_more_click)
-                        .map(|b| point(b.left(), b.bottom() + px(4.)))
-                        .unwrap_or_else(|| point(px(248.), px(300.)));
-                    this.note_menu = None;
-                    this.settings_open = false;
-                    this.folder_menu = Some(FolderMenuState {
-                        id: fid_more_click.clone(),
-                        at,
-                        confirm: false,
-                        prev_focus: window.focused(cx),
-                    });
-                    cx.notify();
-                }));
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |this, _, window, cx| {
+                        cx.stop_propagation();
+                        let at = this
+                            .boxes
+                            .borrow()
+                            .folder_more
+                            .get(&fid_more_click)
+                            .map(|b| point(b.left(), b.bottom() + px(4.)))
+                            .unwrap_or_else(|| point(px(248.), px(300.)));
+                        this.note_menu = None;
+                        this.settings_open = false;
+                        this.folder_menu = Some(FolderMenuState {
+                            id: fid_more_click.clone(),
+                            at,
+                            confirm: false,
+                            prev_focus: window.focused(cx),
+                        });
+                        cx.notify();
+                    }),
+                );
 
             row = row.child(open_btn);
             if more_op > 0.01 || hovered || menu_open {
@@ -893,11 +903,13 @@ impl Sidebar {
             .text_color(text_color)
             .cursor_pointer()
             .on_hover(on_hover)
-            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .on_click(cx.listener(move |this, _, window, cx| {
-                cx.stop_propagation();
-                on_click(this, window, cx);
-            }));
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |this, _, window, cx| {
+                    cx.stop_propagation();
+                    on_click(this, window, cx);
+                }),
+            );
         if let Some(i) = spec.ic {
             row = row.child(icon_with_stroke(i, r(15.), Stroke::W15).text_color(t.c.graphite));
         }
@@ -911,7 +923,26 @@ impl Sidebar {
     fn render_note_menu(&self, t: &Theme, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
         let open = self.note_menu.is_some();
         let menu_copy = self.note_menu.clone();
-        let at = menu_copy.as_ref().map(|m| m.at).unwrap_or_default();
+        let viewport = window.viewport_size();
+        let vw = f32::from(viewport.width);
+        let vh = f32::from(viewport.height);
+        let raw_at = menu_copy
+            .as_ref()
+            .map(|m| {
+                self.boxes
+                    .borrow()
+                    .note_more
+                    .get(&m.id)
+                    .map(|b| point(b.left(), b.bottom() + px(4.)))
+                    .unwrap_or(m.at)
+            })
+            .unwrap_or_default();
+        let est_h = match menu_copy.as_ref().map(|m| m.view) {
+            Some(NoteMenuView::Move) => (vh - 80.0).clamp(120.0, 280.0) + 12.0,
+            _ => 124.0,
+        };
+        let at_x = f32::from(raw_at.x).clamp(12.0, (vw - 210.0).max(12.0));
+        let at_y = f32::from(raw_at.y).clamp(12.0, (vh - est_h - 12.0).max(12.0));
 
         let content = if let Some(menu) = menu_copy {
             let note_id = menu.id.clone();
@@ -953,8 +984,16 @@ impl Sidebar {
                         ));
                 }
                 NoteMenuView::Move => {
+                    let list_max_h = (vh - 80.0).clamp(120.0, 280.0);
+                    let mut move_list = div()
+                        .id("note-menu-move-list")
+                        .max_h(px(list_max_h))
+                        .overflow_y_scroll()
+                        .on_scroll(|_, _, cx| cx.stop_propagation())
+                        .flex()
+                        .flex_col();
                     let nid_none = note_id.clone();
-                    body = body.child(self.render_menu_button(
+                    move_list = move_list.child(self.render_menu_button(
                         MenuBtnSpec::plain("note-menu-move-none", "No folder"),
                         move |this, _, cx| {
                             this.note_menu = None;
@@ -968,7 +1007,7 @@ impl Sidebar {
                     for f in &folders {
                         let nid = note_id.clone();
                         let fid = f.id.clone();
-                        body = body.child(self.render_menu_button(
+                        move_list = move_list.child(self.render_menu_button(
                             MenuBtnSpec::plain(SharedString::from(format!("note-menu-move-{}", f.id)), f.name.clone()),
                             move |this, _, cx| {
                                 this.note_menu = None;
@@ -981,8 +1020,9 @@ impl Sidebar {
                         ));
                     }
                     if folders.is_empty() {
-                        body = body.child(div().px(r(10.)).py(r(6.)).text_size(r(13.)).text_color(t.c.faint).child("Make a folder first."));
+                        move_list = move_list.child(div().px(r(10.)).py(r(6.)).text_size(r(13.)).text_color(t.c.faint).child("Make a folder first."));
                     }
+                    body = body.child(move_list);
                 }
                 NoteMenuView::Confirm => {
                     body = body
@@ -1014,13 +1054,28 @@ impl Sidebar {
         };
 
         let pop = ui::popover("sidebar-note-menu", open, false, content, window, cx)?;
-        Some(div().absolute().left(at.x).top(at.y).child(pop).into_any_element())
+        Some(div().absolute().left(px(at_x)).top(px(at_y)).child(pop).into_any_element())
     }
 
     fn render_folder_menu(&self, t: &Theme, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
         let open = self.folder_menu.is_some();
         let menu_copy = self.folder_menu.clone();
-        let at = menu_copy.as_ref().map(|m| m.at).unwrap_or_default();
+        let viewport = window.viewport_size();
+        let vw = f32::from(viewport.width);
+        let vh = f32::from(viewport.height);
+        let raw_at = menu_copy
+            .as_ref()
+            .map(|m| {
+                self.boxes
+                    .borrow()
+                    .folder_more
+                    .get(&m.id)
+                    .map(|b| point(b.left(), b.bottom() + px(4.)))
+                    .unwrap_or(m.at)
+            })
+            .unwrap_or_default();
+        let at_x = f32::from(raw_at.x).clamp(12.0, (vw - 210.0).max(12.0));
+        let at_y = f32::from(raw_at.y).clamp(12.0, (vh - 136.0).max(12.0));
 
         let content = if let Some(menu) = menu_copy {
             let fid = menu.id.clone();
@@ -1105,7 +1160,7 @@ impl Sidebar {
         };
 
         let pop = ui::popover("sidebar-folder-menu", open, false, content, window, cx)?;
-        Some(div().absolute().left(at.x).top(at.y).child(pop).into_any_element())
+        Some(div().absolute().left(px(at_x)).top(px(at_y)).child(pop).into_any_element())
     }
 
     fn render_settings_menu(&self, t: &Theme, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
@@ -1114,9 +1169,15 @@ impl Sidebar {
         let k_export = km.label_for(AppAction::ExportNote);
         let k_jmw = km.label_for(AppAction::JustMyWords);
         let k_cust = km.label_for(AppAction::OpenCustomize);
+        let vh = f32::from(window.viewport_size().height);
+        let list_max_h = (vh - 80.0).clamp(140.0, 380.0);
 
         let content = div()
+            .id("sidebar-settings-list")
             .w(r(238.))
+            .max_h(px(list_max_h))
+            .overflow_y_scroll()
+            .on_scroll(|_, _, cx| cx.stop_propagation())
             .flex()
             .flex_col()
             .child(self.render_menu_button(
@@ -1243,6 +1304,7 @@ impl Render for Sidebar {
                     .bottom_0()
                     .left(px(sidebar_w))
                     .right_0()
+                    .on_scroll(|_, _, cx| cx.stop_propagation())
                     .on_mouse_down(
                         MouseButton::Left,
                         cx.listener(|this, _, window, cx| {
@@ -1315,6 +1377,7 @@ impl Render for Sidebar {
                 .min_h_0()
                 .overflow_y_scroll()
                 .track_scroll(&self.list_scroll)
+                .on_scroll(|_, _, cx| cx.stop_propagation())
                 .mt(px(27.))
                 .flex()
                 .flex_col()
@@ -1413,6 +1476,7 @@ impl Render for Sidebar {
                 .opacity(drawer_v.opacity)
                 .flex()
                 .flex_col()
+                .on_scroll(|_, _, cx| cx.stop_propagation())
                 .on_mouse_down(
                     MouseButton::Left,
                     cx.listener(|this, _, window, cx| {
@@ -1438,6 +1502,7 @@ impl Render for Sidebar {
                     .id("sidebar-popover-dismiss")
                     .absolute()
                     .inset_0()
+                    .on_scroll(|_, _, cx| cx.stop_propagation())
                     .on_mouse_down(
                         MouseButton::Left,
                         cx.listener(|this, _, window, cx| {

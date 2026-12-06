@@ -108,6 +108,7 @@ impl Render for ThreadDialog {
                     .inset_0()
                     .bg(t.mix.frosted)
                     .opacity(scrim_v.opacity)
+                    .on_scroll(|_, _, cx| cx.stop_propagation())
                     .on_mouse_down(MouseButton::Left, |_, window, cx| {
                         cx.stop_propagation();
                         Self::close(window, cx);
@@ -129,6 +130,7 @@ impl Render for ThreadDialog {
                 .max_h(px(card_max_h))
                 .overflow_y_scroll()
                 .track_scroll(&self.scroll)
+                .on_scroll(|_, _, cx| cx.stop_propagation())
                 .pt(px(30.))
                 .px(px(34.))
                 .pb(px(28.))

@@ -272,6 +272,7 @@ impl Render for TrashDialog {
                     .inset_0()
                     .bg(t.mix.frosted)
                     .opacity(scrim_v.opacity)
+                    .on_scroll(|_, _, cx| cx.stop_propagation())
                     .on_mouse_down(
                         MouseButton::Left,
                         cx.listener(|this, _, window, cx| {
@@ -325,6 +326,7 @@ impl Render for TrashDialog {
                 .text_color(t.c.ink)
                 .flex()
                 .flex_col()
+                .on_scroll(|_, _, cx| cx.stop_propagation())
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .child(
                     div()
@@ -361,6 +363,7 @@ impl Render for TrashDialog {
                     .min_h_0()
                     .overflow_y_scroll()
                     .track_scroll(&self.scroll)
+                    .on_scroll(|_, _, cx| cx.stop_propagation())
                     .px(px(22.))
                     .flex()
                     .flex_col();

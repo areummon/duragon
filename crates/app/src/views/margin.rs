@@ -193,6 +193,11 @@ pub struct MarginLayer {
     pencil_started: HashMap<String, Instant>,
     /// Whether the previous frame had empty editor geometry while threads existed (triggers one follow-up frame).
     pending_geo_sync: bool,
+    /// Tracks `(page_width, viewport_width, question_count)` so pane/window resizes and
+    /// inline->margin transitions trigger one follow-up frame to pick up fresh `FrameGeometry`.
+    last_layout_key: (i32, i32, usize),
+    #[cfg(feature = "test-support")]
+    last_slots: Vec<(String, MarginSide, f32, f32, f32)>,
 }
 
 impl MarginLayer {
@@ -214,7 +219,15 @@ impl MarginLayer {
             page_origin: Rc::new(Cell::new(None)),
             pencil_started: HashMap::new(),
             pending_geo_sync: false,
+            last_layout_key: (0, 0, 0),
+            #[cfg(feature = "test-support")]
+            last_slots: Vec::new(),
         }
+    }
+
+    #[cfg(feature = "test-support")]
+    pub fn last_slots(&self) -> &[(String, MarginSide, f32, f32, f32)] {
+        &self.last_slots
     }
 
     pub fn close_menus(&mut self, cx: &mut Context<Self>) -> bool {
@@ -285,6 +298,7 @@ impl Render for MarginLayer {
         let margin_w = layout.margin_width(&settings);
         let use_marks = layout.use_marks(&settings);
         let resizing = layout.drag_width.is_some();
+        let vw = f32::from(window.viewport_size().width);
 
         let geo_rc: Rc<RefCell<FrameGeometry>> = editor.read(cx).geometry.clone();
         let origin_rc = self.page_origin.clone();
@@ -339,6 +353,15 @@ impl Render for MarginLayer {
                 Some((target.clone(), range, elapsed_s))
             })
             .collect();
+
+        let layout_key = (page_width.round() as i32, vw.round() as i32, question_threads.len());
+        let layout_changed = layout_key != self.last_layout_key;
+        if layout_changed {
+            self.last_layout_key = layout_key;
+            if !use_marks && margin_w > 0.0 && !question_threads.is_empty() {
+                window.request_animation_frame();
+            }
+        }
 
         // Compute margin slot layout when not in marks mode and margin room exists.
         let placed: Vec<PlacedSlot> = if !use_marks && margin_w > 0.0 && !question_threads.is_empty() {
@@ -593,6 +616,9 @@ impl Render for MarginLayer {
                 .is_some_and(|c| c.read(cx).menu_open())
         });
 
+        #[cfg(feature = "test-support")]
+        self.last_slots.clear();
+
         for slot in ordered_slots {
             let Some(card) = self.cards.get(&slot.id).cloned() else {
                 continue;
@@ -605,7 +631,7 @@ impl Render for MarginLayer {
                 1.0
             };
 
-            let (slot_y, slot_op) = if resizing {
+            let (slot_y, slot_op) = if resizing || layout_changed {
                 (slot.y, target_op)
             } else {
                 let v = transition_visual(
@@ -622,6 +648,9 @@ impl Render for MarginLayer {
                 MarginSide::Right => page_width + MARGIN_GAP,
                 MarginSide::Left => -MARGIN_GAP - margin_w,
             };
+
+            #[cfg(feature = "test-support")]
+            self.last_slots.push((slot.id.clone(), slot.side, left_x, slot_y, margin_w));
 
             let measured = MeasureHeight {
                 id: slot.id.clone(),

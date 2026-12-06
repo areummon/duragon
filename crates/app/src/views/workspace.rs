@@ -194,6 +194,7 @@ impl Render for Workspace {
         let models = Models::get(cx).clone();
         let viewport = window.viewport_size();
         let vw = f32::from(viewport.width);
+        let vh = f32::from(viewport.height);
         models.layout.update(cx, |l, cx| l.set_viewport_width(vw, cx));
 
         let session = models.session.read(cx);
@@ -349,7 +350,7 @@ impl Render for Workspace {
         // 5b. Editor floating surfaces: SelectionToolbar (z 25), FindBar (z 35), InlineMenuPopup (z 40).
         root = root.child(self.selection_toolbar.clone()).child(self.find_bar.clone());
         if let Some(ref ed) = active_editor {
-            if let Some(menu_el) = render_inline_menu(ed, vw, &t, cx) {
+            if let Some(menu_el) = render_inline_menu(ed, vw, vh, &t, cx) {
                 root = root.child(menu_el);
             }
         }
