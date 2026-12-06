@@ -3,7 +3,7 @@
 use std::time::Duration;
 
 use duragon_core::model::{Appearance, DeleteMode};
-use gpui_kit::{px, size};
+use gpui_kit::{px, size, Focusable};
 use serde_json::json;
 
 use super::harness::{launch_with, Fixture, Harness, Root};
@@ -357,6 +357,144 @@ fn prep_mind_dialog_preset(h: &mut Harness) {
     h.draw().advance(Duration::from_millis(400));
 }
 
+fn rich_fixture(appearance: Appearance) -> Fixture {
+    let scratch_doc = json!({
+        "type": "doc",
+        "content": [
+            { "type": "title", "content": [{ "type": "text", "text": "Scratch" }] },
+            { "type": "paragraph", "content": [{ "type": "text", "text": "A second note, to fill the list." }] }
+        ]
+    });
+    let welcome_doc = json!({
+        "type": "doc",
+        "content": [
+            { "type": "title", "content": [{ "type": "text", "text": "Welcome to Duragon" }] },
+            { "type": "paragraph", "content": [{ "type": "text", "text": "Duragon is a quiet notebook. You write, and Claude reads along. When something is worth a second look, it asks a question in the margin instead of interrupting." }] },
+            { "type": "paragraph", "content": [{ "type": "text", "text": "Address it by name and it answers right under your line. When a picture would help, it sketches one. You can also open the chat to talk about the whole note." }] },
+            { "type": "paragraph", "content": [{ "type": "text", "text": format!("Your notes live on this machine. Try writing something wrong on purpose. {QUOTE} Then see what comes back.") }] },
+            { "type": "paragraph", "content": [{ "type": "noteLink", "attrs": { "id": "scratch", "title": "Scratch" } }, { "type": "text", "text": " " }] },
+            { "type": "paragraph", "content": [{ "type": "text", "text": "Energy is $E = mc^2$ here." }] },
+            { "type": "paragraph", "content": [{ "type": "text", "text": "$$\\int_0^1 x^2 \\, dx = \\frac{1}{3}$$" }] },
+            { "type": "codeBlock", "attrs": { "language": "rust" }, "content": [{ "type": "text", "text": "fn main() { let x = 42; println!(\"{}\", x); }" }] },
+            { "type": "blockquote", "content": [{ "type": "paragraph", "content": [{ "type": "text", "text": "A quote line" }] }] },
+            { "type": "bulletList", "content": [
+                { "type": "listItem", "content": [{ "type": "paragraph", "content": [{ "type": "text", "text": "first item" }] }] },
+                { "type": "listItem", "content": [{ "type": "paragraph", "content": [{ "type": "text", "text": "second item" }] }] }
+            ] },
+            { "type": "orderedList", "attrs": { "start": 1, "type": null }, "content": [
+                { "type": "listItem", "content": [{ "type": "paragraph", "content": [{ "type": "text", "text": "numbered" }] }] }
+            ] },
+            { "type": "heading", "attrs": { "level": 2 }, "content": [{ "type": "text", "text": "A heading" }] },
+            { "type": "horizontalRule" }
+        ]
+    });
+    Fixture {
+        appearance: Some(appearance),
+        notes: vec![("Scratch".into(), scratch_doc), ("Welcome to Duragon".into(), welcome_doc)],
+        folders: Vec::new(),
+        open_threads: vec![("Welcome to Duragon".into(), QUOTE.into())],
+        replace_default_note: true,
+    }
+}
+
+fn prep_find_bar(h: &mut Harness) {
+    h.draw();
+    let ws = h.workspace.clone().expect("workspace");
+    h.cx.update_window(h.window, |_, window, cx| {
+        Models::cloned(cx).layers.update(cx, |l, cx| l.open(Layer::FindBar, window, cx));
+        let fb = ws.read(cx).find_bar.clone();
+        fb.update(cx, |bar, cx| bar.set_query("he", cx));
+    })
+    .expect("find bar");
+    h.draw().advance(Duration::from_millis(300));
+}
+
+fn type_in_last_paragraph(h: &mut Harness, text: &str) {
+    h.draw();
+    h.cx.update_window(h.window, |_, window, cx| {
+        let Some(editor) = Models::get(cx).session.read(cx).scope().and_then(|s| s.editor.clone()) else { return };
+        let fh = editor.focus_handle(cx);
+        window.focus(&fh, cx);
+        editor.update(cx, |ed, cx| {
+            let end = duragon_editor::commands::move_doc_edge(ed.state(), true, false).head(&ed.state().doc);
+            let mut tr = ed.state().tr(duragon_editor::Origin::Input, ed.now_ms());
+            tr.set_selection(duragon_editor::Selection::cursor(end));
+            ed.dispatch(tr, cx);
+            let cmd = duragon_editor::commands::insert_text(ed.state(), text, ed.now_ms());
+            ed.apply_cmd(cmd, cx);
+        });
+    })
+    .expect("type in last paragraph");
+    h.draw().advance(Duration::from_millis(300));
+}
+
+fn prep_slash_menu(h: &mut Harness) {
+    type_in_last_paragraph(h, "/");
+}
+
+fn prep_slash_menu_filtered(h: &mut Harness) {
+    type_in_last_paragraph(h, "/head");
+}
+
+fn prep_notelink_menu(h: &mut Harness) {
+    type_in_last_paragraph(h, "[[");
+}
+
+fn prep_notelink_inserted(h: &mut Harness) {
+    type_in_last_paragraph(h, "[[");
+    h.cx.update_window(h.window, |_, _, cx| {
+        let Some(editor) = Models::get(cx).session.read(cx).scope().and_then(|s| s.editor.clone()) else { return };
+        let scratch = Models::get(cx)
+            .library
+            .read(cx)
+            .notes
+            .iter()
+            .find(|n| n.title == "Scratch")
+            .cloned();
+        if let Some(n) = scratch {
+            editor.update(cx, |ed, cx| {
+                ed.choose_inline_menu_item(
+                    crate::editor::menus::MenuChoice::NoteLink { id: n.id, title: n.title },
+                    cx,
+                );
+            });
+        }
+    })
+    .expect("choose notelink");
+    h.draw().advance(Duration::from_millis(300));
+}
+
+fn prep_selection_menu(h: &mut Harness) {
+    h.draw();
+    h.cx.update_window(h.window, |_, window, cx| {
+        let Some(editor) = Models::get(cx).session.read(cx).scope().and_then(|s| s.editor.clone()) else { return };
+        let fh = editor.focus_handle(cx);
+        window.focus(&fh, cx);
+        editor.update(cx, |ed, cx| {
+            // Select "Duragon is a quiet notebook. You writ" at start of first body paragraph.
+            let title_size = ed.state().doc.children()[0].size();
+            let from = duragon_editor::Pos::new(title_size + 1);
+            let to = duragon_editor::Pos::new(title_size + 1 + 37);
+            let mut tr = ed.state().tr(duragon_editor::Origin::Command, ed.now_ms());
+            tr.set_selection(duragon_editor::Selection::new(from, to));
+            ed.dispatch(tr, cx);
+        });
+    })
+    .expect("select text");
+    h.draw().advance(Duration::from_millis(300));
+}
+
+fn prep_selection_ask(h: &mut Harness) {
+    prep_selection_menu(h);
+    let ws = h.workspace.clone().expect("workspace");
+    h.cx.update_window(h.window, |_, window, cx| {
+        let tb = ws.read(cx).selection_toolbar.clone();
+        tb.update(cx, |t, cx| t.start_ask(window, cx));
+    })
+    .expect("start ask");
+    h.draw().advance(Duration::from_millis(300));
+}
+
 /// Lets the gallery's entrances finish, so the screenshot shows each surface open.
 fn let_motion_finish(h: &mut Harness) {
     h.draw().advance(Duration::from_millis(800));
@@ -454,6 +592,21 @@ pub const ALL: &[State] = &[
     State { name: "vim-pill-normal-dark", root: Root::App, size: (1280., 860.), appearance: Appearance::Dark, masks: &[], fixture: mock_fixture, prepare: prep_vim_pill_normal },
     State { name: "vim-pill-insert-light", root: Root::App, size: (1280., 860.), appearance: Appearance::Light, masks: &[], fixture: mock_fixture, prepare: prep_vim_pill_insert },
     State { name: "vim-pill-insert-dark", root: Root::App, size: (1280., 860.), appearance: Appearance::Dark, masks: &[], fixture: mock_fixture, prepare: prep_vim_pill_insert },
+    // E5: editor surfaces
+    State { name: "find-bar-light", root: Root::App, size: (1280., 860.), appearance: Appearance::Light, masks: &[], fixture: rich_fixture, prepare: prep_find_bar },
+    State { name: "find-bar-dark", root: Root::App, size: (1280., 860.), appearance: Appearance::Dark, masks: &[], fixture: rich_fixture, prepare: prep_find_bar },
+    State { name: "slash-menu-light", root: Root::App, size: (1280., 860.), appearance: Appearance::Light, masks: &[], fixture: mock_fixture, prepare: prep_slash_menu },
+    State { name: "slash-menu-dark", root: Root::App, size: (1280., 860.), appearance: Appearance::Dark, masks: &[], fixture: mock_fixture, prepare: prep_slash_menu },
+    State { name: "slash-menu-filtered-light", root: Root::App, size: (1280., 860.), appearance: Appearance::Light, masks: &[], fixture: mock_fixture, prepare: prep_slash_menu_filtered },
+    State { name: "slash-menu-filtered-dark", root: Root::App, size: (1280., 860.), appearance: Appearance::Dark, masks: &[], fixture: mock_fixture, prepare: prep_slash_menu_filtered },
+    State { name: "notelink-menu-light", root: Root::App, size: (1280., 860.), appearance: Appearance::Light, masks: &[], fixture: mock_fixture, prepare: prep_notelink_menu },
+    State { name: "notelink-menu-dark", root: Root::App, size: (1280., 860.), appearance: Appearance::Dark, masks: &[], fixture: mock_fixture, prepare: prep_notelink_menu },
+    State { name: "notelink-inserted-light", root: Root::App, size: (1280., 860.), appearance: Appearance::Light, masks: &[], fixture: mock_fixture, prepare: prep_notelink_inserted },
+    State { name: "notelink-inserted-dark", root: Root::App, size: (1280., 860.), appearance: Appearance::Dark, masks: &[], fixture: mock_fixture, prepare: prep_notelink_inserted },
+    State { name: "selection-menu-light", root: Root::App, size: (1280., 860.), appearance: Appearance::Light, masks: &[], fixture: mock_fixture, prepare: prep_selection_menu },
+    State { name: "selection-menu-dark", root: Root::App, size: (1280., 860.), appearance: Appearance::Dark, masks: &[], fixture: mock_fixture, prepare: prep_selection_menu },
+    State { name: "selection-ask-light", root: Root::App, size: (1280., 860.), appearance: Appearance::Light, masks: &[], fixture: mock_fixture, prepare: prep_selection_ask },
+    State { name: "selection-ask-dark", root: Root::App, size: (1280., 860.), appearance: Appearance::Dark, masks: &[], fixture: mock_fixture, prepare: prep_selection_ask },
 ];
 
 /// Kit gallery render states (not baseline-backed screens; rendered via `parity --gallery`).

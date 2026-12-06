@@ -157,9 +157,9 @@ impl NoteEditor {
             AppIntent::OpenFind => {
                 models.layers.update(cx, |l, cx| l.open(Layer::FindBar, window, cx));
             }
-            AppIntent::FindNext | AppIntent::FindPrev | AppIntent::ClearFindHighlights => {
-                // FindBar match stepping and highlight clearing wire up when E5 merges.
-            }
+            AppIntent::FindNext => self.step_find(true, cx),
+            AppIntent::FindPrev => self.step_find(false, cx),
+            AppIntent::ClearFindHighlights => self.close_find(cx),
             AppIntent::ToggleChat => {
                 models.session.update(cx, |s, cx| s.toggle_chat(window, cx));
             }

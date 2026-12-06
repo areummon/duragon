@@ -407,7 +407,13 @@ pub fn dispatch(action: AppAction, window: &mut Window, cx: &mut App) -> bool {
         }
         AppAction::FindInNote => {
             if can_toggle(false) {
+                let already_open = models.layers.read(cx).is_open(&Layer::FindBar);
                 models.layers.update(cx, |l, cx| l.open(Layer::FindBar, window, cx));
+                if already_open {
+                    if let Some(fb) = cx.try_global::<crate::editor::find_bar::ActiveFindBar>().and_then(|g| g.0.upgrade()) {
+                        fb.update(cx, |bar, cx| bar.refocus(window, cx));
+                    }
+                }
                 models.keymap.update(cx, |k, cx| k.record_dispatch(action, cx));
             }
             true
@@ -453,10 +459,16 @@ pub fn dispatch(action: AppAction, window: &mut Window, cx: &mut App) -> bool {
             true
         }
         AppAction::RiddleSelection => {
-            // Selection toolbar handles this in E5; do not consume mod+enter when no selection
-            // toolbar is active so TellCard/MindDialog (P6) can handle it.
-            models.keymap.update(cx, |k, cx| k.record_dispatch(action, cx));
-            false
+            // Consume mod+enter ONLY when the selection toolbar is active (and not in Ask input mode),
+            // so TellCard/MindDialog/Editor can handle mod+enter otherwise.
+            let fired = cx
+                .try_global::<crate::editor::toolbar::ActiveToolbar>()
+                .and_then(|g| g.0.upgrade())
+                .is_some_and(|tb| tb.update(cx, |t, cx| !t.is_asking() && t.fire("riddle", window, cx)));
+            if fired {
+                models.keymap.update(cx, |k, cx| k.record_dispatch(action, cx));
+            }
+            fired
         }
     }
 }

@@ -1,0 +1,539 @@
+//! Floating selection toolbar (`src/lib/components/SelectionMenu.svelte`, spec 4.11 & 7.5).
+//!
+//! Appears for non-empty text selections outside `Title` and `CodeBlock` (hidden while dragging).
+//! Positioned in the right margin when margin room exists (`pageWidth + 40`), or below the
+//! selection end line (`+10px`) when narrow. Provides block toggles, inline marks, all 7 text
+//! colors + default, and `Riddle` / `Ask` / `Visualize` actions.
+use std::ops::Range;
+
+use duragon_editor::commands;
+use duragon_editor::{Kind, Mark, NodeType, Pos, Selection, TextColor as DocColor};
+use gpui_kit::prelude::FluentBuilder;
+use gpui_kit::*;
+
+use crate::state::keymap::AppAction;
+use crate::state::layout::MARGIN_GAP;
+use crate::state::Models;
+use crate::theme::{theme, ThemeState};
+use crate::ui::{icon_with_stroke, r, shadows, Icon, Stroke};
+
+use super::project::text_color_of;
+use super::view::NoteEditor;
+
+pub const MENU_WIDTH: f32 = 252.0;
+
+const ALL_COLORS: &[DocColor] = &[
+    DocColor::Gray,
+    DocColor::Brown,
+    DocColor::Red,
+    DocColor::Orange,
+    DocColor::Green,
+    DocColor::Blue,
+    DocColor::Purple,
+];
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum SelectionAction {
+    Riddle { text: String },
+    Ask { text: String, question: String },
+    Visualize { text: String },
+}
+
+/// Global handle to the active `SelectionToolbar` so `keymap.rs` only consumes `Mod+Enter`
+/// (`RiddleSelection`) when the toolbar is active and not in Ask input mode.
+pub struct ActiveToolbar(pub WeakEntity<SelectionToolbar>);
+
+impl Global for ActiveToolbar {}
+
+type EditorAction = Box<dyn Fn(&mut NoteEditor, &mut Context<NoteEditor>) + 'static>;
+type ToolbarAction = Box<dyn Fn(&mut SelectionToolbar, &mut Window, &mut Context<SelectionToolbar>) + 'static>;
+
+pub struct SelectionToolbar {
+    ask_focus: FocusHandle,
+    asking: bool,
+    question: String,
+    dismissed_sel: Option<(Pos, Pos)>,
+    pinned_range: Option<Range<Pos>>,
+    pub last_action: Option<SelectionAction>,
+}
+
+impl SelectionToolbar {
+    pub fn new(cx: &mut Context<Self>) -> Self {
+        let models = Models::get(cx).clone();
+        cx.observe(&models.session, |_, _, cx| cx.notify()).detach();
+        cx.observe(&models.layout, |_, _, cx| cx.notify()).detach();
+        cx.observe(&models.settings, |_, _, cx| cx.notify()).detach();
+        cx.observe_global::<ThemeState>(|_, cx| cx.notify()).detach();
+        Self {
+            ask_focus: cx.focus_handle(),
+            asking: false,
+            question: String::new(),
+            dismissed_sel: None,
+            pinned_range: None,
+            last_action: None,
+        }
+    }
+
+    pub fn is_asking(&self) -> bool {
+        self.asking
+    }
+
+    pub fn pinned_range(&self) -> Option<Range<Pos>> {
+        self.pinned_range.clone()
+    }
+
+    /// Whether the toolbar is currently visible for the active editor selection.
+    pub fn is_active(&self, cx: &App) -> bool {
+        self.visible_selection(cx).is_some()
+    }
+
+    /// Starts "Ask <Mind>" mode, pinning the selection highlight and focusing the question input.
+    pub fn start_ask(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some((from, to, _)) = self.visible_selection(cx) else { return };
+        self.asking = true;
+        self.question.clear();
+        self.pinned_range = Some(from..to);
+        if let Some(ed) = active_editor(cx) {
+            ed.update(cx, |e, cx| e.set_selection_pin(Some(from..to), cx));
+        }
+        window.focus(&self.ask_focus, cx);
+        cx.notify();
+    }
+
+    pub fn set_question(&mut self, q: impl Into<String>, cx: &mut Context<Self>) {
+        self.question = q.into();
+        cx.notify();
+    }
+
+    /// Hides the toolbar and clears any Ask pin. Returns `true` if it was open.
+    pub fn hide(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let was_open = self.asking || self.visible_selection(cx).is_some();
+        if let Some(ed) = active_editor(cx) {
+            let sel = ed.read(cx).state().selection;
+            let doc = &ed.read(cx).state().doc;
+            if !sel.is_empty(doc) {
+                self.dismissed_sel = Some((sel.from(doc), sel.to(doc)));
+            }
+            ed.update(cx, |e, cx| e.set_selection_pin(None, cx));
+            if self.asking {
+                let fh = ed.focus_handle(cx);
+                window.focus(&fh, cx);
+            }
+        }
+        self.asking = false;
+        self.question.clear();
+        self.pinned_range = None;
+        cx.notify();
+        was_open
+    }
+
+    /// Fires Riddle, Ask, or Visualize on the current selection. Returns `true` if fired.
+    pub fn fire(&mut self, kind: &str, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let Some((_, to, text)) = self.visible_selection(cx) else { return false };
+        let q = self.question.trim().to_string();
+        let action = match kind {
+            "visualize" => SelectionAction::Visualize { text },
+            "ask" => SelectionAction::Ask { text, question: q },
+            _ => SelectionAction::Riddle { text },
+        };
+        self.last_action = Some(action);
+        self.asking = false;
+        self.question.clear();
+        self.pinned_range = None;
+        self.dismissed_sel = None;
+        if let Some(ed) = active_editor(cx) {
+            let fh = ed.focus_handle(cx);
+            ed.update(cx, |e, cx| {
+                e.set_selection_pin(None, cx);
+                let mut tr = e.state().tr(duragon_editor::Origin::Command, e.now_ms());
+                tr.set_selection(Selection::cursor(to));
+                e.dispatch(tr, cx);
+            });
+            window.focus(&fh, cx);
+        }
+        cx.notify();
+        true
+    }
+
+    /// Computes `(from, to, text)` if the toolbar should be displayed right now.
+    fn visible_selection(&self, cx: &App) -> Option<(Pos, Pos, String)> {
+        let ed = active_editor(cx)?;
+        let ed_ref = ed.read(cx);
+        if ed_ref.is_dragging() {
+            return None;
+        }
+        let state = ed_ref.state();
+        let doc = &state.doc;
+
+        if self.asking {
+            let pin = self.pinned_range.as_ref()?;
+            let text = selected_plain_text(doc, pin.start, pin.end);
+            return Some((pin.start, pin.end, text));
+        }
+
+        let sel = state.selection;
+        if sel.is_empty(doc) {
+            return None;
+        }
+        let from = sel.from(doc);
+        let to = sel.to(doc);
+        if self.dismissed_sel == Some((from, to)) {
+            return None;
+        }
+        let resolved = doc.resolve(from).ok()?;
+        let parent = resolved.parent();
+        if !parent.is_textblock() || matches!(parent.ty(), NodeType::Title | NodeType::CodeBlock { .. }) {
+            return None;
+        }
+        let text = selected_plain_text(doc, from, to);
+        if text.trim().is_empty() {
+            return None;
+        }
+        Some((from, to, text))
+    }
+
+    fn on_ask_key_down(&mut self, e: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let key = e.keystroke.key.as_str();
+        let mods = e.keystroke.modifiers;
+        let mod_key = mods.control || mods.platform;
+        if key.eq_ignore_ascii_case("escape") {
+            cx.stop_propagation();
+            self.hide(window, cx);
+            return;
+        }
+        if key.eq_ignore_ascii_case("enter") || key.eq_ignore_ascii_case("return") {
+            cx.stop_propagation();
+            self.fire("ask", window, cx);
+            return;
+        }
+        if key.eq_ignore_ascii_case("backspace") {
+            cx.stop_propagation();
+            self.question.pop();
+            cx.notify();
+            return;
+        }
+        if !mod_key && !mods.alt {
+            if let Some(ch) = &e.keystroke.key_char {
+                if !ch.is_empty() && !ch.chars().all(char::is_control) {
+                    cx.stop_propagation();
+                    self.question.push_str(ch);
+                    cx.notify();
+                }
+            }
+        }
+    }
+}
+
+fn active_editor(cx: &App) -> Option<Entity<NoteEditor>> {
+    Models::get(cx).session.read(cx).scope()?.editor.clone()
+}
+
+fn active_mind_name(cx: &App) -> String {
+    let models = Models::get(cx);
+    let Some(scope) = models.session.read(cx).scope() else {
+        return "Duragon".to_string();
+    };
+    let rid = &scope.note.read(cx).note.riddler_id;
+    models
+        .library
+        .read(cx)
+        .minds
+        .iter()
+        .find(|m| m.id == *rid)
+        .map(|m| m.name.clone())
+        .unwrap_or_else(|| "Duragon".to_string())
+}
+
+fn selected_plain_text(doc: &duragon_editor::Node, from: Pos, to: Pos) -> String {
+    let mut out = String::new();
+    let mut first = true;
+    for (start, block) in commands::textblocks_between(doc, from, to) {
+        if !first {
+            out.push('\n');
+        }
+        first = false;
+        let mut cur = start.get() + 1;
+        for child in block.children() {
+            let next = cur + child.size();
+            if next > from.get() && cur < to.get() {
+                if let Some(t) = child.text() {
+                    let s = from.get().saturating_sub(cur) as usize;
+                    let e = (to.get().min(next) - cur) as usize;
+                    if s < e && e <= t.len() && t.is_char_boundary(s) && t.is_char_boundary(e) {
+                        out.push_str(&t[s..e]);
+                    }
+                } else if let NodeType::NoteLink { title, .. } = child.ty() {
+                    out.push_str(if title.is_empty() { "Untitled" } else { title.as_ref() });
+                } else if matches!(child.ty(), NodeType::HardBreak) {
+                    out.push('\n');
+                }
+            }
+            cur = next;
+        }
+    }
+    out
+}
+
+impl Render for SelectionToolbar {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let Some((from, to, _)) = self.visible_selection(cx) else {
+            // Reset dismissed marker once selection becomes empty or changes.
+            if self.dismissed_sel.is_some() {
+                if let Some(ed) = active_editor(cx) {
+                    let st = ed.read(cx).state();
+                    if st.selection.is_empty(&st.doc) {
+                        self.dismissed_sel = None;
+                    }
+                }
+            }
+            return div().into_any_element();
+        };
+        let Some(editor) = active_editor(cx) else {
+            return div().into_any_element();
+        };
+
+        let rects = editor.read(cx).geometry().borrow().line_rects(from..to);
+        let (Some(first_r), Some(last_r)) = (rects.first(), rects.last()) else {
+            return div().into_any_element();
+        };
+
+        let t = theme(cx);
+        let models = Models::get(cx);
+        let settings = models.settings.read(cx).value().clone();
+        let layout = models.layout.read(cx);
+        let vw = f32::from(window.viewport_size().width);
+        let page_w = layout.rendered_page_width(&settings);
+        let page_left = ((vw - page_w) * 0.5).max(0.0);
+        let room = layout.margin_width(&settings) > 0.0;
+
+        let (left, top) = if room {
+            (page_left + page_w + MARGIN_GAP, f32::from(first_r.top()))
+        } else {
+            let x = f32::from(first_r.left()).clamp(page_left, (page_left + page_w - MENU_WIDTH).max(page_left));
+            (x, f32::from(last_r.bottom()) + 10.0)
+        };
+
+        let st = editor.read(cx).state().clone();
+        let is_para = commands::is_node_active_state(&st, Kind::Paragraph, |_| true)
+            && !commands::is_node_active_state(&st, Kind::Blockquote, |_| true)
+            && !commands::is_node_active_state(&st, Kind::BulletList, |_| true)
+            && !commands::is_node_active_state(&st, Kind::OrderedList, |_| true);
+        let is_h = |lvl: u8| commands::is_node_active_state(&st, Kind::Heading, |ty| matches!(ty, NodeType::Heading(l) if l.get() == lvl));
+        let is_quote = commands::is_node_active_state(&st, Kind::Blockquote, |_| true);
+        let is_ul = commands::is_node_active_state(&st, Kind::BulletList, |_| true);
+        let is_ol = commands::is_node_active_state(&st, Kind::OrderedList, |_| true);
+        let is_code_block = commands::is_node_active_state(&st, Kind::CodeBlock, |_| true);
+
+        let is_bold = commands::is_mark_active_state(&st, &Mark::Bold);
+        let is_italic = commands::is_mark_active_state(&st, &Mark::Italic);
+        let is_underline = commands::is_mark_active_state(&st, &Mark::Underline);
+        let is_strike = commands::is_mark_active_state(&st, &Mark::Strike);
+        let is_code = commands::is_mark_active_state(&st, &Mark::Code);
+        let active_color = commands::active_text_color(&st);
+
+        let ic_btn = |id: &'static str, ico: Icon, on: bool, run: EditorAction| {
+            let ed = editor.clone();
+            let fg = if on { t.c.ink } else { t.c.graphite };
+            div()
+                .id(id)
+                .w(px(28.))
+                .h(px(28.))
+                .rounded(px(7.))
+                .flex()
+                .items_center()
+                .justify_center()
+                .cursor_pointer()
+                .text_color(fg)
+                .when(on, |d| d.bg(t.c.riddle_wash))
+                .hover(|s| s.bg(t.c.riddle_wash).text_color(t.c.ink))
+                .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                    cx.stop_propagation();
+                    ed.update(cx, |e, cx| run(e, cx));
+                })
+                .child(icon_with_stroke(ico, r(16.), Stroke::W15).text_color(fg))
+        };
+
+        let blocks_row = div()
+            .flex()
+            .justify_between()
+            .gap(px(1.))
+            .py(px(1.))
+            .child(ic_btn("sel-blk-text", Icon::Type, is_para, Box::new(|e, cx| e.apply_cmd(commands::set_paragraph(e.state(), e.now_ms()), cx))))
+            .child(ic_btn("sel-blk-h1", Icon::Heading1, is_h(1), Box::new(|e, cx| e.apply_cmd(commands::toggle_heading(e.state(), 1, e.now_ms()), cx))))
+            .child(ic_btn("sel-blk-h2", Icon::Heading2, is_h(2), Box::new(|e, cx| e.apply_cmd(commands::toggle_heading(e.state(), 2, e.now_ms()), cx))))
+            .child(ic_btn("sel-blk-h3", Icon::Heading3, is_h(3), Box::new(|e, cx| e.apply_cmd(commands::toggle_heading(e.state(), 3, e.now_ms()), cx))))
+            .child(ic_btn("sel-blk-h4", Icon::Heading4, is_h(4), Box::new(|e, cx| e.apply_cmd(commands::toggle_heading(e.state(), 4, e.now_ms()), cx))))
+            .child(ic_btn("sel-blk-quote", Icon::Quote, is_quote, Box::new(|e, cx| e.apply_cmd(commands::toggle_blockquote(e.state(), e.now_ms()), cx))))
+            .child(ic_btn("sel-blk-ul", Icon::List, is_ul, Box::new(|e, cx| e.apply_cmd(commands::toggle_list(e.state(), false, e.now_ms()), cx))))
+            .child(ic_btn("sel-blk-ol", Icon::ListOrdered, is_ol, Box::new(|e, cx| e.apply_cmd(commands::toggle_list(e.state(), true, e.now_ms()), cx))));
+
+        let marks_row = div()
+            .flex()
+            .justify_between()
+            .gap(px(1.))
+            .py(px(1.))
+            .child(ic_btn("sel-mk-bold", Icon::Bold, is_bold, Box::new(|e, cx| e.apply_cmd(commands::toggle_mark(e.state(), Mark::Bold, e.now_ms()), cx))))
+            .child(ic_btn("sel-mk-italic", Icon::Italic, is_italic, Box::new(|e, cx| e.apply_cmd(commands::toggle_mark(e.state(), Mark::Italic, e.now_ms()), cx))))
+            .child(ic_btn("sel-mk-underline", Icon::Underline, is_underline, Box::new(|e, cx| e.apply_cmd(commands::toggle_mark(e.state(), Mark::Underline, e.now_ms()), cx))))
+            .child(ic_btn("sel-mk-strike", Icon::Strikethrough, is_strike, Box::new(|e, cx| e.apply_cmd(commands::toggle_mark(e.state(), Mark::Strike, e.now_ms()), cx))))
+            .child(ic_btn("sel-mk-code", Icon::Code, is_code, Box::new(|e, cx| e.apply_cmd(commands::toggle_mark(e.state(), Mark::Code, e.now_ms()), cx))))
+            .child(ic_btn("sel-mk-codeblock", Icon::SquareCode, is_code_block, Box::new(|e, cx| e.apply_cmd(commands::toggle_code_block(e.state(), e.now_ms()), cx))));
+
+        let mut colors_row = div().flex().justify_between().gap(px(1.)).py(px(1.));
+        {
+            let ed = editor.clone();
+            let on = active_color.is_none();
+            colors_row = colors_row.child(
+                div()
+                    .id("sel-col-default")
+                    .w(px(28.))
+                    .h(px(28.))
+                    .rounded(px(7.))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .cursor_pointer()
+                    .font_family(t.font.sans)
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_size(px(15.))
+                    .text_color(t.c.ink)
+                    .when(on, |d| d.bg(t.c.riddle_wash).border_1().border_color(t.c.riddle_line))
+                    .hover(|s| s.bg(t.c.riddle_wash))
+                    .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                        cx.stop_propagation();
+                        ed.update(cx, |e, cx| {
+                            e.apply_cmd(commands::unset_mark(e.state(), Mark::TextColor(DocColor::Gray), e.now_ms()), cx);
+                        });
+                    })
+                    .child("A"),
+            );
+        }
+        for (idx, &c) in ALL_COLORS.iter().enumerate() {
+            let ed = editor.clone();
+            let on = active_color == Some(c);
+            let col = t.c.text(text_color_of(c));
+            colors_row = colors_row.child(
+                div()
+                    .id(("sel-col", idx))
+                    .w(px(28.))
+                    .h(px(28.))
+                    .rounded(px(7.))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .cursor_pointer()
+                    .font_family(t.font.sans)
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_size(px(15.))
+                    .text_color(col)
+                    .when(on, |d| d.bg(t.c.riddle_wash).border_1().border_color(t.c.riddle_line))
+                    .hover(|s| s.bg(t.c.riddle_wash))
+                    .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                        cx.stop_propagation();
+                        ed.update(cx, |e, cx| {
+                            e.apply_cmd(commands::set_mark(e.state(), Mark::TextColor(c), e.now_ms()), cx);
+                        });
+                    })
+                    .child("A"),
+            );
+        }
+
+        let mind = active_mind_name(cx);
+        let riddle_kbd = models.keymap.read(cx).label_for(AppAction::RiddleSelection);
+
+        let bottom: AnyElement = if self.asking {
+            let placeholder = format!("Ask {mind} about this\u{2026}");
+            div()
+                .id("sel-ask-input")
+                .track_focus(&self.ask_focus)
+                .on_key_down(cx.listener(Self::on_ask_key_down))
+                .on_mouse_down(MouseButton::Left, cx.listener(|this, _, window, cx| {
+                    cx.stop_propagation();
+                    window.focus(&this.ask_focus, cx);
+                }))
+                .w_full()
+                .p(px(8.))
+                .font_family(t.font.voice)
+                .text_size(px(16.))
+                .line_height(relative(1.3))
+                .child(if self.question.is_empty() {
+                    div().text_color(t.c.faint).child(placeholder)
+                } else {
+                    div().text_color(t.c.riddle).child(self.question.clone())
+                })
+                .into_any_element()
+        } else {
+            let action_row = |id: &'static str, label: String, sub: String, handler: ToolbarAction| {
+                div()
+                    .id(id)
+                    .w_full()
+                    .px(px(8.))
+                    .py(px(7.))
+                    .rounded(px(7.))
+                    .flex()
+                    .items_baseline()
+                    .justify_between()
+                    .line_height(relative(1.3))
+                    .cursor_pointer()
+                    .hover(|s| s.bg(t.c.riddle_wash))
+                    .on_mouse_down(MouseButton::Left, cx.listener(move |this, _, window, cx| {
+                        cx.stop_propagation();
+                        handler(this, window, cx);
+                    }))
+                    .child(div().font_family(t.font.voice).text_size(px(16.)).text_color(t.c.riddle).child(label))
+                    .child(div().font_family(t.font.sans).text_size(px(12.)).text_color(t.c.faint).child(sub))
+            };
+            div()
+                .flex()
+                .flex_col()
+                .child(action_row(
+                    "sel-act-riddle",
+                    format!("{mind} this"),
+                    riddle_kbd,
+                    Box::new(|this, window, cx| {
+                        this.fire("riddle", window, cx);
+                    }),
+                ))
+                .child(action_row(
+                    "sel-act-ask",
+                    format!("Ask {mind}"),
+                    "Your own question".to_string(),
+                    Box::new(|this, window, cx| {
+                        this.start_ask(window, cx);
+                    }),
+                ))
+                .child(action_row(
+                    "sel-act-visualize",
+                    "Visualize".to_string(),
+                    "See it drawn out".to_string(),
+                    Box::new(|this, window, cx| {
+                        this.fire("visualize", window, cx);
+                    }),
+                ))
+                .into_any_element()
+        };
+
+        div()
+            .id("selection-toolbar")
+            .absolute()
+            .left(px(left))
+            .top(px(top))
+            .w(px(MENU_WIDTH))
+            .p(px(6.))
+            .border_1()
+            .border_color(t.c.rule)
+            .rounded(px(12.))
+            .bg(t.c.paper)
+            .shadow(shadows(&t.shadow.lift))
+            .font_family(t.font.sans)
+            .text_size(px(14.))
+            .line_height(relative(1.3))
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .child(blocks_row)
+            .child(marks_row)
+            .child(colors_row)
+            .child(div().h(px(1.)).mx(px(4.)).my(px(5.)).bg(t.c.rule))
+            .child(bottom)
+            .into_any_element()
+    }
+}

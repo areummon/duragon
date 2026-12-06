@@ -515,6 +515,50 @@ pub fn set_mark(state: &EditorState, mark: Mark, time_ms: u64) -> Cmd {
     run(state, Origin::Command, time_ms, |tr| set_mark_cmd(tr, &mark))
 }
 
+/// Tiptap's `unsetMark`: removes every mark of `mark`'s type over the selection and stored marks.
+pub fn unset_mark(state: &EditorState, mark: Mark, time_ms: u64) -> Cmd {
+    run(state, Origin::Command, time_ms, |tr| unset_mark_cmd(tr, &mark))
+}
+
+/// Updates a `CodeBlock`'s `language` attribute at `block_pos` via a transaction.
+pub fn set_code_block_language(
+    state: &EditorState,
+    block_pos: Pos,
+    language: Option<std::sync::Arc<str>>,
+    time_ms: u64,
+) -> Cmd {
+    run(state, Origin::Command, time_ms, |tr| {
+        let Some(node) = tr.doc().node_at(block_pos) else {
+            return false;
+        };
+        if !matches!(node.ty(), NodeType::CodeBlock { .. }) {
+            return false;
+        }
+        tr.set_node_markup(block_pos, Some(NodeType::CodeBlock { language }), None).is_ok()
+    })
+}
+
+/// Returns whether `mark` is currently active on `state`'s selection (matching `editor.isActive`).
+pub fn is_mark_active_state(state: &EditorState, mark: &Mark) -> bool {
+    let tr = state.tr(Origin::Command, 0);
+    is_mark_active(&tr, mark)
+}
+
+/// Returns the active `TextColor` on `state`'s selection, if any.
+pub fn active_text_color(state: &EditorState) -> Option<crate::schema::TextColor> {
+    let tr = state.tr(Origin::Command, 0);
+    match mark_attrs_of_type(&tr, &Mark::TextColor(crate::schema::TextColor::Gray)) {
+        Some(Mark::TextColor(c)) => Some(c),
+        _ => None,
+    }
+}
+
+/// Returns whether a node matching `kind` + `attrs_match` is active on `state`'s selection.
+pub fn is_node_active_state(state: &EditorState, kind: Kind, attrs_match: impl Fn(&NodeType) -> bool) -> bool {
+    let tr = state.tr(Origin::Command, 0);
+    is_node_active(&tr, kind, attrs_match)
+}
+
 // ----- block types -----
 
 /// Tiptap's `isNodeActive` with an attrs filter on the node type.

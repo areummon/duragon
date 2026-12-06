@@ -210,6 +210,36 @@ fn every_default_keybinding_dispatches_its_action() {
         .expect("clear layers");
         h.settle();
 
+        if action == AppAction::RiddleSelection {
+            // RiddleSelection (Mod+Enter) is only consumed when the selection toolbar is active
+            // over a non-empty body selection (spec 4.11 / E5).
+            h.cx.update_window(h.window, |_, _, cx| {
+                let ed = Models::get(cx)
+                    .session
+                    .read(cx)
+                    .scope()
+                    .and_then(|s| s.editor.clone())
+                    .expect("editor");
+                ed.update(cx, |e, cx| {
+                    let title_size = e.state().doc.children()[0].size();
+                    let start = duragon_editor::Pos::new(title_size + 1);
+                    let mut tr = e.state().tr(duragon_editor::Origin::Command, e.now_ms());
+                    tr.set_selection(duragon_editor::Selection::cursor(start));
+                    e.dispatch(tr, cx);
+                    let cmd = duragon_editor::commands::insert_text(e.state(), "hello", e.now_ms());
+                    e.apply_cmd(cmd, cx);
+                    let mut tr = e.state().tr(duragon_editor::Origin::Command, e.now_ms());
+                    tr.set_selection(duragon_editor::Selection::new(
+                        start,
+                        duragon_editor::Pos::new(start.get() + 5),
+                    ));
+                    e.dispatch(tr, cx);
+                });
+            })
+            .expect("select body text");
+            h.draw();
+        }
+
         dispatch_ks(&mut h, ctrl, shift, key);
         let snap = h.snapshot();
         assert_eq!(

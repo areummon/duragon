@@ -8,11 +8,14 @@ use std::ops::Range;
 use std::rc::Rc;
 use std::sync::Arc;
 
+use duragon_editor::math::{scan_block, MathRange};
 use duragon_editor::{BlockKey, Mark, Node, NodeType, Pos, TextColor as DocColor};
 use gpui_kit::base::text::editor_host::{BlockNode, InlineNode, Paragraph, TextMark};
-use gpui_kit::Hsla;
+use gpui_kit::base::text::MarkdownNode;
+use gpui_kit::{Hsla, Rgba};
 
 use super::leafmap::{LeafMap, LeafMapBuilder};
+use super::math::{math_font_size, render_math, RenderedMath, MATH_NODE_NAME};
 use crate::theme::{TextColor, Theme};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -22,11 +25,23 @@ pub enum TextRole {
     Heading(u8),
 }
 
-/// Our layout of one block. Children are in document order.
+/// A rendered math atom inside a text leaf (relative to its top-level block).
 #[derive(Clone, Debug)]
+pub struct MathAtom {
+    pub from: Pos,
+    pub to: Pos,
+    pub open_len: u32,
+    pub tex: Arc<str>,
+    pub display: bool,
+    pub whole_block: bool,
+}
+
+/// Our layout of one block. Children are in document order.
+#[derive(Clone)]
 pub enum Container {
     Text { leaf: usize, role: TextRole },
-    Code { leaf: usize, language: Option<Arc<str>> },
+    MathBlock { leaf: usize, from: Pos, open_len: u32, rendered: Arc<RenderedMath> },
+    Code { leaf: usize, language: Option<Arc<str>>, rel_pos: u32 },
     Quote(Vec<Container>),
     List { start: Option<u32>, items: Vec<Vec<Container>> },
     Rule,
@@ -58,6 +73,8 @@ pub struct Leaf {
     pub font: &'static str,
     pub font_size: f32,
     pub role: TextRole,
+    /// Rendered inline math atoms in this leaf (relative to top-level block).
+    pub math_atoms: Vec<MathAtom>,
 }
 
 pub struct Projected {
@@ -237,6 +254,174 @@ pub const TITLE_SIZE: f32 = 39.0;
 struct Projector<'a> {
     style: &'a Style,
     leaves: Vec<Leaf>,
+    /// Selection endpoints `(anchor, head)` relative to the top-level block, or `None`.
+    sel_rel: Option<(i64, i64)>,
+}
+
+fn sel_touches(sel_rel: Option<(i64, i64)>, from: u32, to: u32) -> bool {
+    let Some((a, h)) = sel_rel else { return false };
+    let (f, t) = (i64::from(from), i64::from(to));
+    (a >= f && a <= t) || (h >= f && h <= t)
+}
+
+/// Computes a bitmask of which math ranges in `node` are touched by `sel_rel`, for cache keying.
+fn math_touched_mask(node: &Node, rel: u32, sel_rel: Option<(i64, i64)>, bit: &mut u32, mask: &mut u64) {
+    if node.is_textblock() {
+        for m in scan_block(node, Pos::new(rel + 1)) {
+            if sel_touches(sel_rel, m.from.get(), m.to.get()) {
+                *mask |= 1u64.wrapping_shl(*bit & 63);
+            }
+            *bit += 1;
+        }
+        return;
+    }
+    let mut at = rel + 1;
+    for c in node.children() {
+        math_touched_mask(c, at, sel_rel, bit, mask);
+        at += c.size();
+    }
+}
+
+/// Builds a `Paragraph`, `Flat`, and `MathAtom` list for a textblock with one or more untouched
+/// inline/display math ranges. Invalid LaTeX renders as red raw source text instead of panicking.
+fn build_math_textblock(
+    block: &Node,
+    start: Pos,
+    key: u64,
+    ranges: &[MathRange],
+    sel_rel: Option<(i64, i64)>,
+    font_size: f32,
+    ink: Rgba,
+) -> (Flat, BlockNode, Vec<MathAtom>) {
+    let mut text = String::new();
+    let mut runs: Vec<Run> = Vec::new();
+    let mut map = LeafMapBuilder::new(start);
+    let mut p = Paragraph::default().with_leaf_key(key);
+    let mut atoms = Vec::new();
+
+    // Active (untouched) math ranges with relative offsets inside block content (0..content_size).
+    let active: Vec<&MathRange> = ranges
+        .iter()
+        .filter(|m| !sel_touches(sel_rel, m.from.get(), m.to.get()))
+        .collect();
+
+    let push_text = |text: &mut String, runs: &mut Vec<Run>, p: &mut Paragraph, map: &mut LeafMapBuilder, piece: &str, style: RunStyle| {
+        if piece.is_empty() {
+            return;
+        }
+        let from = text.len();
+        text.push_str(piece);
+        match runs.last_mut() {
+            Some(last) if last.style == style && last.bytes.end == from => last.bytes.end = text.len(),
+            _ => runs.push(Run { bytes: from..text.len(), style: style.clone() }),
+        }
+        let m = TextMark {
+            bold: style.bold,
+            italic: style.italic,
+            strikethrough: style.strike,
+            code: style.code,
+            ..Default::default()
+        };
+        p.push(InlineNode::new(piece.to_string()).marks(vec![(0..piece.len(), m)]));
+        map.text(piece.len());
+    };
+
+    let msize = math_font_size(font_size);
+    let mut cur_pos = start.get();
+    let mut next_math = 0usize;
+
+    for child in block.children() {
+        let child_start = cur_pos;
+        let child_end = child_start + child.size();
+        match child.ty() {
+            NodeType::Text => {
+                let s = child.text().unwrap_or("");
+                let st = style_of(child);
+                let mut offset = 0usize;
+                while offset < s.len() {
+                    let abs = child_start + offset as u32;
+                    // Advance next_math past any ranges that ended at or before abs.
+                    while next_math < active.len() && active[next_math].to.get() <= abs {
+                        next_math += 1;
+                    }
+                    if let Some(mr) = active.get(next_math) {
+                        if mr.from.get() == abs {
+                            // Emit math atom or red error fallback.
+                            match render_math(&mr.tex, mr.display, msize, ink) {
+                                Ok(rendered) => {
+                                    let doc_len = mr.to.get() - mr.from.get();
+                                    let from_b = text.len();
+                                    text.push('\u{FFFC}');
+                                    runs.push(Run { bytes: from_b..text.len(), style: RunStyle::default() });
+                                    p.push(InlineNode::custom(MarkdownNode::new(MATH_NODE_NAME, rendered)));
+                                    map.opaque(doc_len, '\u{FFFC}'.len_utf8());
+                                    atoms.push(MathAtom {
+                                        from: mr.from,
+                                        to: mr.to,
+                                        open_len: mr.open_len,
+                                        tex: mr.tex.clone(),
+                                        display: mr.display,
+                                        whole_block: mr.whole_block,
+                                    });
+                                }
+                                Err(_) => {
+                                    let end_in_child = (mr.to.get().min(child_end) - child_start) as usize;
+                                    let err_style = RunStyle { color: Some(DocColor::Red), ..st.clone() };
+                                    push_text(&mut text, &mut runs, &mut p, &mut map, &s[offset..end_in_child], err_style);
+                                }
+                            }
+                            let advance = (mr.to.get().min(child_end) - child_start) as usize;
+                            offset = advance;
+                            continue;
+                        }
+                        if mr.from.get() > abs && mr.from.get() < child_end {
+                            let end_in_child = (mr.from.get() - child_start) as usize;
+                            push_text(&mut text, &mut runs, &mut p, &mut map, &s[offset..end_in_child], st.clone());
+                            offset = end_in_child;
+                            continue;
+                        }
+                        if mr.from.get() < abs && mr.to.get() > abs {
+                            // Continuation of a multi-node math span (already emitted at mr.from, or error).
+                            let end_in_child = (mr.to.get().min(child_end) - child_start) as usize;
+                            if atoms.last().is_none_or(|a| a.to != mr.to) {
+                                let err_style = RunStyle { color: Some(DocColor::Red), ..st.clone() };
+                                push_text(&mut text, &mut runs, &mut p, &mut map, &s[offset..end_in_child], err_style);
+                            }
+                            offset = end_in_child;
+                            continue;
+                        }
+                    }
+                    push_text(&mut text, &mut runs, &mut p, &mut map, &s[offset..], st.clone());
+                    offset = s.len();
+                }
+            }
+            NodeType::HardBreak => {
+                // Skip if inside an already-emitted math atom.
+                let inside = atoms.iter().any(|a| child_start >= a.from.get() && child_start < a.to.get());
+                if !inside {
+                    push_text(&mut text, &mut runs, &mut p, &mut map, "\n", RunStyle::default());
+                }
+            }
+            NodeType::NoteLink { title, .. } => {
+                let display = if title.is_empty() { "Untitled" } else { title.as_ref() };
+                let from_b = text.len();
+                text.push_str(display);
+                runs.push(Run { bytes: from_b..text.len(), style: RunStyle { link: true, ..Default::default() } });
+                p.push(InlineNode::new(display.to_string()));
+                map.opaque(1, display.len());
+            }
+            _ => {
+                let from_b = text.len();
+                text.push('\u{FFFC}');
+                runs.push(Run { bytes: from_b..text.len(), style: RunStyle::default() });
+                p.push(InlineNode::new("\u{FFFC}".to_string()));
+                map.opaque(child.size(), '\u{FFFC}'.len_utf8());
+            }
+        }
+        cur_pos = child_end;
+    }
+
+    (Flat { text, runs, map: map.finish() }, BlockNode::Paragraph(p), atoms)
 }
 
 /// Expands tabs in a code block to the next even column (`tab-size: 2`), recording each tab as an
@@ -281,35 +466,76 @@ pub fn expand_tabs(raw: &str, start: Pos) -> (String, LeafMap, Vec<usize>) {
 }
 
 impl Projector<'_> {
-    fn textblock(&mut self, node: &Node, rel: u32, base: Hsla) -> Container {
+    fn textblock(&mut self, node: &Node, rel: u32, base: Hsla, ink: Rgba) -> Container {
         let t = &*self.style.theme;
         let size = self.style.size();
-        let flat = flatten(node, Pos::new(rel + 1));
+        let start = Pos::new(rel + 1);
         let key = node.key().get();
         let (role, font) = match node.ty() {
             NodeType::Title => (TextRole::Title, t.font.sans),
             NodeType::Heading(level) => (TextRole::Heading(level.get()), t.font.sans),
             _ => (TextRole::Paragraph, t.font.sans),
         };
-        let foreground = foreground_of(&flat, t, base);
-        let underlines = underlines_of(&flat, t, base);
         let font_size = match role {
             TextRole::Paragraph => size,
             TextRole::Title => TITLE_SIZE,
             TextRole::Heading(level) => heading_metrics(level).0 * size,
         };
-        let node = paragraph_node(&flat, key);
+
+        let math_ranges = scan_block(node, start);
+        // Whole-block display math: render as centered MathBlock when selection does not touch it.
+        if math_ranges.len() == 1 && math_ranges[0].whole_block && !sel_touches(self.sel_rel, math_ranges[0].from.get(), math_ranges[0].to.get()) {
+            let mr = &math_ranges[0];
+            if let Ok(rendered) = render_math(&mr.tex, true, math_font_size(font_size), ink) {
+                let mut map = LeafMapBuilder::new(start);
+                map.hidden(node.content_size());
+                let leaf = self.leaves.len();
+                self.leaves.push(Leaf {
+                    key,
+                    text: Arc::from(""),
+                    node: BlockNode::Paragraph(Paragraph::default().with_leaf_key(key)),
+                    map: map.finish(),
+                    foreground: Vec::new(),
+                    underlines: Vec::new(),
+                    font,
+                    font_size,
+                    role,
+                    math_atoms: vec![MathAtom {
+                        from: mr.from,
+                        to: mr.to,
+                        open_len: mr.open_len,
+                        tex: mr.tex.clone(),
+                        display: true,
+                        whole_block: true,
+                    }],
+                });
+                return Container::MathBlock { leaf, from: mr.from, open_len: mr.open_len, rendered };
+            }
+        }
+
+        let has_untouched_math = math_ranges.iter().any(|m| !sel_touches(self.sel_rel, m.from.get(), m.to.get()));
+        let (flat, block_node, math_atoms) = if has_untouched_math {
+            build_math_textblock(node, start, key, &math_ranges, self.sel_rel, font_size, ink)
+        } else {
+            let flat = flatten(node, start);
+            let block_node = paragraph_node(&flat, key);
+            (flat, block_node, Vec::new())
+        };
+
+        let foreground = foreground_of(&flat, t, base);
+        let underlines = underlines_of(&flat, t, base);
         let leaf = self.leaves.len();
         self.leaves.push(Leaf {
             key,
             text: flat.text.into(),
-            node,
+            node: block_node,
             map: flat.map,
             foreground,
             underlines,
             font,
             font_size,
             role,
+            math_atoms,
         });
         Container::Text { leaf, role }
     }
@@ -353,38 +579,39 @@ impl Projector<'_> {
             font: t.font.mono,
             font_size: size,
             role: TextRole::Paragraph,
+            math_atoms: Vec::new(),
         });
-        Container::Code { leaf, language }
+        Container::Code { leaf, language, rel_pos: rel }
     }
 
-    fn block(&mut self, node: &Node, rel: u32, base: Hsla) -> Container {
+    fn block(&mut self, node: &Node, rel: u32, base: Hsla, ink: Rgba) -> Container {
         let t = &*self.style.theme;
         match node.ty() {
-            NodeType::Title | NodeType::Paragraph | NodeType::Heading(_) => self.textblock(node, rel, base),
+            NodeType::Title | NodeType::Paragraph | NodeType::Heading(_) => self.textblock(node, rel, base, ink),
             NodeType::CodeBlock { language } => self.code(node, rel, language.clone()),
             NodeType::HorizontalRule => Container::Rule,
-            NodeType::Blockquote => Container::Quote(self.children(node, rel, t.c.graphite.into())),
-            NodeType::BulletList => Container::List { start: None, items: self.items(node, rel, base) },
-            NodeType::OrderedList { start, .. } => Container::List { start: Some(*start), items: self.items(node, rel, base) },
+            NodeType::Blockquote => Container::Quote(self.children(node, rel, t.c.graphite.into(), t.c.graphite)),
+            NodeType::BulletList => Container::List { start: None, items: self.items(node, rel, base, ink) },
+            NodeType::OrderedList { start, .. } => Container::List { start: Some(*start), items: self.items(node, rel, base, ink) },
             _ => Container::Unknown,
         }
     }
 
-    fn children(&mut self, node: &Node, rel: u32, base: Hsla) -> Vec<Container> {
+    fn children(&mut self, node: &Node, rel: u32, base: Hsla, ink: Rgba) -> Vec<Container> {
         let mut at = rel + 1;
         let mut out = Vec::new();
         for c in node.children() {
-            out.push(self.block(c, at, base));
+            out.push(self.block(c, at, base, ink));
             at += c.size();
         }
         out
     }
 
-    fn items(&mut self, list: &Node, rel: u32, base: Hsla) -> Vec<Vec<Container>> {
+    fn items(&mut self, list: &Node, rel: u32, base: Hsla, ink: Rgba) -> Vec<Vec<Container>> {
         let mut at = rel + 1;
         let mut out = Vec::new();
         for item in list.children() {
-            out.push(self.children(item, at, base));
+            out.push(self.children(item, at, base, ink));
             at += item.size();
         }
         out
@@ -393,30 +620,51 @@ impl Projector<'_> {
 
 /// Projects one top-level block. `rel` is 0: the block's own position is the origin.
 pub fn project(block: &Node, style: &Style) -> Projected {
-    let base: Hsla = style.theme.c.ink.into();
-    let mut p = Projector { style, leaves: Vec::new() };
-    let tree = p.block(block, 0, base);
+    project_with_selection(block, style, None)
+}
+
+/// Projects one top-level block with optional relative selection endpoints `(anchor, head)` for math preview.
+pub fn project_with_selection(block: &Node, style: &Style, sel_rel: Option<(i64, i64)>) -> Projected {
+    let ink = style.theme.c.ink;
+    let base: Hsla = ink.into();
+    let mut p = Projector { style, leaves: Vec::new(), sel_rel };
+    let tree = p.block(block, 0, base, ink);
     Projected { tree, leaves: p.leaves }
 }
 
-/// Projected blocks by identity. A hit needs the same node and the same theme.
+/// Projected blocks by identity. A hit needs the same node, theme, and touched-math mask.
 #[derive(Default)]
 pub struct Projection {
-    cache: HashMap<BlockKey, (Node, Arc<Theme>, Rc<Projected>)>,
+    cache: HashMap<BlockKey, (Node, Arc<Theme>, u64, Rc<Projected>)>,
     /// How many blocks the last `get` calls projected, for tests.
     pub projected: usize,
 }
 
 impl Projection {
     pub fn get(&mut self, block: &Node, style: &Style) -> Rc<Projected> {
-        if let Some((node, theme, p)) = self.cache.get(&block.key()) {
-            if (node.ptr_eq(block) || node == block) && Arc::ptr_eq(theme, &style.theme) {
+        self.get_with_selection(block, Pos::new(0), None, style)
+    }
+
+    pub fn get_with_selection(
+        &mut self,
+        block: &Node,
+        origin: Pos,
+        selection: Option<(Pos, Pos)>,
+        style: &Style,
+    ) -> Rc<Projected> {
+        let sel_rel = selection.map(|(a, h)| (i64::from(a.get()) - i64::from(origin.get()), i64::from(h.get()) - i64::from(origin.get())));
+        let (mut bit, mut mask) = (0u32, 0u64);
+        if sel_rel.is_some() {
+            math_touched_mask(block, 0, sel_rel, &mut bit, &mut mask);
+        }
+        if let Some((node, theme, cached_mask, p)) = self.cache.get(&block.key()) {
+            if (node.ptr_eq(block) || node == block) && Arc::ptr_eq(theme, &style.theme) && *cached_mask == mask {
                 return p.clone();
             }
         }
         self.projected += 1;
-        let p = Rc::new(project(block, style));
-        self.cache.insert(block.key(), (block.clone(), style.theme.clone(), p.clone()));
+        let p = Rc::new(project_with_selection(block, style, sel_rel));
+        self.cache.insert(block.key(), (block.clone(), style.theme.clone(), mask, p.clone()));
         p
     }
 

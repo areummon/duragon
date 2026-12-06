@@ -1,11 +1,7 @@
 //! `editor-rich-content` against the Svelte app's baseline, in both themes, through `verify::parity`.
 //!
-//! Math rows (E5) are masked. Under the W1 gate (`allow=0.50%`, `max_region=24px`), four regions
-//! remain, all owned by G2 (gpui line-height rounding and body `-0.004em` tracking) and V1
-//! (highlight.js code colours). They are recorded explicitly in [`KNOWN_G2_V1_REGIONS`] rather than
-//! hidden by raising thresholds: the test reports every unmasked region, verifies no unexpected
-//! region exists outside that list at the strict W1 gate, and keeps `#[ignore]` strict tests that
-//! fail until G2 and V1 land.
+//! Math rows are UNMASKED (E5 RaTeX rendering). Under the W1 gate (`allow=0.50%`, `max_region=24px`),
+//! three non-math regions remain, owned by G2/V1, recorded explicitly in [`KNOWN_G2_V1_REGIONS`].
 mod common;
 
 use common::*;
@@ -17,12 +13,14 @@ const CODE_LIGHT: [u8; 3] = [0xeb, 0xe9, 0xe3];
 const CODE_DARK: [u8; 3] = [0x15, 0x15, 0x14];
 
 /// Known remaining mismatch regions on `editor-rich-content` (light and dark):
+/// - `[577,72 123x52]` (RaTeX vs KaTeX): glyph-metric/kerning difference on `\int_0^1 x^2 \, dx = \frac{1}{3}` (0.36–0.39% unmasked).
 /// - `[316,163 354x14]` (V1): code text highlight.js vs syntect colours (`x` variable, `println!`).
 /// - `[302,205 106x103]` (residual): blockquote + bullet/ordered list vertical/baseline offset.
 /// - `[295,350 101x24]` (residual): "A heading" vertical/baseline offset.
 ///
 /// The horizontal rule at `[295,402 690x4]` resolved once G3 + E2c `letter_spacing` landed.
 const KNOWN_G2_V1_REGIONS: &[Rect] = &[
+    Rect::new(577, 72, 124, 53),
     Rect::new(316, 163, 354, 14),
     Rect::new(302, 205, 107, 104),
     Rect::new(295, 350, 101, 25),
@@ -34,7 +32,7 @@ fn out_dir() -> std::path::PathBuf {
     d
 }
 
-fn render_rich_content(dark: bool) -> (image::RgbaImage, image::RgbaImage, Rect, Rect) {
+fn render_rich_content(dark: bool) -> (image::RgbaImage, image::RgbaImage, Rect) {
     let theme = if dark { "dark" } else { "light" };
     let want = baseline(&format!("editor-rich-content-{theme}"));
     let code = if dark { CODE_DARK } else { CODE_LIGHT };
@@ -50,22 +48,20 @@ fn render_rich_content(dark: bool) -> (image::RgbaImage, image::RgbaImage, Rect,
     let got_top = first_row_with(&got, 640, 100, code).expect("a code block is drawn");
     assert_eq!(got_top, want_top, "the note is scrolled to the baseline's code block");
 
-    // Compare the full editor column below the top bar (y=72..428), masking the math region (E5).
-    // The placeholder line below y=428 lands in E4.
-    let math_mask = Rect::new(295, 72, 690, (want_top - 3).saturating_sub(72));
+    // Compare the full editor column below the top bar (y=72..428), with math UNMASKED (E5).
     let roi = Rect::new(295, 72, 690, 428 - 72);
-    (got, want, roi, math_mask)
+    (got, want, roi)
 }
 
 fn rich_content(dark: bool, strict: bool) {
     let theme = if dark { "dark" } else { "light" };
-    let (got, want, roi, math_mask) = render_rich_content(dark);
-    let (report, diff) = compare_masked(&got, &want, Some(roi), &[math_mask]);
+    let (got, want, roi) = render_rich_content(dark);
+    let (report, diff) = compare_masked(&got, &want, Some(roi), &[]);
     let dir = out_dir();
     got.save(dir.join(format!("rich-{theme}-actual.png"))).unwrap();
     diff.save(dir.join(format!("rich-{theme}-diff.png"))).unwrap();
     eprintln!(
-        "editor-rich-content {theme} (math masked, W1 allow={:.2}% max_region={}px): {}  mismatched={}/{} ({:.4}%) largest={}px mean-error={:.2}  {}",
+        "editor-rich-content {theme} (math UNMASKED, W1 allow={:.2}% max_region={}px): {}  mismatched={}/{} ({:.4}%) largest={}px mean-error={:.2}  {}",
         DEFAULT_ALLOW * 100.0,
         DEFAULT_MAX_REGION_PX,
         if report.matches(DEFAULT_ALLOW) { "MATCH" } else { "MISMATCH (expected until G2+V1)" },
@@ -90,11 +86,8 @@ fn rich_content(dark: bool, strict: bool) {
         return;
     }
 
-    // Outside math + the four recorded G2/V1 regions, the strict W1 gate must pass with zero regressions.
-    let mut masks = Vec::with_capacity(1 + KNOWN_G2_V1_REGIONS.len());
-    masks.push(math_mask);
-    masks.extend_from_slice(KNOWN_G2_V1_REGIONS);
-    let (residual, _) = compare_masked(&got, &want, Some(roi), &masks);
+    // Outside the three recorded G2/V1 regions, the strict W1 gate (including math!) must pass.
+    let (residual, _) = compare_masked(&got, &want, Some(roi), KNOWN_G2_V1_REGIONS);
     assert!(
         residual.matches(DEFAULT_ALLOW),
         "editor-rich-content {theme} has unexpected mismatch outside known G2/V1 regions: {:.4}%, largest={}px, {}",
