@@ -225,6 +225,14 @@ fn is_function_key(key: &str) -> bool {
     key.strip_prefix('f').and_then(|n| n.parse::<u8>().ok()).is_some_and(|n| (1..=12).contains(&n))
 }
 
+/// Returns true when a keystroke's key name is a bare modifier key (ignored while rebinding).
+pub fn is_modifier_only_key(key: &str) -> bool {
+    matches!(
+        key.to_ascii_lowercase().as_str(),
+        "control" | "ctrl" | "shift" | "alt" | "option" | "meta" | "super" | "command" | "cmd" | "platform" | "os"
+    )
+}
+
 #[derive(Clone, Copy, Debug)]
 pub struct DispatchedAction(pub AppAction);
 
@@ -232,6 +240,7 @@ pub struct DispatchedAction(pub AppAction);
 pub struct Keymap {
     overrides: BTreeMap<AppAction, Chord>,
     last_dispatched: Option<AppAction>,
+    capturing: bool,
 }
 
 impl EventEmitter<DispatchedAction> for Keymap {}
@@ -315,11 +324,30 @@ impl Keymap {
         self.last_dispatched
     }
 
+    pub fn is_overridden(&self, action: AppAction) -> bool {
+        self.overrides.contains_key(&action)
+    }
+
+    pub fn has_any_override(&self) -> bool {
+        !self.overrides.is_empty()
+    }
+
+    pub fn set_capturing(&mut self, capturing: bool) {
+        self.capturing = capturing;
+    }
+
+    pub fn is_capturing(&self) -> bool {
+        self.capturing
+    }
+
     fn persist(&self, cx: &App) {
         let path = cx.global::<crate::services::Services>().dirs.keymap();
         if self.overrides.is_empty() {
             let _ = std::fs::remove_file(path);
             return;
+        }
+        if let Some(parent) = path.parent() {
+            let _ = std::fs::create_dir_all(parent);
         }
         let serialized: BTreeMap<&str, String> = self.overrides.iter().map(|(a, c)| (a.id(), c.canonical())).collect();
         if let Ok(json) = serde_json::to_string_pretty(&serialized) {
@@ -346,6 +374,9 @@ pub fn install(cx: &mut App) {
         }
         let models = Models::get(cx).clone();
         if !models.session.read(cx).ready() {
+            return;
+        }
+        if models.keymap.read(cx).is_capturing() {
             return;
         }
         let Some(action) = models.keymap.read(cx).match_keystroke(&event.keystroke) else {

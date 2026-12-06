@@ -51,6 +51,22 @@ pub enum TestId {
     HistoryDialog,
     HistoryRevision(String),
     HistoryRestore,
+    /// P6: Tell card, Brief bar, Mind dialog, Customize dialog.
+    TellCard,
+    TellInput,
+    TellCancel,
+    TellSave,
+    BriefBar,
+    MindDialog,
+    MindPreset(String),
+    MindSave,
+    MindCancel,
+    MindDelete,
+    CustomizeDialog,
+    CustomizeNav(String),
+    KeyboardRebind(String),
+    KeyboardReset(String),
+    KeyboardResetAll,
 }
 
 impl TestId {

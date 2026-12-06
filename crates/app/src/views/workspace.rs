@@ -1,22 +1,46 @@
 //! The root app shell (`src/App.svelte`, spec 4.1).
 //!
 //! Composes Page, Vim pill placeholder, "Hold Alt to speak" hint placeholder, Sidebar, TopBar,
-//! page-width drag cursor cover, and Toast in spec 4 Z-order. Handles bubble-phase Escape so local
-//! fields/drag/popovers take Escape before `Layers::close_top`.
+//! modals (Palette, Trash, History, Customize, MindDialog), page-width drag cursor cover,
+//! Toast, and the G1 exact theme cross-fade overlay in spec 4 Z-order.
+use std::sync::Arc;
+use std::time::Instant;
+
 use gpui_kit::*;
 
 use crate::motion::{tokens, transition_visual, Visual};
 use crate::state::Models;
-use crate::theme::{theme, ThemeState};
+use crate::theme::{theme, ThemeState, SWITCH_MS};
 use crate::ui;
 use crate::verify::test_id::{TestId, TestIdExt};
 
+use super::customize::CustomizeDialog;
 use super::history::HistoryDialog;
+use super::mind_dialog::MindDialog;
 use super::page::Page;
 use super::palette::CommandPalette;
 use super::sidebar::Sidebar;
 use super::top_bar::TopBar;
 use super::trash::TrashDialog;
+
+/// Frozen pre-switch frame for the G1 exact theme cross-fade (amendment 4 & 15, spec 1.1).
+struct ThemeCrossFade {
+    snapshot: Arc<RenderImage>,
+    started_at: Instant,
+}
+
+impl Global for ThemeCrossFade {}
+
+/// Captures the live window frame before a theme change so `Workspace` can fade it out
+/// over `SWITCH_MS` (250ms `ease_theme`) above the live new-theme tree. No-op under reduced motion.
+pub fn start_theme_cross_fade(window: &mut Window, cx: &mut App) {
+    if theme(cx).reduced_motion {
+        return;
+    }
+    if let Ok(snapshot) = window.snapshot_frame() {
+        cx.set_global(ThemeCrossFade { snapshot, started_at: Instant::now() });
+    }
+}
 
 pub struct Workspace {
     focus: FocusHandle,
@@ -26,6 +50,8 @@ pub struct Workspace {
     pub palette: Entity<CommandPalette>,
     pub trash: Entity<TrashDialog>,
     pub history: Entity<HistoryDialog>,
+    pub customize: Entity<CustomizeDialog>,
+    pub mind_dialog: Entity<MindDialog>,
     /// Last non-empty toast text & action so exit animations still show the leaving text.
     last_toast_text: String,
     last_toast_action: Option<SharedString>,
@@ -51,10 +77,12 @@ impl Workspace {
             focus,
             top_bar: cx.new(TopBar::new),
             sidebar: cx.new(Sidebar::new),
-            page: cx.new(Page::new),
+            page: cx.new(|cx| Page::new(window, cx)),
             palette: cx.new(|cx| CommandPalette::new(window, cx)),
             trash: cx.new(|cx| TrashDialog::new(window, cx)),
             history: cx.new(|cx| HistoryDialog::new(window, cx)),
+            customize: cx.new(|cx| CustomizeDialog::new(window, cx)),
+            mind_dialog: cx.new(|cx| MindDialog::new(window, cx)),
             last_toast_text: String::new(),
             last_toast_action: None,
             last_toast_seq: 0,
@@ -65,7 +93,7 @@ impl Workspace {
         self.focus.clone()
     }
 
-    /// Bubble-phase Escape: cancels active drag/popovers/confirmations before popping `Layers`.
+    /// Bubble-phase Escape: cancels active drag/popovers/confirmations/rebinding before popping `Layers`.
     pub fn handle_escape(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         if self.sidebar.update(cx, |sb, cx| sb.cancel_drag(cx)) {
             return true;
@@ -77,6 +105,9 @@ impl Workspace {
             return true;
         }
         if self.trash.update(cx, |tr, cx| tr.handle_escape(cx)) {
+            return true;
+        }
+        if self.customize.update(cx, |c, cx| c.handle_escape(cx)) {
             return true;
         }
         Models::cloned(cx).layers.update(cx, |l, cx| l.close_top(window, cx))
@@ -220,11 +251,14 @@ impl Render for Workspace {
         // 5. TopBar (z 20, sits above sidebar's top padding so hamburger/wordmark stay visible).
         root = root.child(self.top_bar.clone());
 
-        // 6. Modals in spec 4 Z-order: Command Palette (z 50), Trash (z 55), History (z 60).
+        // 6. Modals in spec 4 Z-order: Command Palette (z 50), Trash (z 55), History (z 60),
+        //    Customize (z 70), Mind Dialog (z 75).
         root = root
             .child(self.palette.clone())
             .child(self.trash.clone())
-            .child(self.history.clone());
+            .child(self.history.clone())
+            .child(self.customize.clone())
+            .child(self.mind_dialog.clone());
 
         // 7. Page-width drag cursor cover (z 1000).
         if dragging_width {
@@ -264,6 +298,33 @@ impl Render for Workspace {
                     .bottom(px(20.))
                     .child(toast_el),
             );
+        }
+
+        // 9. G1 exact theme cross-fade overlay: frozen pre-switch frame fading out over 250ms.
+        let fade_overlay = if let Some(fade) = cx.try_global::<ThemeCrossFade>() {
+            let elapsed_ms = fade.started_at.elapsed().as_secs_f32() * 1000.0;
+            if elapsed_ms < SWITCH_MS as f32 && !t.reduced_motion {
+                let frac = (elapsed_ms / SWITCH_MS as f32).clamp(0.0, 1.0);
+                let opacity = (1.0 - tokens::THEME.ease.sample(frac)).clamp(0.0, 1.0);
+                window.request_animation_frame();
+                Some((fade.snapshot.clone(), opacity))
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+        if let Some((snap, opacity)) = fade_overlay {
+            root = root.child(
+                div()
+                    .id("theme-cross-fade-overlay")
+                    .absolute()
+                    .inset_0()
+                    .opacity(opacity)
+                    .child(img(ImageSource::Render(snap)).size_full()),
+            );
+        } else if cx.try_global::<ThemeCrossFade>().is_some() {
+            cx.remove_global::<ThemeCrossFade>();
         }
 
         root.into_any_element()
