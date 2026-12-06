@@ -30,7 +30,7 @@ impl Gallery {
                     .id(("stage-title", i))
                     .text_size(r(12.))
                     .text_color(t.c.faint)
-                    .cursor_pointer()
+                    .cursor(crate::cursors::hand())
                     .on_click(cx.listener(move |g, _, _, cx| {
                         g.open[i] = !g.open[i];
                         cx.notify();

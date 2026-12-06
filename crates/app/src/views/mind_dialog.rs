@@ -584,7 +584,7 @@ impl Render for MindDialog {
                         .px(r(14.))
                         .text_size(r(14.))
                         .text_color(del_fg)
-                        .cursor_pointer()
+                        .cursor(crate::cursors::hand())
                         .on_hover(on_del_hov)
                         .on_click(cx.listener(|this, _, window, cx| this.delete(window, cx)))
                         .child("Delete"),
@@ -610,7 +610,7 @@ impl Render for MindDialog {
                     .px(r(14.))
                     .text_size(r(14.))
                     .text_color(cancel_fg)
-                    .cursor_pointer()
+                    .cursor(crate::cursors::hand())
                     .on_hover(on_cancel_hov)
                     .on_click(cx.listener(|this, _, window, cx| this.close(window, cx)))
                     .child("Cancel"),
@@ -631,7 +631,7 @@ impl Render for MindDialog {
                 .child(save_label);
             if valid {
                 save_btn = save_btn
-                    .cursor_pointer()
+                    .cursor(crate::cursors::hand())
                     .on_click(cx.listener(|this, _, window, cx| this.save(window, cx)));
             } else {
                 save_btn = save_btn.opacity(0.35);
@@ -742,7 +742,7 @@ fn render_chip(
         .text_size(r(13.5))
         .line_height(relative(1.0))
         .text_color(fg)
-        .cursor_pointer()
+        .cursor(crate::cursors::hand())
         .on_hover(on_hover)
         .on_click(on_click)
         .child(label)

@@ -160,7 +160,7 @@ impl Render for InlineAnswerView {
                 div()
                     .id(SharedString::from(format!("inline-answer-body-{}", self.thread_id)))
                     .w_full()
-                    .cursor_pointer()
+                    .cursor(crate::cursors::hand())
                     .on_mouse_down(MouseButton::Left, move |_, window, cx| {
                         cx.stop_propagation();
                         threads_click.update(cx, |th, cx| th.open_thread_in(Some(tid_click.clone()), window, cx));
@@ -242,7 +242,7 @@ impl Render for InlineAnswerView {
                         .justify_center()
                         .text_color(if self.menu_open { t.c.ink } else { t.c.faint })
                         .when(self.menu_open, |d| d.bg(rule_50))
-                        .cursor_pointer()
+                        .cursor(crate::cursors::hand())
                         .hover(|s| s.text_color(t.c.ink).bg(rule_50))
                         .on_mouse_down(
                             MouseButton::Left,
@@ -327,7 +327,7 @@ impl Render for QMarkView {
             .items_center()
             .gap(px(2.))
             .opacity(opacity)
-            .cursor_pointer()
+            .cursor(crate::cursors::hand())
             .on_hover(on_hover)
             .on_mouse_down(MouseButton::Left, move |_, window, cx| {
                 cx.stop_propagation();

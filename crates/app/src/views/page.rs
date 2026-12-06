@@ -135,7 +135,7 @@ impl Page {
             .h(px(28.))
             .flex()
             .justify_center()
-            .cursor(CursorStyle::ResizeLeftRight)
+            .cursor(crate::cursors::col_resize())
             .on_hover(on_hover)
             .on_mouse_down(
                 MouseButton::Left,
@@ -254,7 +254,7 @@ impl Page {
                     div()
                         .id(SharedString::from(format!("backlink-{link_id}")))
                         .text_color(t.c.graphite)
-                        .cursor_pointer()
+                        .cursor(crate::cursors::hand())
                         .hover(|s| s.text_color(t.c.ink).underline())
                         .on_click(move |_, _, cx| {
                             Models::cloned(cx).session.update(cx, |s, cx| s.open_note(link_id.clone(), cx));

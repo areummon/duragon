@@ -86,7 +86,7 @@ pub fn menu_item(
         .text_size(r(14.))
         .line_height(relative(1.3))
         .text_color(t.c.ink)
-        .cursor_pointer()
+        .cursor(crate::cursors::hand())
         .on_hover(on_hover)
         .child(div().child(label.into()));
     let mut has_right = false;
@@ -263,7 +263,7 @@ pub fn toast_with_action(
             .bg(t.c.ink)
             .text_color(t.c.paper)
             .text_size(r(13.))
-            .cursor_pointer()
+            .cursor(crate::cursors::hand())
             .child(label);
         if let Some(cb) = on_action {
             pill = pill.on_click(move |e, window, cx| cb(e, window, cx));

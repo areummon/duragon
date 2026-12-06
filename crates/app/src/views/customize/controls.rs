@@ -141,7 +141,7 @@ pub fn choice_card(
         .border_color(border)
         .rounded(r(12.))
         .text_color(t.c.ink)
-        .cursor_pointer()
+        .cursor(crate::cursors::hand())
         .on_hover(on_hover)
         .on_click(on_pick);
 
@@ -274,7 +274,7 @@ pub fn ghost_pill(
     if disabled {
         btn = btn.opacity(0.4);
     } else {
-        btn = btn.cursor_pointer().on_hover(on_hover).on_click(on_click);
+        btn = btn.cursor(crate::cursors::hand()).on_hover(on_hover).on_click(on_click);
     }
     btn
 }

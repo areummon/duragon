@@ -518,7 +518,7 @@ impl Sidebar {
             .gap(px(10.))
             .text_size(px(14.))
             .text_color(fg)
-            .cursor_pointer()
+            .cursor(crate::cursors::hand())
             .on_hover(on_hover)
             .on_mouse_down(
                 MouseButton::Left,
@@ -575,7 +575,7 @@ impl Sidebar {
             .flex()
             .items_center()
             .gap(px(10.))
-            .cursor(if dragging { CursorStyle::ClosedHand } else { CursorStyle::PointingHand })
+            .cursor(if dragging { CursorStyle::ClosedHand } else { crate::cursors::hand() })
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(move |this, e: &MouseDownEvent, _, _| {
@@ -624,7 +624,7 @@ impl Sidebar {
             .items_center()
             .justify_center()
             .opacity(more_op)
-            .cursor_pointer()
+            .cursor(crate::cursors::hand())
             .on_hover(on_more_hover)
             .child(icon_with_stroke(Icon::Ellipsis, r(15.), Stroke::W15).text_color(more_fg))
             .on_mouse_down(
@@ -754,7 +754,7 @@ impl Sidebar {
                 .flex()
                 .items_center()
                 .gap(px(10.))
-                .cursor(if dragging { CursorStyle::ClosedHand } else { CursorStyle::PointingHand })
+                .cursor(if dragging { CursorStyle::ClosedHand } else { crate::cursors::hand() })
                 .on_mouse_down(
                     MouseButton::Left,
                     cx.listener(move |this, e: &MouseDownEvent, _, _| {
@@ -802,7 +802,7 @@ impl Sidebar {
                 .items_center()
                 .justify_center()
                 .opacity(more_op)
-                .cursor_pointer()
+                .cursor(crate::cursors::hand())
                 .on_hover(on_more_hover)
                 .child(
                     canvas(
@@ -901,7 +901,7 @@ impl Sidebar {
             .text_size(r(14.))
             .line_height(relative(1.3))
             .text_color(text_color)
-            .cursor_pointer()
+            .cursor(crate::cursors::hand())
             .on_hover(on_hover)
             .on_mouse_down(
                 MouseButton::Left,

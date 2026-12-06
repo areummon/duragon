@@ -38,7 +38,7 @@ pub fn render(minds: &[Riddler], t: &Theme, window: &mut Window, cx: &mut App) -
                 .bg(t.c.ink)
                 .text_color(t.c.paper)
                 .text_size(r(13.5))
-                .cursor_pointer()
+                .cursor(crate::cursors::hand())
                 .on_click(|_, window, cx| {
                     Models::cloned(cx).layers.update(cx, |l, cx| {
                         l.open(Layer::Modal(Modal::Mind(MindTarget::New { assign: false })), window, cx);
@@ -129,7 +129,7 @@ pub fn render(minds: &[Riddler], t: &Theme, window: &mut Window, cx: &mut App) -
                             .bg(bg)
                             .text_size(r(13.5))
                             .text_color(fg)
-                            .cursor_pointer()
+                            .cursor(crate::cursors::hand())
                             .on_hover(on_hov)
                             .on_click(move |_, window, cx| {
                                 Models::cloned(cx).layers.update(cx, |l, cx| {

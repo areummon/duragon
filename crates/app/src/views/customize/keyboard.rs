@@ -186,7 +186,7 @@ pub fn render(
                         .py(r(4.))
                         .text_size(r(12.5))
                         .text_color(t.c.graphite)
-                        .cursor_pointer()
+                        .cursor(crate::cursors::hand())
                         .on_click(cx.listener(|this, _, _, cx| this.cancel_rebind(cx)))
                         .child("Cancel"),
                 );
@@ -198,7 +198,7 @@ pub fn render(
                         .py(r(4.))
                         .text_size(r(12.5))
                         .text_color(t.c.graphite)
-                        .cursor_pointer()
+                        .cursor(crate::cursors::hand())
                         .on_click(cx.listener(move |this, _, window, cx| this.begin_rebind(action, window, cx)))
                         .child("Rebind"),
                 );
@@ -210,7 +210,7 @@ pub fn render(
                             .py(r(4.))
                             .text_size(r(12.5))
                             .text_color(t.c.faint)
-                            .cursor_pointer()
+                            .cursor(crate::cursors::hand())
                             .on_click(cx.listener(move |this, _, _, cx| this.reset_binding(action, cx)))
                             .child("Reset"),
                     );

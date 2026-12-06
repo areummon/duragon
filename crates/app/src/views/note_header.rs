@@ -97,7 +97,7 @@ impl NoteHeaderRow {
             .text_size(px(14.))
             .line_height(relative(1.0))
             .text_color(fg)
-            .cursor_pointer()
+            .cursor(crate::cursors::hand())
             .on_hover(on_hover)
             .on_mouse_down(
                 MouseButton::Left,
@@ -144,7 +144,7 @@ impl NoteHeaderRow {
             .py(r(8.))
             .rounded(r(7.))
             .bg(bg)
-            .cursor_pointer()
+            .cursor(crate::cursors::hand())
             .on_hover(on_hover)
             .on_mouse_down(
                 MouseButton::Left,
@@ -241,7 +241,7 @@ impl NoteHeaderRow {
             .bg(new_bg)
             .text_size(r(13.))
             .text_color(new_fg)
-            .cursor_pointer()
+            .cursor(crate::cursors::hand())
             .on_hover(on_new_hov)
             .on_mouse_down(
                 MouseButton::Left,
@@ -278,7 +278,7 @@ impl NoteHeaderRow {
             .bg(mgr_bg)
             .text_size(r(13.))
             .text_color(mgr_fg)
-            .cursor_pointer()
+            .cursor(crate::cursors::hand())
             .on_hover(on_mgr_hov)
             .on_mouse_down(
                 MouseButton::Left,
@@ -354,7 +354,7 @@ impl NoteHeaderRow {
                 .py(r(8.))
                 .rounded(r(7.))
                 .bg(bg)
-                .cursor_pointer()
+                .cursor(crate::cursors::hand())
                 .on_hover(on_hover)
                 .on_mouse_down(
                     MouseButton::Left,
@@ -419,7 +419,7 @@ impl NoteHeaderRow {
                     .text_size(r(14.))
                     .line_height(relative(1.3))
                     .text_color(t.c.ink)
-                    .cursor_pointer()
+                    .cursor(crate::cursors::hand())
                     .on_hover(on_hover)
                     .on_mouse_down(
                         MouseButton::Left,

@@ -233,7 +233,7 @@ impl TrashDialog {
         if disabled {
             btn = btn.opacity(0.45);
         } else {
-            btn = btn.cursor_pointer().on_click(cx.listener(move |this, _, window, cx| {
+            btn = btn.cursor(crate::cursors::hand()).on_click(cx.listener(move |this, _, window, cx| {
                 on_click(this, window, cx);
             }));
         }
@@ -307,7 +307,7 @@ impl Render for TrashDialog {
                 .flex()
                 .items_center()
                 .justify_center()
-                .cursor_pointer()
+                .cursor(crate::cursors::hand())
                 .on_hover(on_close_hov)
                 .on_click(cx.listener(|this, _, window, cx| this.close(window, cx)))
                 .child(icon_with_stroke(Icon::X, r(16.), Stroke::W15).text_color(close_fg));

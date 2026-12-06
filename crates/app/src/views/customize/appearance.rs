@@ -198,7 +198,7 @@ pub fn render(s: &Settings, t: &Theme, window: &mut Window, cx: &mut App) -> Any
                 .rounded_full()
                 .border(px(1.5))
                 .border_color(ring)
-                .cursor_pointer()
+                .cursor(crate::cursors::hand())
                 .on_click(move |_, _, cx| {
                     Models::cloned(cx)
                         .settings

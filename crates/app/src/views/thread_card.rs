@@ -123,7 +123,7 @@ pub fn render_sources(sources: &[Source], t: &Theme) -> Option<AnyElement> {
         row = row.child(
             div()
                 .id(SharedString::from(format!("source-{i}-{label}")))
-                .cursor_pointer()
+                .cursor(crate::cursors::hand())
                 .hover(|s| s.text_color(t.c.ink).underline())
                 .on_mouse_down(MouseButton::Left, move |_, _, cx| {
                     cx.stop_propagation();
@@ -213,7 +213,7 @@ pub fn render_thread_menu(props: ThreadMenuProps<'_>, t: &Theme, window: &mut Wi
                 .rounded(px(7.))
                 .whitespace_nowrap()
                 .text_color(t.c.graphite)
-                .cursor_pointer()
+                .cursor(crate::cursors::hand())
                 .hover(|s| s.bg(t.c.shelf).text_color(t.c.ink))
                 .on_mouse_down(MouseButton::Left, move |_, window, cx| {
                     cx.stop_propagation();
@@ -500,7 +500,7 @@ impl ThreadCard {
             .items_center()
             .justify_center()
             .text_color(t.c.faint)
-            .cursor_pointer()
+            .cursor(crate::cursors::hand())
             .hover(|s| s.text_color(t.c.ink))
             .on_mouse_down(MouseButton::Left, move |_, _, cx| {
                 cx.stop_propagation();
@@ -527,7 +527,7 @@ impl ThreadCard {
                 .id(SharedString::from(format!("inline-first-close-{}", self.thread_id)))
                 .flex_1()
                 .min_w_0()
-                .cursor_pointer()
+                .cursor(crate::cursors::hand())
                 .on_mouse_down(MouseButton::Left, move |_, window, cx| {
                     cx.stop_propagation();
                     threads_close.update(cx, |th, cx| th.open_thread_in(None, window, cx));
@@ -649,7 +649,7 @@ impl Render for ThreadCard {
         if !is_open {
             let tid_open = self.thread_id.clone();
             let threads_open = self.threads.clone();
-            root = root.cursor_pointer().on_mouse_down(MouseButton::Left, move |_, window, cx| {
+            root = root.cursor(crate::cursors::hand()).on_mouse_down(MouseButton::Left, move |_, window, cx| {
                 cx.stop_propagation();
                 threads_open.update(cx, |th, cx| th.open_thread_in(Some(tid_open.clone()), window, cx));
             });
@@ -768,7 +768,7 @@ impl Render for ThreadCard {
                 .w_full()
                 .flex()
                 .flex_col()
-                .cursor_pointer()
+                .cursor(crate::cursors::hand())
                 .on_mouse_down(MouseButton::Left, move |_, window, cx| {
                     cx.stop_propagation();
                     threads_open.update(cx, |th, cx| th.open_thread_in(Some(tid_open.clone()), window, cx));
@@ -909,7 +909,7 @@ impl Render for ThreadCard {
                         .text_size(px(12.))
                         .line_height(relative(1.3))
                         .text_color(t.c.faint)
-                        .cursor_pointer()
+                        .cursor(crate::cursors::hand())
                         .hover(|s| s.text_color(t.c.ink))
                         .on_mouse_down(MouseButton::Left, move |_, _, cx| {
                             cx.stop_propagation();
@@ -988,7 +988,7 @@ impl Render for ThreadCard {
             .text_color(t.c.riddle)
             .opacity(if has_draft { 1.0 } else { 0.25 })
             .when(has_draft, |d| {
-                d.cursor_pointer().hover(|s| s.opacity(0.7)).on_mouse_down(
+                d.cursor(crate::cursors::hand()).hover(|s| s.opacity(0.7)).on_mouse_down(
                     MouseButton::Left,
                     cx.listener(|this, _, _, cx| {
                         cx.stop_propagation();
@@ -1063,7 +1063,7 @@ impl Render for ThreadCard {
             controls = controls.child(
                 div()
                     .id(SharedString::from(format!("thread-resolve-{}", self.thread_id)))
-                    .cursor_pointer()
+                    .cursor(crate::cursors::hand())
                     .hover(|s| s.text_color(t.c.ink))
                     .on_mouse_down(
                         MouseButton::Left,
@@ -1080,7 +1080,7 @@ impl Render for ThreadCard {
             .child(
                 div()
                     .id(SharedString::from(format!("thread-dismiss-{}", self.thread_id)))
-                    .cursor_pointer()
+                    .cursor(crate::cursors::hand())
                     .hover(|s| s.text_color(t.c.ink))
                     .on_mouse_down(
                         MouseButton::Left,
@@ -1112,7 +1112,7 @@ impl Render for ThreadCard {
                 .items_center()
                 .justify_center()
                 .text_color(pin_color)
-                .cursor_pointer()
+                .cursor(crate::cursors::hand())
                 .hover(|s| s.text_color(t.c.ink).bg(rule_50))
                 .on_mouse_down(
                     MouseButton::Left,
@@ -1137,7 +1137,7 @@ impl Render for ThreadCard {
                     .items_center()
                     .justify_center()
                     .text_color(t.c.faint)
-                    .cursor_pointer()
+                    .cursor(crate::cursors::hand())
                     .hover(|s| s.text_color(t.c.ink).bg(rule_50))
                     .on_mouse_down(MouseButton::Left, move |_, window, cx| {
                         cx.stop_propagation();
@@ -1164,7 +1164,7 @@ impl Render for ThreadCard {
                 .justify_center()
                 .text_color(more_color)
                 .when(self.menu_open, |d| d.bg(rule_50))
-                .cursor_pointer()
+                .cursor(crate::cursors::hand())
                 .hover(|s| s.text_color(t.c.ink).bg(rule_50))
                 .on_mouse_down(
                     MouseButton::Left,

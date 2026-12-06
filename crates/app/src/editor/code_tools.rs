@@ -76,7 +76,7 @@ pub fn render_code_tools(
         .text_size(px(12.))
         .line_height(relative(1.3))
         .text_color(if picker_open { t.c.ink } else { t.c.faint })
-        .cursor_pointer()
+        .cursor(crate::cursors::hand())
         .hover(|s| s.text_color(t.c.ink))
         .on_mouse_down(MouseButton::Left, cx.listener(move |this, _, _, cx| {
             cx.stop_propagation();
@@ -92,7 +92,7 @@ pub fn render_code_tools(
         .flex()
         .items_center()
         .justify_center()
-        .cursor_pointer()
+        .cursor(crate::cursors::hand())
         .text_color(if is_copied { t.c.ink } else { t.c.faint })
         .hover(|s| s.text_color(t.c.ink))
         .on_mouse_down(MouseButton::Left, cx.listener(move |this, _, _, cx| {
@@ -138,7 +138,7 @@ pub fn render_code_tools(
                     .justify_between()
                     .text_size(px(12.5))
                     .text_color(t.c.ink)
-                    .cursor_pointer()
+                    .cursor(crate::cursors::hand())
                     .when(selected, |d| d.bg(t.c.riddle_wash))
                     .hover(|s| s.bg(t.c.shelf))
                     .on_mouse_down(MouseButton::Left, cx.listener(move |this, _, _, cx| {

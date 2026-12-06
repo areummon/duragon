@@ -337,7 +337,7 @@ impl Render for ChatPanel {
                         .line_height(relative(1.2))
                         .text_color(if copied { t.c.ink } else { t.c.faint })
                         .hover(|s| s.text_color(t.c.ink))
-                        .cursor_pointer()
+                        .cursor(crate::cursors::hand())
                         .on_click(cx.listener(move |this, _, _, cx| {
                             this.copy_chat(&mind_for_copy, cx);
                         }))
@@ -352,7 +352,7 @@ impl Render for ChatPanel {
                         .line_height(relative(1.2))
                         .text_color(t.c.faint)
                         .hover(|s| s.text_color(t.c.ink))
-                        .cursor_pointer()
+                        .cursor(crate::cursors::hand())
                         .on_click(cx.listener(|this, _, window, cx| {
                             this.clear_chat(window, cx);
                         }))
@@ -372,7 +372,7 @@ impl Render for ChatPanel {
                     .justify_center()
                     .text_color(pin_color)
                     .hover(|s| s.text_color(t.c.ink))
-                    .cursor_pointer()
+                    .cursor(crate::cursors::hand())
                     .on_click(move |_, _, cx| {
                         if let Some(chat) = &pin_chat {
                             chat.update(cx, |c, cx| c.toggle_pinned(cx));
@@ -389,7 +389,7 @@ impl Render for ChatPanel {
                     .justify_center()
                     .text_color(t.c.faint)
                     .hover(|s| s.text_color(t.c.ink))
-                    .cursor_pointer()
+                    .cursor(crate::cursors::hand())
                     .on_click(|_, window, cx| Self::close(window, cx))
                     .child(icon_with_stroke(Icon::X, r(17.), Stroke::W15).text_color(t.c.faint)),
             );
@@ -462,7 +462,7 @@ impl Render for ChatPanel {
                     .line_height(relative(1.3))
                     .text_color(if self.summary_open { t.c.ink } else { t.c.faint })
                     .hover(|s| s.text_color(t.c.ink))
-                    .cursor_pointer()
+                    .cursor(crate::cursors::hand())
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.summary_open = !this.summary_open;
                         if !this.summary_open && this.summary_focused {
@@ -528,7 +528,7 @@ impl Render for ChatPanel {
                         .line_height(relative(1.3))
                         .text_color(t.c.graphite)
                         .hover(|s| s.text_color(t.c.ink).bg(t.c.riddle_wash))
-                        .cursor_pointer()
+                        .cursor(crate::cursors::hand())
                         .on_click(cx.listener(move |this, _, window, cx| {
                             this.submit(Some(chip_text.clone()), window, cx);
                         }))
@@ -669,7 +669,7 @@ impl Render for ChatPanel {
                 .child(icon_with_stroke(Icon::ArrowUp, r(16.), Stroke::W18).text_color(t.c.paper));
             if can_send {
                 btn = btn
-                    .cursor_pointer()
+                    .cursor(crate::cursors::hand())
                     .on_click(cx.listener(|this, _, window, cx| {
                         this.submit(None, window, cx);
                     }));

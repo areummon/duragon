@@ -237,7 +237,7 @@ impl Render for FindBar {
             if disabled {
                 b = b.opacity(0.35);
             } else {
-                b = b.cursor_pointer().hover(|s| s.bg(t.c.riddle_wash).text_color(t.c.ink));
+                b = b.cursor(crate::cursors::hand()).hover(|s| s.bg(t.c.riddle_wash).text_color(t.c.ink));
             }
             b
         };

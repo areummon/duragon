@@ -178,7 +178,7 @@ pub fn render(
                     .bg(t.c.ink)
                     .text_color(t.c.paper)
                     .text_size(r(13.))
-                    .cursor_pointer()
+                    .cursor(crate::cursors::hand())
                     .child(verb)
                     .child(div().opacity(0.7).child(size))
                     .into_any_element()

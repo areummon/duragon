@@ -510,7 +510,7 @@ impl Render for CustomizeDialog {
                     .text_size(r(13.5))
                     .line_height(relative(1.3))
                     .text_color(fg)
-                    .cursor_pointer()
+                    .cursor(crate::cursors::hand())
                     .on_hover(on_hov)
                     .on_mouse_down(
                         MouseButton::Left,

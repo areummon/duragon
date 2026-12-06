@@ -285,7 +285,7 @@ impl Render for HistoryDialog {
                         .flex()
                         .flex_col()
                         .gap(px(2.))
-                        .cursor_pointer()
+                        .cursor(crate::cursors::hand())
                         .on_hover(on_hover)
                         .on_click(cx.listener(move |this, _, _, cx| {
                             this.select(rev_id.clone(), cx);
@@ -376,7 +376,7 @@ impl Render for HistoryDialog {
                     if self.restoring {
                         restore_btn = restore_btn.opacity(0.5);
                     } else {
-                        restore_btn = restore_btn.cursor_pointer().on_click(cx.listener(|this, _, window, cx| {
+                        restore_btn = restore_btn.cursor(crate::cursors::hand()).on_click(cx.listener(|this, _, window, cx| {
                             this.restore_selected(window, cx);
                         }));
                     }

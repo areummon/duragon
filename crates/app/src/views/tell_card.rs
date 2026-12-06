@@ -174,7 +174,7 @@ impl Render for TellCard {
             .text_size(px(13.))
             .line_height(relative(1.3))
             .text_color(cancel_fg)
-            .cursor_pointer()
+            .cursor(crate::cursors::hand())
             .on_hover(on_cancel_hov)
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .on_click(cx.listener(|this, _, window, cx| this.cancel(window, cx)))
@@ -197,7 +197,7 @@ impl Render for TellCard {
 
         if changed {
             save_btn = save_btn
-                .cursor_pointer()
+                .cursor(crate::cursors::hand())
                 .on_click(cx.listener(|this, _, window, cx| this.save(window, cx)));
         } else {
             save_btn = save_btn.opacity(0.3);
@@ -286,7 +286,7 @@ pub fn render_brief_bar(
         .flex()
         .items_baseline()
         .gap(px(12.))
-        .cursor_pointer()
+        .cursor(crate::cursors::hand())
         .on_hover(on_hover)
         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
         .on_click(|_, window, cx| {

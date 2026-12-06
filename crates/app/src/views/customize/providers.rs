@@ -421,7 +421,7 @@ pub fn render(
         .border_color(if ui_state.add_menu_open { t.c.faint } else { t.c.rule })
         .text_size(r(13.))
         .text_color(t.c.ink)
-        .cursor_pointer()
+        .cursor(crate::cursors::hand())
         .on_mouse_down(
             MouseButton::Left,
             cx.listener(|this, _, _, cx| {
@@ -471,7 +471,7 @@ pub fn render(
                         .rounded(r(7.))
                         .text_size(r(13.5))
                         .text_color(t.c.ink)
-                        .cursor_pointer()
+                        .cursor(crate::cursors::hand())
                         .hover(|st| st.bg(t.c.shelf))
                         .on_mouse_down(
                             MouseButton::Left,
@@ -496,7 +496,7 @@ pub fn render(
                 .rounded(r(7.))
                 .text_size(r(13.5))
                 .text_color(t.c.ink)
-                .cursor_pointer()
+                .cursor(crate::cursors::hand())
                 .hover(|st| st.bg(t.c.shelf))
                 .on_mouse_down(
                     MouseButton::Left,
@@ -542,7 +542,7 @@ pub fn render(
             .min_h(r(48.))
             .px(r(16.))
             .py(r(10.))
-            .cursor_pointer()
+            .cursor(crate::cursors::hand())
             .on_click(cx.listener(move |this, _, _, cx| {
                 if !this.providers_ui.expanded_providers.remove(&head_pid) {
                     this.providers_ui.expanded_providers.insert(head_pid.clone());
@@ -646,7 +646,7 @@ pub fn render(
                                 .text_size(r(13.))
                                 .child("Save");
                             if can_save {
-                                btn = btn.cursor_pointer().on_click(cx.listener(move |this, _, _, cx| {
+                                btn = btn.cursor(crate::cursors::hand()).on_click(cx.listener(move |this, _, _, cx| {
                                     if let Some(key) = this.providers_ui.api_key_drafts.remove(&save_pid) {
                                         Models::cloned(cx)
                                             .settings
@@ -679,7 +679,7 @@ pub fn render(
                     div()
                         .id(SharedString::from(format!("prov-key-del-{pid}")))
                         .text_color(t.c.faint)
-                        .cursor_pointer()
+                        .cursor(crate::cursors::hand())
                         .hover(|st| st.text_color(t.c.text(TextColor::Red)))
                         .on_click(move |_, _, cx| {
                             Models::cloned(cx)
@@ -696,7 +696,7 @@ pub fn render(
                         .id(SharedString::from(format!("prov-rm-{pid}")))
                         .ml_auto()
                         .text_color(t.c.faint)
-                        .cursor_pointer()
+                        .cursor(crate::cursors::hand())
                         .hover(|st| st.text_color(t.c.text(TextColor::Red)))
                         .on_click(cx.listener(move |this, _, _, cx| {
                             this.providers_ui.expanded_providers.remove(&rm_pid);
@@ -836,7 +836,7 @@ fn render_model_picker(
                 .bg(bg)
                 .text_size(r(13.))
                 .text_color(t.c.ink)
-                .cursor_pointer()
+                .cursor(crate::cursors::hand())
                 .on_hover(on_hov)
                 .on_mouse_down(
                     MouseButton::Left,
@@ -946,7 +946,7 @@ fn render_thinking_picker(
             .bg(bg)
             .text_size(r(13.))
             .text_color(if active || hov { t.c.ink } else { t.c.graphite })
-            .cursor_pointer()
+            .cursor(crate::cursors::hand())
             .on_hover(on_hov)
             .on_mouse_down(
                 MouseButton::Left,
@@ -1019,7 +1019,7 @@ fn render_web_search(
         .border_color(if ui_state.search_menu_open { t.c.faint } else { t.c.rule })
         .text_size(r(13.))
         .text_color(t.c.ink)
-        .cursor_pointer()
+        .cursor(crate::cursors::hand())
         .on_mouse_down(
             MouseButton::Left,
             cx.listener(|this, _, _, cx| {
@@ -1055,7 +1055,7 @@ fn render_web_search(
                     .rounded(r(7.))
                     .text_size(r(13.5))
                     .text_color(t.c.ink)
-                    .cursor_pointer()
+                    .cursor(crate::cursors::hand())
                     .hover(|st| st.bg(t.c.shelf))
                     .on_mouse_down(
                         MouseButton::Left,
@@ -1084,7 +1084,7 @@ fn render_web_search(
                     .rounded(r(7.))
                     .text_size(r(13.5))
                     .text_color(t.c.ink)
-                    .cursor_pointer()
+                    .cursor(crate::cursors::hand())
                     .hover(|st| st.bg(t.c.shelf))
                     .on_mouse_down(
                         MouseButton::Left,
@@ -1138,7 +1138,7 @@ fn render_web_search(
                 .min_h(r(48.))
                 .px(r(16.))
                 .py(r(10.))
-                .cursor_pointer()
+                .cursor(crate::cursors::hand())
                 .on_click(cx.listener(move |this, _, _, cx| {
                     if !this.providers_ui.expanded_search.remove(&eng) {
                         this.providers_ui.expanded_search.insert(eng);

@@ -376,7 +376,7 @@ impl Render for Workspace {
                     .id("page-width-drag-cover")
                     .absolute()
                     .inset_0()
-                    .cursor(CursorStyle::ResizeLeftRight),
+                    .cursor(crate::cursors::col_resize()),
             );
         }
 
