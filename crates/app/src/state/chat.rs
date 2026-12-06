@@ -7,9 +7,17 @@ use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
 use duragon_core::model::{AiTask, Author, DrawingState, Message, ThreadStatus};
-use gpui_kit::{App, Context, Task};
+use gpui_kit::{App, Context, EventEmitter, Task};
 
 use crate::services::Services;
+
+/// Cross-entity events emitted by `Chat` (e.g. for `Voice` auto-read).
+#[derive(Clone, Debug)]
+pub enum ChatEvent {
+    MessageArrived(Message),
+}
+
+impl EventEmitter<ChatEvent> for Chat {}
 
 pub const INK_DRY_MS: u64 = 3400;
 pub const INK_WORD_MS: u64 = 19;
@@ -240,6 +248,7 @@ impl Chat {
                 || (x.id.starts_with("local-") && x.author == msg.author && x.text == msg.text)
         });
         let is_riddled = msg.author == Author::Riddled;
+        let arrived = is_riddled.then(|| msg.clone());
         if let Some(i) = existing {
             if is_riddled && msg.drawing == DrawingState::Done && self.messages[i].drawing != DrawingState::Done {
                 self.mark_fresh(format!("d{}", msg.id), Duration::from_millis(DRAW_FRESH_MS), cx);
@@ -260,6 +269,9 @@ impl Chat {
         }
         if is_riddled {
             self.waiting = false;
+        }
+        if let Some(m) = arrived {
+            cx.emit(ChatEvent::MessageArrived(m));
         }
         cx.notify();
     }

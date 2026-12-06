@@ -14,7 +14,7 @@ mod voice;
 use duragon_core::model::{Folder, Note, NoteMeta, Riddler, Settings};
 use gpui_kit::{App, AppContext, Entity, Global};
 
-pub use chat::Chat;
+pub use chat::{Chat, ChatEvent};
 pub use export::ExportFormat;
 pub use keymap::{AppAction, Chord, Keymap, APP_ACTIONS, KEYMAP};
 pub use layers::{CustomizePage, Layer, Layers, LayersEvent, MindTarget, Modal, SidebarMode};
@@ -24,7 +24,7 @@ pub use saves::{SaveDoc, Saves};
 pub use session::{NoteScope, OpenNote, Session};
 pub use settings::{ConsentPrompt, ServerState, SettingsStore};
 pub use toasts::{ToastAction, Toasts};
-pub use voice::Voice;
+pub use voice::{Ptt, PttEffect, PttInput, Voice, VoiceMode, DOUBLE_TAP_MS, LEVEL_BARS, MIN_HOLD_MS};
 
 use crate::services::Services;
 
@@ -70,6 +70,7 @@ impl Models {
 
         let keymap_path = cx.global::<Services>().dirs.keymap();
         models.keymap.update(cx, |k, cx| k.load_from_path(&keymap_path, cx));
+        models.voice.update(cx, |v, cx| v.init(cx));
 
         // When Escape closes a pinned sidebar, persist `sidebar_open = false`.
         let settings_for_layers = models.settings.clone();

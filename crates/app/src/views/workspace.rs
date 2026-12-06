@@ -14,7 +14,7 @@ use crate::editor::find_bar::{ActiveFindBar, FindBar};
 use crate::editor::menus::render_inline_menu;
 use crate::editor::toolbar::{ActiveToolbar, SelectionToolbar};
 use crate::motion::tokens;
-use crate::state::Models;
+use crate::state::{Models, VoiceMode};
 use crate::theme::{theme, ThemeState, SWITCH_MS};
 use crate::ui;
 use crate::verify::test_id::{TestId, TestIdExt};
@@ -70,6 +70,12 @@ pub struct Workspace {
     last_toast_text: String,
     last_toast_action: Option<SharedString>,
     last_toast_seq: u64,
+    /// Last active voice mode so the listening pill keeps its label during exit.
+    last_voice_mode: VoiceMode,
+    /// Whether `ListeningPill` was mounted on the last render (false when idle).
+    listening_pill_mounted: bool,
+    /// Number of times `Workspace::render` has run (used by idle-frame tests).
+    render_count: u64,
     /// Keeps `Workspace` subscribed to the active `NoteEditor` so `SelectionToolbar`, `FindBar`, and `VimPill` update.
     observed_editor: Option<(EntityId, Subscription)>,
 }
@@ -88,6 +94,12 @@ impl Workspace {
         cx.observe(&models.layout, |_, _, cx| cx.notify()).detach();
         cx.observe(&models.voice, |_, _, cx| cx.notify()).detach();
         cx.observe_global::<ThemeState>(|_, cx| cx.notify()).detach();
+        cx.observe_window_activation(window, |_, window, cx| {
+            if !window.is_window_active() {
+                Models::cloned(cx).voice.update(cx, |v, cx| v.on_blur(window, cx));
+            }
+        })
+        .detach();
 
         let find_bar = cx.new(|cx| FindBar::new(window, cx));
         let selection_toolbar = cx.new(SelectionToolbar::new);
@@ -111,16 +123,28 @@ impl Workspace {
             last_toast_text: String::new(),
             last_toast_action: None,
             last_toast_seq: 0,
+            last_voice_mode: VoiceMode::Hold,
+            listening_pill_mounted: false,
+            render_count: 0,
             observed_editor: None,
         }
+    }
+
+    pub fn listening_pill_mounted(&self) -> bool {
+        self.listening_pill_mounted
+    }
+
+    pub fn render_count(&self) -> u64 {
+        self.render_count
     }
 
     pub fn focus_handle(&self) -> FocusHandle {
         self.focus.clone()
     }
 
-    /// Bubble-phase Escape: cancels active inline menus/toolbar/drag/popovers/confirmations/rebinding before popping `Layers`.
+    /// Bubble-phase Escape: stops hands-free/hold voice, then cancels active inline menus/toolbar/drag/popovers/confirmations/rebinding before popping `Layers`.
     pub fn handle_escape(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let stopped_voice = Models::cloned(cx).voice.update(cx, |v, cx| v.on_escape(window, cx));
         if let Some(editor) = Models::get(cx).session.read(cx).scope().and_then(|s| s.editor.clone()) {
             if editor.update(cx, |e, cx| e.dismiss_inline_menu(cx) || e.close_code_picker(cx)) {
                 return true;
@@ -144,12 +168,13 @@ impl Workspace {
         if self.customize.update(cx, |c, cx| c.handle_escape(cx)) {
             return true;
         }
-        Models::cloned(cx).layers.update(cx, |l, cx| l.close_top(window, cx))
+        Models::cloned(cx).layers.update(cx, |l, cx| l.close_top(window, cx)) || stopped_voice
     }
 }
 
 impl Render for Workspace {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.render_count += 1;
         let t = theme(cx);
         let models = Models::get(cx).clone();
         let viewport = window.viewport_size();
@@ -227,6 +252,9 @@ impl Render for Workspace {
                     cx.stop_propagation();
                 }
             }))
+            .on_modifiers_changed(cx.listener(|_, e: &ModifiersChangedEvent, window, cx| {
+                Models::cloned(cx).voice.update(cx, |v, cx| v.on_modifiers_changed(e.modifiers.alt, window, cx));
+            }))
             .on_mouse_move(cx.listener(move |this, e: &MouseMoveEvent, window, cx| {
                 if this.page.read(cx).is_dragging_width() {
                     this.page.update(cx, |p, cx| p.update_width_drag(f32::from(e.position.x), cx));
@@ -264,18 +292,38 @@ impl Render for Workspace {
             ));
         }
 
-        // 3. Bottom-right voice hint placeholder (`App.svelte:94`, `ui.css:38-47`).
-        root = root.child(
-            div()
-                .test_id(TestId::VoiceHint)
-                .absolute()
-                .right(px(24.))
-                .bottom(px(24.))
-                .text_size(px(12.5))
-                .line_height(relative(1.0))
-                .text_color(t.c.faint)
-                .child("Hold Alt to speak · tap twice for hands-free"),
+        // 3. Bottom-right voice hint or ListeningPill (`App.svelte:94`, `ListeningPill.svelte`, spec 4.1).
+        let (voice_mode, voice_levels) = {
+            let v = models.voice.read(cx);
+            (v.mode, v.levels)
+        };
+        if voice_mode != VoiceMode::Off {
+            self.last_voice_mode = voice_mode;
+        } else {
+            root = root.child(
+                div()
+                    .test_id(TestId::VoiceHint)
+                    .absolute()
+                    .right(px(24.))
+                    .bottom(px(24.))
+                    .text_size(px(12.5))
+                    .line_height(relative(1.0))
+                    .text_color(t.c.faint)
+                    .child("Hold Alt to speak · tap twice for hands-free"),
+            );
+        }
+        let pill = super::listening_pill::render_listening_pill(
+            voice_mode,
+            self.last_voice_mode,
+            voice_levels,
+            &t,
+            window,
+            cx,
         );
+        self.listening_pill_mounted = pill.is_some();
+        if let Some(pill) = pill {
+            root = root.child(pill);
+        }
 
         // 4. Sidebar (scrim z 9, drawer z 10, peek strip z 30, popovers, drag ghost z 40).
         root = root.child(self.sidebar.clone());

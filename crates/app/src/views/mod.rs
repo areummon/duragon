@@ -5,6 +5,7 @@ pub mod customize;
 pub mod drawing;
 pub mod history;
 pub mod ink_text;
+pub mod listening_pill;
 pub mod mind_dialog;
 pub mod note_header;
 pub mod page;

@@ -8,7 +8,7 @@ use serde_json::json;
 
 use super::harness::{launch_with, Fixture, Harness, Root};
 use super::parity::Rect;
-use crate::state::{CustomizePage, DragSide, Layer, MindTarget, Modal, Models};
+use crate::state::{CustomizePage, DragSide, Layer, MindTarget, Modal, Models, VoiceMode};
 use crate::views::customize::providers::JobKind;
 use crate::views::note_header::HeaderMenu;
 use crate::views::sidebar::NoteMenuView;
@@ -658,6 +658,17 @@ fn prep_drawing_dialog(h: &mut Harness) {
     h.draw().advance(Duration::from_millis(400));
 }
 
+fn prep_listening_pill(h: &mut Harness) {
+    h.cx.update_window(h.window, |_, _, cx| {
+        let models = Models::cloned(cx);
+        // `run4.sh` captures `listening-pill` right after releasing `page-width-drag` at 840px.
+        models.settings.update(cx, |s, cx| s.update(|v| v.page_width = Some(840.0), cx));
+        models.voice.update(cx, |v, cx| v.seed_listening(VoiceMode::Hands, [0.2, 0.6, 0.9, 0.4, 0.15], cx));
+    })
+    .expect("seed listening pill");
+    h.draw().advance(Duration::from_millis(500));
+}
+
 /// Every named parity state. Every entry here must map to an existing `<name>.png` in the baseline directory.
 pub const ALL: &[State] = &[
     State { name: "app-default-light", root: Root::App, size: (1280., 860.), appearance: Appearance::Light, masks: &[], fixture: mock_fixture, prepare: settle_shell },
@@ -762,6 +773,9 @@ pub const ALL: &[State] = &[
     State { name: "drawing-done-dark", root: Root::App, size: (1280., 860.), appearance: Appearance::Dark, masks: &[], fixture: mock_fixture, prepare: settle_shell },
     State { name: "drawing-pending-light", root: Root::App, size: (1280., 860.), appearance: Appearance::Light, masks: &[], fixture: mock_fixture, prepare: settle_shell },
     State { name: "drawing-pending-dark", root: Root::App, size: (1280., 860.), appearance: Appearance::Dark, masks: &[], fixture: mock_fixture, prepare: settle_shell },
+    // P9: voice listening pill
+    State { name: "listening-pill-light", root: Root::App, size: (1280., 860.), appearance: Appearance::Light, masks: &[], fixture: mock_fixture, prepare: prep_listening_pill },
+    State { name: "listening-pill-dark", root: Root::App, size: (1280., 860.), appearance: Appearance::Dark, masks: &[], fixture: mock_fixture, prepare: prep_listening_pill },
 ];
 
 /// Kit gallery render states (not baseline-backed screens; rendered via `parity --gallery`).

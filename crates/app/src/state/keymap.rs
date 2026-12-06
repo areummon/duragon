@@ -376,6 +376,9 @@ pub fn install(cx: &mut App) {
         if !models.session.read(cx).ready() {
             return;
         }
+        if models.voice.read(cx).is_alt_down() && !event.keystroke.key.eq_ignore_ascii_case("alt") {
+            models.voice.update(cx, |v, cx| v.on_other_key(window, cx));
+        }
         if models.keymap.read(cx).is_capturing() {
             return;
         }

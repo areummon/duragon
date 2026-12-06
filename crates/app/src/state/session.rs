@@ -109,6 +109,7 @@ impl Session {
         let entity = cx.new(|_| OpenNote::new(note));
         let chat_id = id.clone();
         let chat = cx.new(|cx| Chat::new(chat_id, prev_pinned, cx));
+        Models::cloned(cx).voice.update(cx, |v, cx| v.attach_scope(editor.as_ref(), &chat, cx));
         self.scope = Some(NoteScope { id: id.clone(), note: entity, editor, chat });
         self.backlinks.clear();
         let bl = Services::query(cx, move |s| s.db.list_backlinks(&id));

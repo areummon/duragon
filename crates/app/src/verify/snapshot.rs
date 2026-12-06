@@ -24,6 +24,7 @@ pub struct AppSnapshot {
     pub just_my_words: bool,
     pub last_action: Option<String>,
     pub theme: ThemeSnap,
+    pub voice_mode: String,
     pub voice: VoiceSnap,
     /// The open note, once it has drawn a frame.
     pub editor: Option<EditorSnap>,
@@ -63,6 +64,8 @@ pub struct ThemeSnap {
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 pub struct VoiceSnap {
     pub listening: bool,
+    pub playing: bool,
+    pub speaking_message_id: Option<String>,
 }
 
 pub fn snapshot(cx: &App) -> AppSnapshot {
@@ -112,7 +115,15 @@ pub fn snapshot(cx: &App) -> AppSnapshot {
         just_my_words: settings.just_my_words,
         last_action: keymap.last_dispatched().map(|a| a.id().to_string()),
         theme: ThemeSnap { dark: t.dark, switching: t.switching },
-        voice: VoiceSnap { listening: models.voice.read(cx).status.as_ref().is_some_and(|s| s.listening) },
+        voice_mode: models.voice.read(cx).mode.as_str().to_string(),
+        voice: {
+            let v = models.voice.read(cx);
+            VoiceSnap {
+                listening: v.status.as_ref().is_some_and(|s| s.listening),
+                playing: v.playing,
+                speaking_message_id: v.speaking_message_id.clone(),
+            }
+        },
         editor: editor_snapshot(cx),
     }
 }

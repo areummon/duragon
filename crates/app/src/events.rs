@@ -57,12 +57,21 @@ pub fn route(event: CoreEvent, cx: &mut App) {
             if let Some(scope) = open_scope.filter(|s| s.id == note) {
                 scope.chat.update(cx, |chat, cx| chat.refresh_thread_counts(cx));
             }
+            models.voice.update(cx, |voice, cx| {
+                for m in &thread.messages {
+                    voice.auto_speak(&thread.note_id, &m.id, m.author, &m.text, cx);
+                }
+            });
         }
         CoreEvent::Message(msg) => {
             if msg.thread_id.is_none() {
                 if let Some(scope) = open_scope.filter(|s| s.id == msg.note_id) {
                     scope.chat.update(cx, |chat, cx| chat.on_message(msg, cx));
                 }
+            } else {
+                models.voice.update(cx, |voice, cx| {
+                    voice.auto_speak(&msg.note_id, &msg.id, msg.author, &msg.text, cx);
+                });
             }
         }
         CoreEvent::ChatSummary { note_id, summary } => {
