@@ -11,7 +11,8 @@ use duragon_editor::{BlockKey, Pos};
 use gpui_kit::base::text::editor_host::collect_leaf_geometry;
 use gpui_kit::{
     fill, point, px, size, AnyElement, App, Bounds, Element, ElementId, ElementInputHandler, Entity, FocusHandle, Font,
-    FontFeatures, FontStyle, FontWeight, GlobalElementId, Hsla, InspectorElementId, LayoutId, Pixels, Window,
+    FontFeatures, FontStyle, FontWeight, GlobalElementId, Hitbox, HitboxBehavior, Hsla, InspectorElementId, LayoutId,
+    Pixels, Window,
 };
 
 use super::geometry::{FrameGeometry, FrameLeaf, LeafGeo};
@@ -49,6 +50,8 @@ pub struct EditorElement {
     decorations: HashMap<u64, Vec<(Range<usize>, Hsla)>>,
     /// Dotted underlines painted over `FrameGeometry::line_rects` (anchored quotes, reading-along targets).
     pub dotted_underlines: Vec<DottedUnderline>,
+    /// Inline ranges that show the custom hand cursor on hover (note links, inline math atoms, Question anchors).
+    pub hand_ranges: Vec<Range<Pos>>,
     geometry: Rc<RefCell<FrameGeometry>>,
     /// Caret position and color when focused and blink-visible.
     pub caret: Option<(Pos, Hsla)>,
@@ -71,6 +74,7 @@ impl EditorElement {
             leaves,
             decorations: HashMap::new(),
             dotted_underlines: Vec::new(),
+            hand_ranges: Vec::new(),
             geometry,
             caret: None,
             caret_block: false,
@@ -89,7 +93,7 @@ impl EditorElement {
 
 impl Element for EditorElement {
     type RequestLayoutState = ();
-    type PrepaintState = ();
+    type PrepaintState = Vec<Hitbox>;
 
     fn id(&self) -> Option<ElementId> {
         None
@@ -102,7 +106,7 @@ impl Element for EditorElement {
         (self.child.request_layout(window, cx), ())
     }
 
-    fn prepaint(&mut self, _: Option<&GlobalElementId>, _: Option<&InspectorElementId>, _: Bounds<Pixels>, _: &mut (), window: &mut Window, cx: &mut App) {
+    fn prepaint(&mut self, _: Option<&GlobalElementId>, _: Option<&InspectorElementId>, _: Bounds<Pixels>, _: &mut (), window: &mut Window, cx: &mut App) -> Vec<Hitbox> {
         let (_, mut host) = collect_leaf_geometry(std::mem::take(&mut self.decorations), || self.child.prepaint(window, cx));
         let mut frame = self.geometry.borrow_mut();
         frame.leaves.clear();
@@ -113,13 +117,23 @@ impl Element for EditorElement {
         if let Some((pos, out)) = &self.caret_bounds_out {
             out.set(frame.caret(*pos));
         }
+        let mut hand_hitboxes = Vec::new();
+        for range in &self.hand_ranges {
+            for rect in frame.line_rects(range.clone()) {
+                hand_hitboxes.push(window.insert_hitbox(rect, HitboxBehavior::Normal));
+            }
+        }
+        hand_hitboxes
     }
 
-    fn paint(&mut self, _: Option<&GlobalElementId>, _: Option<&InspectorElementId>, bounds: Bounds<Pixels>, _: &mut (), _: &mut (), window: &mut Window, cx: &mut App) {
+    fn paint(&mut self, _: Option<&GlobalElementId>, _: Option<&InspectorElementId>, bounds: Bounds<Pixels>, _: &mut (), hand_hitboxes: &mut Vec<Hitbox>, window: &mut Window, cx: &mut App) {
         if let Some((focus, entity)) = &self.input_handler {
             window.handle_input(focus, ElementInputHandler::new(bounds, entity.clone()), cx);
         }
         self.child.paint(window, cx);
+        for hitbox in hand_hitboxes.iter() {
+            window.set_cursor_style(crate::cursors::hand(), hitbox);
+        }
         let frame = self.geometry.borrow();
         let ts = window.text_system().clone();
         for leaf in &self.leaves {

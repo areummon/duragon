@@ -5,6 +5,7 @@ use gpui_kit::{
     WindowBackgroundAppearance, WindowBounds, WindowOptions,
 };
 
+use crate::cursors;
 use crate::dirs::DataDirs;
 use crate::events;
 use crate::fonts;
@@ -16,6 +17,7 @@ use crate::views::Workspace;
 /// Everything but the window. Call once, inside the application's run closure.
 pub fn start(cx: &mut App, dirs: &DataDirs, rt: tokio::runtime::Handle) -> anyhow::Result<()> {
     gpui_kit::init(cx);
+    cursors::register(cx);
     fonts::register(cx)?;
     let (core_events, rx) = events::channel();
     let services = Services::open(dirs, core_events, rt)?;

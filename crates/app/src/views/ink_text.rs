@@ -11,6 +11,7 @@ use std::sync::Arc;
 use duragon_core::model::Symbol;
 use gpui_kit::*;
 
+use crate::cursors;
 use crate::editor::code;
 use crate::editor::math::{render_math, render_math_svg, SymbolBox};
 use crate::motion::Ease;
@@ -676,14 +677,35 @@ pub fn render_ink_text(props: InkTextProps<'_>, window: &mut Window, cx: &mut Ap
     col.into_any_element()
 }
 
-fn word_anim_color(base: Rgba, elapsed: f32, order: usize, still_animating: &mut bool, t: &Theme) -> Rgba {
+/// Computes the animated word RGBA (warm sepia -> `base`, alpha `0 -> base.a` with `Ease::Ink`
+/// over 640ms and 19ms/word stagger) and whether the word is still animating.
+pub fn word_ink_color(base: Rgba, elapsed: f32, order: usize, t: &Theme) -> (Rgba, bool) {
     let local = ((elapsed - INK_WORD_STAGGER_MS * order as f32) / INK_WORD_DURATION_MS).clamp(0.0, 1.0);
-    if local < 1.0 {
-        *still_animating = true;
-    }
+    let active = local < 1.0;
     let eased = Ease::Ink.sample(local).clamp(0.0, 1.0);
     let shifted = theme::mix(base, eased, t.mix.ink_word_start);
-    theme::with_alpha(shifted, base.a * eased)
+    (theme::with_alpha(shifted, base.a * eased), active)
+}
+
+fn word_anim_color(base: Rgba, elapsed: f32, order: usize, still_animating: &mut bool, t: &Theme) -> Rgba {
+    let (c, active) = word_ink_color(base, elapsed, order, t);
+    if active {
+        *still_animating = true;
+    }
+    c
+}
+
+/// Converts an animated word RGBA into a `HighlightStyle` that sets both RGB and alpha.
+///
+/// `TextStyle::highlight` blends `style.color` over the parent's opaque text color (preserving
+/// parent alpha = 1.0 and turning alpha = 0.0 into a no-op), so RGB is applied at full alpha and
+/// the animated opacity is applied via `fade_out`.
+pub fn word_highlight_style(c: Rgba) -> HighlightStyle {
+    HighlightStyle {
+        color: Some(theme::with_alpha(c, 1.0).into()),
+        fade_out: Some(1.0 - c.a.clamp(0.0, 1.0)),
+        ..Default::default()
+    }
 }
 
 fn block_anim(animate: bool, elapsed: f32, order: usize, still_animating: &mut bool) -> (f32, f32) {
@@ -726,7 +748,7 @@ fn render_plain_para(
         if !is_ws {
             let c = word_anim_color(color, elapsed, *order, still_animating, t);
             *order += 1;
-            highlights.push((start..i, HighlightStyle { color: Some(c.into()), ..Default::default() }));
+            highlights.push((start..i, word_highlight_style(c)));
         }
     }
     StyledText::new(text.to_string()).with_highlights(highlights).into_any_element()
@@ -804,7 +826,7 @@ fn render_rich_para(
                         .font_family(t.font.mono)
                         .text_size(px(code_sz))
                         .line_height(relative(1.3))
-                        .text_color(props.color)
+                        .text_color(theme::with_alpha(code_color, props.color.a))
                         .opacity(opacity)
                         .child(src.clone()),
                 );
@@ -888,7 +910,7 @@ fn render_code_block(
                 .justify_center()
                 .text_color(t.c.graphite)
                 .hover(|s| s.text_color(t.c.ink))
-                .cursor_pointer()
+                .cursor(cursors::hand())
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .on_click(move |_, _, cx| {
                     cx.stop_propagation();
@@ -953,7 +975,7 @@ fn render_math_element(
             .w(px(sym.width.max(8.0)))
             .h(px(sym.height.max(10.0)))
             .rounded(px(3.))
-            .cursor_pointer()
+            .cursor(cursors::hand())
             .on_hover(on_hover)
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .on_click(move |_, window, cx| {

@@ -4,6 +4,7 @@ use std::f32::consts::PI;
 use gpui_kit::*;
 
 use super::{color, hover, icon, pressable, r, theme_of, ClickHandler, Icon};
+use crate::cursors;
 use crate::motion::{tokens, transition_visual, Visual};
 
 /// A solid pill button (spec 4.7, `ui.css:33-36`): height 34, padding 0 16, `ink` fill, `paper` text, 13px.
@@ -32,9 +33,9 @@ pub fn solid_button(
         .text_size(r(13.))
         .child(label.into());
     if disabled {
-        return btn.opacity(0.4).into_any_element();
+        return btn.opacity(0.4).cursor(cursors::not_allowed()).into_any_element();
     }
-    btn = btn.cursor_pointer();
+    btn = btn.cursor(cursors::hand());
     if let Some(cb) = on_click {
         btn = btn.on_click(move |e, window, cx| cb(e, window, cx));
     }
@@ -66,7 +67,7 @@ pub fn close_button(
         .border_1()
         .border_color(border)
         .bg(bg)
-        .cursor_pointer()
+        .cursor(cursors::hand())
         .on_hover(on_hover)
         .child(icon(Icon::X, r(17.)).text_color(fg));
     if let Some(cb) = on_click {
@@ -106,7 +107,7 @@ fn track(id: ElementId, on: bool, [w, h, knob, inset, travel]: [f32; 5], small: 
         .h(px(h))
         .rounded_full()
         .bg(bg)
-        .cursor_pointer()
+        .cursor(cursors::hand())
         .child(div().absolute().top(px(inset)).left(px(inset) + x).size(px(knob)).rounded_full().bg(knob_bg))
 }
 
@@ -124,7 +125,7 @@ pub fn slider(id: impl Into<ElementId>, value: f32, width: f32, on_change: impl 
         .relative()
         .w(px(width))
         .h(px(20.))
-        .cursor_pointer()
+        .cursor(cursors::hand())
         .child(canvas(move |bounds, _, _| o1.set(bounds.origin.x), |_, _, _, _| {}).absolute().size_full())
         .child(div().absolute().left_0().top(px(8.)).w_full().h(px(4.)).rounded_full().bg(t.c.rule))
         .child(div().absolute().left_0().top(px(8.)).w(px(width * value)).h(px(4.)).rounded_full().bg(t.c.ink))
@@ -183,7 +184,7 @@ pub fn select_trigger(id: impl Into<ElementId>, label: impl Into<SharedString>, 
         .text_size(r(13.))
         .line_height(relative(1.3))
         .text_color(t.c.ink)
-        .cursor_pointer()
+        .cursor(cursors::hand())
         .on_hover(on_hover)
         .child(div().flex_1().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().child(label.into()))
         .child(icon(Icon::ChevronDown, r(13.)).text_color(chev_color).with_transformation(Transformation::rotate(radians(turn))))

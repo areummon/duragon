@@ -17,9 +17,10 @@ use duragon_core::model::DrawingState;
 use gpui_kit::*;
 use smallvec::smallvec;
 
+use crate::cursors;
 use crate::effects;
 use crate::fonts;
-use crate::motion::{presence, Enter, VisualExt};
+use crate::motion::{presence, Ease, Enter, VisualExt};
 use crate::state::{Layer, Modal, Models};
 use crate::theme::{self, theme, to_hex, Theme, ThemeState};
 use crate::ui::{self, close_button, icon_with_stroke, r, shadows, Icon, Stroke};
@@ -30,6 +31,8 @@ const VIEWBOX_PAD: f32 = 6.0;
 const MAX_CACHE_ENTRIES: usize = 128;
 const STEP_INITIAL_MS: u64 = 120;
 const STEP_INTERVAL_MS: u64 = 1300;
+const STEP_FADE_MS: f32 = 450.0;
+const STEP_HIDE_MS: f32 = 150.0;
 
 /// Size preset matching `Drawing.svelte`'s `margin | large | dialog`.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -115,10 +118,26 @@ struct DrawingCacheKey {
 
 type DrawingCache = HashMap<DrawingCacheKey, Result<Arc<RenderedDrawing>, String>>;
 
+/// Rasterized SVG drawing split into a base layer plus one transparent layer per `<g data-step>`,
+/// all sharing the exact same cropped viewBox so steps fade in smoothly on the GPU without per-frame
+/// SVG re-rasterization.
+#[derive(Clone)]
+pub struct LayeredDrawing {
+    pub base: Arc<RenderImage>,
+    pub steps: Vec<Arc<RenderImage>>,
+    pub width: f32,
+    pub height: f32,
+    pub captions: Vec<String>,
+}
+
+type LayeredCache = HashMap<(u64, ThemeFingerprint), Result<Arc<LayeredDrawing>, String>>;
+
 /// Callback invoked when the user clicks "See it larger" on a drawing card.
 pub type OnLarger = Arc<dyn Fn(&mut Window, &mut App) + 'static>;
 
 static DRAWING_CACHE: LazyLock<Mutex<DrawingCache>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
+static LAYERED_CACHE: LazyLock<Mutex<LayeredCache>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
 
 fn hash_svg(svg: &str) -> u64 {
@@ -348,30 +367,73 @@ pub fn render_drawing(svg: &str, t: &Theme, shown_steps: Option<usize>) -> Resul
     result
 }
 
-fn rasterize_drawing(svg: &str, t: &Theme, shown_steps: Option<usize>) -> Result<Arc<RenderedDrawing>, String> {
-    let captions = extract_step_captions(svg);
-    let opts = usvg_options();
-
-    // Measure full-visibility bounding box so vertical cropping stays identical across all steps.
-    let full_svg = preprocess_svg(svg, t, None);
-    let full_tree = resvg::usvg::Tree::from_str(&full_svg, &opts).map_err(|e| e.to_string())?;
-    let crop_vb = if let Some((vx, _vy, vw, _vh)) = parse_viewbox(&full_svg) {
-        let bbox = full_tree.root().bounding_box();
-        if bbox.height() > 0.0 && vw > 0.0 {
-            Some((vx, bbox.top() - VIEWBOX_PAD, vw, bbox.height() + VIEWBOX_PAD * 2.0))
-        } else {
-            None
+fn isolate_step_layer(preprocessed_svg: &str, target_step: Option<usize>) -> String {
+    match target_step {
+        None => {
+            // Base layer: hide every `<g data-step>` group, keeping all non-step elements visible.
+            hide_steps_after(preprocessed_svg, 0)
         }
-    } else {
-        None
-    };
+        Some(target) => {
+            // Step layer: wrap the body after `</style>` in `<g visibility="hidden">...</g>` and
+            // reveal only the `target`-th (1-indexed) `<g data-step>` with `visibility="visible"`.
+            let Some(style_end) = preprocessed_svg.find("</style>") else {
+                return preprocessed_svg.to_string();
+            };
+            let body_start = style_end + "</style>".len();
+            let Some(svg_close) = preprocessed_svg.rfind("</svg>") else {
+                return preprocessed_svg.to_string();
+            };
+            if svg_close <= body_start {
+                return preprocessed_svg.to_string();
+            }
+            let prefix = &preprocessed_svg[..body_start];
+            let body = &preprocessed_svg[body_start..svg_close];
+            let suffix = &preprocessed_svg[svg_close..];
 
-    let mut active_svg = preprocess_svg(svg, t, shown_steps);
-    if let Some((x, y, w, h)) = crop_vb {
-        active_svg = replace_viewbox(&active_svg, x, y, w, h);
+            let mut out = String::with_capacity(preprocessed_svg.len() + 96);
+            out.push_str(prefix);
+            out.push_str("<g visibility=\"hidden\">");
+            let mut rest = body;
+            let mut step_idx = 0usize;
+            while let Some(g_idx) = rest.find("<g") {
+                out.push_str(&rest[..g_idx]);
+                let after = &rest[g_idx..];
+                let Some(end_tag) = after.find('>') else {
+                    out.push_str(after);
+                    rest = "";
+                    break;
+                };
+                let tag = &after[..=end_tag];
+                if tag.contains("data-step") {
+                    step_idx += 1;
+                    out.push_str(&tag[..tag.len() - 1]);
+                    if step_idx == target {
+                        out.push_str(" visibility=\"visible\">");
+                    } else {
+                        out.push_str(" visibility=\"hidden\">");
+                    }
+                } else {
+                    out.push_str(tag);
+                }
+                rest = &after[end_tag + 1..];
+            }
+            out.push_str(rest);
+            out.push_str("</g>");
+            out.push_str(suffix);
+            out
+        }
     }
+}
 
-    let tree = resvg::usvg::Tree::from_str(&active_svg, &opts).map_err(|e| e.to_string())?;
+struct RasterizedTree {
+    image: Arc<RenderImage>,
+    rgba: Arc<[u8]>,
+    width: f32,
+    height: f32,
+}
+
+fn rasterize_svg_tree(active_svg: &str, opts: &resvg::usvg::Options<'static>) -> Result<RasterizedTree, String> {
+    let tree = resvg::usvg::Tree::from_str(active_svg, opts).map_err(|e| e.to_string())?;
     let sz = tree.size();
     let logical_w = sz.width().max(1.0);
     let logical_h = sz.height().max(1.0);
@@ -413,13 +475,90 @@ fn rasterize_drawing(svg: &str, t: &Theme, shown_steps: Option<usize>) -> Result
 
     let img = image::RgbaImage::from_raw(pw, ph, bgra).ok_or_else(|| "image buffer mismatch".to_string())?;
     let render_img = Arc::new(RenderImage::new(smallvec![image::Frame::new(img)]));
-    Ok(Arc::new(RenderedDrawing {
-        image: render_img,
-        width: logical_w,
-        height: logical_h,
-        captions,
-        rgba: Arc::from(rgba),
-    }))
+    Ok(RasterizedTree { image: render_img, rgba: Arc::from(rgba), width: logical_w, height: logical_h })
+}
+
+/// Renders an AI SVG drawing into cached per-step layers (`base` + `steps[0..N]`) sharing a single
+/// cropped viewBox, so step appearance animates smoothly via GPU layer opacity with 0 per-frame
+/// rasterization.
+pub fn render_layered_drawing(svg: &str, t: &Theme) -> Result<Arc<LayeredDrawing>, String> {
+    let key = (hash_svg(svg), ThemeFingerprint::of(t));
+    {
+        let cache = LAYERED_CACHE.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(hit) = cache.get(&key) {
+            return hit.clone();
+        }
+    }
+
+    let result = rasterize_layered_drawing(svg, t);
+    let mut cache = LAYERED_CACHE.lock().unwrap_or_else(|e| e.into_inner());
+    if cache.len() >= MAX_CACHE_ENTRIES {
+        cache.clear();
+    }
+    cache.insert(key, result.clone());
+    result
+}
+
+fn rasterize_layered_drawing(svg: &str, t: &Theme) -> Result<Arc<LayeredDrawing>, String> {
+    let captions = extract_step_captions(svg);
+    let opts = usvg_options();
+
+    let mut full_svg = preprocess_svg(svg, t, None);
+    let full_tree = resvg::usvg::Tree::from_str(&full_svg, &opts).map_err(|e| e.to_string())?;
+    if let Some((vx, _vy, vw, _vh)) = parse_viewbox(&full_svg) {
+        let bbox = full_tree.root().bounding_box();
+        if bbox.height() > 0.0 && vw > 0.0 {
+            full_svg = replace_viewbox(&full_svg, vx, bbox.top() - VIEWBOX_PAD, vw, bbox.height() + VIEWBOX_PAD * 2.0);
+        }
+    }
+
+    if captions.is_empty() {
+        let r = rasterize_svg_tree(&full_svg, &opts)?;
+        return Ok(Arc::new(LayeredDrawing { base: r.image, steps: Vec::new(), width: r.width, height: r.height, captions }));
+    }
+
+    let base_svg = isolate_step_layer(&full_svg, None);
+    let base = rasterize_svg_tree(&base_svg, &opts)?;
+    let mut steps = Vec::with_capacity(captions.len());
+    for step_idx in 1..=captions.len() {
+        let step_svg = isolate_step_layer(&full_svg, Some(step_idx));
+        steps.push(rasterize_svg_tree(&step_svg, &opts)?.image);
+    }
+
+    Ok(Arc::new(LayeredDrawing { base: base.image, steps, width: base.width, height: base.height, captions }))
+}
+
+fn rasterize_drawing(svg: &str, t: &Theme, shown_steps: Option<usize>) -> Result<Arc<RenderedDrawing>, String> {
+    let captions = extract_step_captions(svg);
+    let opts = usvg_options();
+
+    // Measure full-visibility bounding box so vertical cropping stays identical across all steps.
+    let full_svg = preprocess_svg(svg, t, None);
+    let full_tree = resvg::usvg::Tree::from_str(&full_svg, &opts).map_err(|e| e.to_string())?;
+    let crop_vb = if let Some((vx, _vy, vw, _vh)) = parse_viewbox(&full_svg) {
+        let bbox = full_tree.root().bounding_box();
+        if bbox.height() > 0.0 && vw > 0.0 {
+            Some((vx, bbox.top() - VIEWBOX_PAD, vw, bbox.height() + VIEWBOX_PAD * 2.0))
+        } else {
+            None
+        }
+    } else {
+        None
+    };
+
+    let mut active_svg = preprocess_svg(svg, t, shown_steps);
+    if let Some((x, y, w, h)) = crop_vb {
+        active_svg = replace_viewbox(&active_svg, x, y, w, h);
+    }
+
+    let r = rasterize_svg_tree(&active_svg, &opts)?;
+    Ok(Arc::new(RenderedDrawing { image: r.image, width: r.width, height: r.height, captions, rgba: r.rgba }))
+}
+
+#[derive(Clone, Copy, Debug)]
+enum StepTransition {
+    Reveal(Instant),
+    Hide(Instant),
 }
 
 #[derive(Clone, Debug)]
@@ -428,6 +567,7 @@ struct PlaybackState {
     shown: usize,
     playing: bool,
     started_at: Instant,
+    transitions: Vec<Option<StepTransition>>,
 }
 
 /// Renders an AI drawing card (`pending` / `failed` / `done`) with step playback controls and optional
@@ -475,58 +615,139 @@ pub fn render_drawing_card(
             let total = captions.len();
             let svg_h = hash_svg(svg_str);
             let now = cx.background_executor().now();
+            let should_play = fresh && !t.reduced_motion && forced_step.is_none();
 
             let state = window.use_keyed_state((id.clone(), "playback"), cx, |_, _| PlaybackState {
                 svg_hash: svg_h,
-                shown: if fresh && total > 0 { 0 } else { total },
-                playing: fresh && total > 0,
+                shown: if should_play { 0 } else { total },
+                playing: should_play,
                 started_at: now,
+                transitions: vec![None; total],
             });
 
-            let (shown, _playing) = {
+            let (shown, base_opacity, step_opacities, still_animating) = {
                 let mut st = state.read(cx).clone();
                 let mut mutated = false;
-                if st.svg_hash != svg_h {
+                if st.svg_hash != svg_h || st.transitions.len() != total {
                     st.svg_hash = svg_h;
-                    st.shown = if fresh && total > 0 { 0 } else { total };
-                    st.playing = fresh && total > 0;
+                    st.shown = if should_play { 0 } else { total };
+                    st.playing = should_play;
                     st.started_at = now;
+                    st.transitions = vec![None; total];
                     mutated = true;
                 }
+
+                let mut base_op = 1.0f32;
+                let mut opacities = vec![0.0f32; total];
+                let mut animating = false;
+
                 if let Some(step) = forced_step {
                     let clamped = step.min(total);
-                    if st.shown != clamped || st.playing {
+                    if st.shown != clamped || st.playing || st.transitions.iter().any(Option::is_some) {
                         st.shown = clamped;
                         st.playing = false;
+                        st.transitions.fill(None);
                         mutated = true;
                     }
-                } else if st.playing && total > 0 {
-                    let elapsed = now.saturating_duration_since(st.started_at);
-                    let elapsed_ms = elapsed.as_millis() as u64;
-                    let target = if elapsed_ms < STEP_INITIAL_MS {
-                        0
-                    } else {
-                        (1 + (elapsed_ms - STEP_INITIAL_MS) / STEP_INTERVAL_MS).min(total as u64) as usize
-                    };
-                    if target != st.shown {
-                        st.shown = target;
-                        mutated = true;
+                    for op in opacities.iter_mut().take(st.shown) {
+                        *op = 1.0;
                     }
-                    if st.shown >= total {
+                } else if t.reduced_motion {
+                    if st.playing {
+                        st.shown = total;
                         st.playing = false;
                         mutated = true;
+                    }
+                    if st.transitions.iter().any(Option::is_some) {
+                        st.transitions.fill(None);
+                        mutated = true;
+                    }
+                    for op in opacities.iter_mut().take(st.shown) {
+                        *op = 1.0;
+                    }
+                } else if st.playing {
+                    let elapsed_ms = now.saturating_duration_since(st.started_at).as_secs_f32() * 1000.0;
+                    if total == 0 {
+                        let p = (elapsed_ms / STEP_FADE_MS).clamp(0.0, 1.0);
+                        base_op = Ease::Step.sample(p).clamp(0.0, 1.0);
+                        if p < 1.0 {
+                            animating = true;
+                        } else {
+                            st.playing = false;
+                            mutated = true;
+                        }
                     } else {
-                        window.request_animation_frame();
+                        let target = if elapsed_ms < STEP_INITIAL_MS as f32 {
+                            0
+                        } else {
+                            (1 + ((elapsed_ms - STEP_INITIAL_MS as f32) / STEP_INTERVAL_MS as f32).floor() as usize)
+                                .min(total)
+                        };
+                        if target != st.shown {
+                            st.shown = target;
+                            mutated = true;
+                        }
+                        for (i, op) in opacities.iter_mut().enumerate() {
+                            let reveal_at = STEP_INITIAL_MS as f32 + (i as f32) * (STEP_INTERVAL_MS as f32);
+                            if elapsed_ms < reveal_at {
+                                *op = 0.0;
+                                animating = true;
+                            } else {
+                                let p = ((elapsed_ms - reveal_at) / STEP_FADE_MS).clamp(0.0, 1.0);
+                                *op = Ease::Step.sample(p).clamp(0.0, 1.0);
+                                if p < 1.0 {
+                                    animating = true;
+                                }
+                            }
+                        }
+                        if !animating {
+                            st.playing = false;
+                            mutated = true;
+                        }
+                    }
+                } else {
+                    for (i, op) in opacities.iter_mut().enumerate() {
+                        match st.transitions[i] {
+                            Some(StepTransition::Reveal(at)) => {
+                                let p = (now.saturating_duration_since(at).as_secs_f32() * 1000.0 / STEP_FADE_MS)
+                                    .clamp(0.0, 1.0);
+                                *op = Ease::Step.sample(p).clamp(0.0, 1.0);
+                                if p < 1.0 {
+                                    animating = true;
+                                } else {
+                                    st.transitions[i] = None;
+                                    mutated = true;
+                                }
+                            }
+                            Some(StepTransition::Hide(at)) => {
+                                let p = (now.saturating_duration_since(at).as_secs_f32() * 1000.0 / STEP_HIDE_MS)
+                                    .clamp(0.0, 1.0);
+                                *op = (1.0 - p).clamp(0.0, 1.0);
+                                if p < 1.0 {
+                                    animating = true;
+                                } else {
+                                    st.transitions[i] = None;
+                                    mutated = true;
+                                }
+                            }
+                            None => {
+                                *op = if i < st.shown { 1.0 } else { 0.0 };
+                            }
+                        }
                     }
                 }
+
                 if mutated {
                     state.update(cx, |s, _| *s = st.clone());
                 }
-                (st.shown, st.playing)
+                (st.shown, base_op, opacities, animating)
             };
 
-            let shown_opt = (total > 0).then_some(shown);
-            let Ok(rendered) = render_drawing(svg_str, &t, shown_opt) else {
+            if still_animating {
+                window.request_animation_frame();
+            }
+
+            let Ok(rendered) = render_layered_drawing(svg_str, &t) else {
                 return div()
                     .py(px(6.))
                     .font_family(t.font.serif)
@@ -553,17 +774,37 @@ pub fn render_drawing_card(
                 DrawingSize::Dialog => figure.max_w(px(640.)).mx_auto(),
             };
 
-            figure = figure.child(
-                div()
-                    .w_full()
-                    .flex()
-                    .justify_center()
-                    .child(
-                        img(ImageSource::Render(rendered.image.clone()))
-                            .w(px(draw_w))
-                            .h(px(draw_h)),
-                    ),
-            );
+            let mut stack = div().relative().w(px(draw_w)).h(px(draw_h));
+            if base_opacity > 0.001 {
+                stack = stack.child(
+                    div()
+                        .absolute()
+                        .inset_0()
+                        .opacity(base_opacity)
+                        .child(
+                            img(ImageSource::Render(rendered.base.clone()))
+                                .w(px(draw_w))
+                                .h(px(draw_h)),
+                        ),
+                );
+            }
+            for (step_img, &op) in rendered.steps.iter().zip(&step_opacities) {
+                if op > 0.001 {
+                    stack = stack.child(
+                        div()
+                            .absolute()
+                            .inset_0()
+                            .opacity(op)
+                            .child(
+                                img(ImageSource::Render(step_img.clone()))
+                                    .w(px(draw_w))
+                                    .h(px(draw_h)),
+                            ),
+                    );
+                }
+            }
+
+            figure = figure.child(div().w_full().flex().justify_center().child(stack));
 
             if total > 0 {
                 let display_idx = shown.max(1);
@@ -575,6 +816,7 @@ pub fn render_drawing_card(
                 let st_next = state.clone();
                 let st_replay = state.clone();
 
+                let reduced = t.reduced_motion;
                 let controls = div()
                     .flex()
                     .flex_none()
@@ -590,10 +832,18 @@ pub fn render_drawing_card(
                         14.0,
                         prev_disabled,
                         &t,
-                        move |_, _, cx| {
+                        move |_, window, cx| {
+                            let now = cx.background_executor().now();
                             st_prev.update(cx, |s, cx| {
+                                let prev = s.shown;
                                 s.playing = false;
                                 s.shown = s.shown.saturating_sub(1).max(1);
+                                if !reduced && s.shown < prev {
+                                    if let Some(slot) = s.transitions.get_mut(s.shown) {
+                                        *slot = Some(StepTransition::Hide(now));
+                                    }
+                                    window.request_animation_frame();
+                                }
                                 cx.notify();
                             });
                         },
@@ -610,10 +860,18 @@ pub fn render_drawing_card(
                         14.0,
                         next_disabled,
                         &t,
-                        move |_, _, cx| {
+                        move |_, window, cx| {
+                            let now = cx.background_executor().now();
                             st_next.update(cx, |s, cx| {
+                                let prev = s.shown;
                                 s.playing = false;
                                 s.shown = (s.shown + 1).min(total);
+                                if !reduced && s.shown > prev {
+                                    if let Some(slot) = s.transitions.get_mut(prev) {
+                                        *slot = Some(StepTransition::Reveal(now));
+                                    }
+                                    window.request_animation_frame();
+                                }
                                 cx.notify();
                             });
                         },
@@ -627,12 +885,18 @@ pub fn render_drawing_card(
                         move |_, window, cx| {
                             let now = cx.background_executor().now();
                             st_replay.update(cx, |s, cx| {
-                                s.shown = 0;
-                                s.playing = true;
-                                s.started_at = now;
+                                s.transitions.fill(None);
+                                if reduced {
+                                    s.shown = total;
+                                    s.playing = false;
+                                } else {
+                                    s.shown = 0;
+                                    s.playing = true;
+                                    s.started_at = now;
+                                    window.request_animation_frame();
+                                }
                                 cx.notify();
                             });
-                            window.request_animation_frame();
                         },
                     ));
 
@@ -671,7 +935,7 @@ pub fn render_drawing_card(
                             .text_size(px(12.5))
                             .line_height(relative(1.55))
                             .text_color(if hovered { t.c.graphite } else { t.c.faint })
-                            .cursor_pointer()
+                            .cursor(cursors::hand())
                             .on_hover(on_hover)
                             .on_click(move |_, window, cx| {
                                 cx.stop_propagation();
@@ -705,10 +969,10 @@ fn step_button(
         .text_color(t.c.faint)
         .child(icon_with_stroke(ic, r(size), Stroke::W16).text_color(t.c.faint));
     if disabled {
-        btn = btn.opacity(0.35);
+        btn = btn.opacity(0.35).cursor(cursors::not_allowed());
     } else {
         btn = btn
-            .cursor_pointer()
+            .cursor(cursors::hand())
             .hover(|s| s.text_color(t.c.ink))
             .on_click(move |e, window, cx| {
                 cx.stop_propagation();

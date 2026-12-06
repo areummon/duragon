@@ -1074,6 +1074,20 @@ fn collect_code_keys(node: &Node, out: &mut Vec<u64>) {
     }
 }
 
+/// Collects document position ranges of all `NoteLink` inline atoms inside `node`.
+fn collect_note_link_ranges(node: &Node, base: Pos, out: &mut Vec<Range<Pos>>) {
+    let mut pos = base.get() + 1;
+    for child in node.children() {
+        let sz = child.size();
+        if matches!(child.ty(), duragon_editor::NodeType::NoteLink { .. }) {
+            out.push(Pos::new(pos)..Pos::new(pos + sz));
+        } else if !child.children().is_empty() {
+            collect_note_link_ranges(child, Pos::new(pos), out);
+        }
+        pos += sz;
+    }
+}
+
 /// The layout kind of a top-level node, without projecting its text.
 fn container_of(b: &Node) -> Container {
     use duragon_editor::NodeType;
@@ -1230,7 +1244,7 @@ impl Draw<'_, '_> {
                     .pt(px(size * 0.2))
                     .flex()
                     .justify_center()
-                    .cursor_text()
+                    .cursor(crate::cursors::hand())
                     .on_mouse_down(MouseButton::Left, self.cx.listener(move |this, _, window, cx| {
                         cx.stop_propagation();
                         window.focus(&this.focus, cx);
@@ -1583,8 +1597,20 @@ impl Render for NoteEditor {
                 geometry.borrow_mut().blocks = keys.iter().copied().zip(bounds).collect();
             });
 
+        let mut hand_ranges: Vec<Range<Pos>> = Vec::new();
+        for (b, &origin) in blocks.iter().zip(&origins) {
+            collect_note_link_ranges(b, origin, &mut hand_ranges);
+        }
+        for &(from, to, _) in &self.math_atoms_frame {
+            hand_ranges.push(from..to);
+        }
+        for d in &dotted_underlines {
+            hand_ranges.push(d.range.clone());
+        }
+
         let mut el = EditorElement::new(flow.into_any_element(), leaf_infos, self.geometry.clone()).with_decorations(decorations);
         el.dotted_underlines = dotted_underlines;
+        el.hand_ranges = hand_ranges;
         el.input_handler = Some((self.focus.clone(), cx.entity()));
         if focused && sel.is_empty(&self.state.doc) && self.caret_visible {
             el.caret = Some((sel.head(&self.state.doc), t.c.ink.into()));
@@ -1605,13 +1631,14 @@ impl Render for NoteEditor {
             }
         }));
 
+        let editor_cursor = if self.vim_block_caret(cx) { crate::cursors::default() } else { crate::cursors::text() };
         let viewport = self.viewport.clone();
         let mut root = div()
             .id("note-editor")
             .relative()
             .track_focus(&self.focus)
             .key_context(bindings::CONTEXT)
-            .cursor_text()
+            .cursor(editor_cursor)
             .font_family(t.font.sans)
             .text_color(t.c.ink)
             .text_size(px(size))

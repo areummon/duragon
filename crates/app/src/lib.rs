@@ -2,6 +2,7 @@
 pub mod args;
 pub mod assets;
 pub mod boot;
+pub mod cursors;
 pub mod dirs;
 pub mod editor;
 pub mod effects;
