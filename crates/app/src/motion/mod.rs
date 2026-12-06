@@ -304,15 +304,12 @@ pub trait VisualExt: IntoElement + Sized {
     }
 
     /// Like [`VisualExt::visual`], pinning scale around `origin` (0..=1 in each axis, e.g. `(0.0, 0.0)` for top-left).
+    /// Always keeps `RevealBox` and `ScaleBox` mounted (both fast-path at identity `1.0`) so child
+    /// `GlobalElementId` paths never shift mid-click as an entrance or press animation settles.
     fn visual_with_origin(self, id: impl Into<ElementId>, v: Visual, origin: Point<f32>) -> AnyElement {
         let id: ElementId = id.into();
-        let mut el = self.into_any_element();
-        if v.reveal < 1.0 {
-            el = reveal_box((id.clone(), "reveal"), v.reveal, el).into_any_element();
-        }
-        if (v.scale - 1.0).abs() > f32::EPSILON {
-            el = scale_box((id, "scale"), v.scale, el).origin(origin.x, origin.y).into_any_element();
-        }
+        let el = reveal_box((id.clone(), "reveal"), v.reveal, self).into_any_element();
+        let el = scale_box((id, "scale"), v.scale, el).origin(origin.x, origin.y).into_any_element();
         div().relative().left(v.offset.x).top(v.offset.y).opacity(v.opacity).child(el).into_any_element()
     }
 }

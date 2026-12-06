@@ -28,6 +28,7 @@ const CHIPS: [&str; 3] = [
 
 pub struct ChatPanel {
     focus: FocusHandle,
+    caret: crate::ui::CaretBlink,
     scroll: ScrollHandle,
     draft: String,
     copied_until: Option<Instant>,
@@ -62,6 +63,7 @@ impl ChatPanel {
 
         Self {
             focus,
+            caret: crate::ui::CaretBlink::default(),
             scroll: ScrollHandle::new(),
             draft: String::new(),
             copied_until: None,
@@ -182,6 +184,7 @@ impl ChatPanel {
         if k.key == "backspace" {
             cx.stop_propagation();
             self.draft.pop();
+            self.caret.reset(cx, |this| &mut this.caret);
             cx.notify();
             return;
         }
@@ -190,6 +193,7 @@ impl ChatPanel {
             if let Some(item) = cx.read_from_clipboard() {
                 if let Some(txt) = item.text() {
                     self.draft.push_str(&txt);
+                    self.caret.reset(cx, |this| &mut this.caret);
                     cx.notify();
                 }
             }
@@ -200,8 +204,16 @@ impl ChatPanel {
                 if !ch.is_empty() && !ch.chars().all(|c| c.is_control()) {
                     cx.stop_propagation();
                     self.draft.push_str(ch);
+                    self.caret.reset(cx, |this| &mut this.caret);
                     cx.notify();
+                    return;
                 }
+            }
+            if k.key == "space" {
+                cx.stop_propagation();
+                self.draft.push(' ');
+                self.caret.reset(cx, |this| &mut this.caret);
+                cx.notify();
             }
         }
     }
@@ -655,6 +667,7 @@ impl Render for ChatPanel {
         // Compose footer
         let can_send = !self.draft.trim().is_empty();
         let composer_focused = self.focus.is_focused(window);
+        self.caret.sync(composer_focused, t.reduced_motion, cx, |this| &mut this.caret);
         let send_btn = {
             let mut btn = div()
                 .test_id(TestId::ChatSend)
@@ -688,26 +701,27 @@ impl Render for ChatPanel {
             .font_family(t.font.sans)
             .text_size(px(15.))
             .line_height(relative(1.3))
-            .text_color(if self.draft.is_empty() { t.c.faint } else { t.c.ink })
             .cursor_text()
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|this, _, window, cx| {
                     cx.stop_propagation();
                     window.focus(&this.focus, cx);
+                    this.caret.reset(cx, |p| &mut p.caret);
+                    cx.notify();
                 }),
             )
             .on_key_down(cx.listener(Self::on_composer_key_down))
-            .child(if self.draft.is_empty() {
-                if composer_focused {
-                    // Subtle placeholder with active focus
-                    "Ask about this note…".to_string()
-                } else {
-                    "Ask about this note…".to_string()
-                }
-            } else {
-                self.draft.clone()
-            });
+            .child(crate::ui::composer_content(
+                &self.draft,
+                "Ask about this note…",
+                composer_focused,
+                self.caret.visible(),
+                18.0,
+                t.c.ink,
+                t.c.ink,
+                Hsla::from(t.c.faint),
+            ));
 
         let compose = div()
             .flex()

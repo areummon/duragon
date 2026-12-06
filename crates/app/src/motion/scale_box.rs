@@ -32,6 +32,10 @@ pub fn scale_box(id: impl Into<ElementId>, scale: f32, child: impl IntoElement) 
 }
 
 impl ScaleBox {
+    fn is_identity(&self) -> bool {
+        (self.scale - 1.0).abs() <= f32::EPSILON && self.dy == px(0.)
+    }
+
     pub fn origin(mut self, x: f32, y: f32) -> Self {
         self.origin = point(x, y);
         self
@@ -50,7 +54,7 @@ impl ScaleBox {
 }
 
 impl Element for ScaleBox {
-    type RequestLayoutState = ();
+    type RequestLayoutState = bool;
     type PrepaintState = ();
 
     fn id(&self) -> Option<ElementId> {
@@ -66,7 +70,11 @@ impl Element for ScaleBox {
         _: Option<&InspectorElementId>,
         window: &mut Window,
         cx: &mut App,
-    ) -> (LayoutId, ()) {
+    ) -> (LayoutId, bool) {
+        if self.is_identity() {
+            let child_layout = self.child.request_layout(window, cx);
+            return (child_layout, true);
+        }
         let natural = window.with_element_state(id.unwrap(), |s: Option<BoxState>, _| {
             let s = s.unwrap_or_default();
             (s.natural, s)
@@ -81,7 +89,7 @@ impl Element for ScaleBox {
             }
             style.size.height = n.height.into();
         }
-        (window.request_layout(style, None, cx), ())
+        (window.request_layout(style, None, cx), false)
     }
 
     fn prepaint(
@@ -89,10 +97,19 @@ impl Element for ScaleBox {
         id: Option<&GlobalElementId>,
         _: Option<&InspectorElementId>,
         bounds: Bounds<Pixels>,
-        _: &mut (),
+        fast_path: &mut bool,
         window: &mut Window,
         cx: &mut App,
     ) {
+        if *fast_path {
+            self.child.prepaint(window, cx);
+            window.with_element_state(id.unwrap(), |st: Option<BoxState>, _| {
+                let mut st = st.unwrap_or_default();
+                st.natural = Some(bounds.size);
+                ((), st)
+            });
+            return;
+        }
         let s = self.scale;
         let rem = window.rem_size();
         let scaled = window.with_rem_size(Some(rem * s), |window| {
@@ -134,11 +151,15 @@ impl Element for ScaleBox {
         _: Option<&GlobalElementId>,
         _: Option<&InspectorElementId>,
         _: Bounds<Pixels>,
-        _: &mut (),
+        fast_path: &mut bool,
         _: &mut (),
         window: &mut Window,
         cx: &mut App,
     ) {
+        if *fast_path {
+            self.child.paint(window, cx);
+            return;
+        }
         let rem = window.rem_size();
         window.with_rem_size(Some(rem * self.scale), |window| self.child.paint(window, cx));
     }

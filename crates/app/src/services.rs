@@ -116,18 +116,40 @@ impl Services {
             return;
         }
         services.rt.spawn(async move {
-            let res = match job {
-                AiJob::Read { note_id, target, nth } => services.ai.read(&note_id, &target, nth).await,
-                AiJob::Answer { note_id, target, nth } => services.ai.answer(&note_id, &target, nth).await,
-                AiJob::Reply { thread_id, text } => services.ai.reply(&thread_id, &text).await,
-                AiJob::Ask { note_id, target, question, nth } => {
-                    services.ai.ask_selection(&note_id, &target, question.as_deref(), nth).await
+            let (note_id, task, res) = match job {
+                AiJob::Read { note_id, target, nth } => {
+                    let r = services.ai.read(&note_id, &target, nth).await;
+                    (Some(note_id), AiTask::Read, r)
                 }
-                AiJob::Visualize { note_id, target } => services.ai.visualize(&note_id, &target).await,
-                AiJob::CancelRead { .. } => Ok(()),
+                AiJob::Answer { note_id, target, nth } => {
+                    let r = services.ai.answer(&note_id, &target, nth).await;
+                    (Some(note_id), AiTask::Answer, r)
+                }
+                AiJob::Reply { thread_id, text } => {
+                    let nid = services.db.get_thread(&thread_id).ok().map(|t| t.note_id);
+                    let r = services.ai.reply(&thread_id, &text).await;
+                    (nid, AiTask::Reply, r)
+                }
+                AiJob::Ask { note_id, target, question, nth } => {
+                    let r = services.ai.ask_selection(&note_id, &target, question.as_deref(), nth).await;
+                    (Some(note_id), AiTask::Ask, r)
+                }
+                AiJob::Visualize { note_id, target } => {
+                    let r = services.ai.visualize(&note_id, &target).await;
+                    (Some(note_id), AiTask::Visualize, r)
+                }
+                AiJob::CancelRead { .. } => (None, AiTask::Read, Ok(())),
             };
             if let Err(e) = res {
-                eprintln!("duragon: ai task error: {e:#}");
+                let message = format!("{e:#}");
+                eprintln!("duragon: ai task error ({}): {message}", task.as_str());
+                if let Some(note_id) = note_id {
+                    services.ai.events.emit(duragon_core::events::CoreEvent::AiError {
+                        note_id,
+                        task,
+                        message,
+                    });
+                }
             }
         });
     }

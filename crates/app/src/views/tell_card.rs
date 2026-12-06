@@ -13,6 +13,7 @@ use crate::verify::test_id::{TestId, TestIdExt};
 
 pub struct TellCard {
     focus: FocusHandle,
+    caret: ui::CaretBlink,
     draft: String,
     note_id: Option<String>,
 }
@@ -34,7 +35,7 @@ impl TellCard {
         })
         .detach();
 
-        Self { focus, draft: String::new(), note_id: None }
+        Self { focus, caret: ui::CaretBlink::default(), draft: String::new(), note_id: None }
     }
 
     pub fn focus_handle(&self) -> FocusHandle {
@@ -104,17 +105,20 @@ impl TellCard {
         match k.key.as_str() {
             "backspace" => {
                 if self.draft.pop().is_some() {
+                    self.caret.reset(cx, |this| &mut this.caret);
                     cx.notify();
                 }
                 cx.stop_propagation();
             }
             "enter" | "return" => {
                 self.draft.push('\n');
+                self.caret.reset(cx, |this| &mut this.caret);
                 cx.notify();
                 cx.stop_propagation();
             }
             "space" => {
                 self.draft.push(' ');
+                self.caret.reset(cx, |this| &mut this.caret);
                 cx.notify();
                 cx.stop_propagation();
             }
@@ -122,6 +126,7 @@ impl TellCard {
                 if let Some(ch) = &k.key_char {
                     if !ch.is_empty() && !ch.chars().all(|c| c.is_control()) {
                         self.draft.push_str(ch);
+                        self.caret.reset(cx, |this| &mut this.caret);
                         cx.notify();
                         cx.stop_propagation();
                     }
@@ -203,13 +208,18 @@ impl Render for TellCard {
             save_btn = save_btn.opacity(0.3);
         }
 
-        let input_text = if self.draft.is_empty() {
-            div()
-                .text_color(with_alpha(t.c.faint, 0.8))
-                .child("Prep for a system design interview. Be tough on hand-waving.")
-        } else {
-            div().text_color(t.c.ink).child(self.draft.clone())
-        };
+        let focused = self.focus.is_focused(window);
+        self.caret.sync(focused, t.reduced_motion, cx, |this| &mut this.caret);
+        let input_text = ui::composer_content(
+            &self.draft,
+            "Prep for a system design interview. Be tough on hand-waving.",
+            focused,
+            self.caret.visible(),
+            20.0,
+            t.c.ink,
+            t.c.ink,
+            Hsla::from(with_alpha(t.c.faint, 0.8)),
+        );
 
         let card = div()
             .test_id(TestId::TellCard)

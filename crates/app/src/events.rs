@@ -59,6 +59,11 @@ pub fn route(event: CoreEvent, cx: &mut App) {
             }
         }
         CoreEvent::AiError { note_id, task, message } => {
+            eprintln!("duragon: ai error ({}): {message}", task.as_str());
+            let toast_msg = format_ai_error(&message);
+            models.toasts.update(cx, |toasts, cx| {
+                toasts.show(toast_msg, None, cx);
+            });
             if let Some(scope) = open_scope.filter(|s| s.id == note_id) {
                 if task == AiTask::Chat {
                     scope.chat.update(cx, |chat, cx| chat.on_error(task, cx));
@@ -126,5 +131,20 @@ pub fn route(event: CoreEvent, cx: &mut App) {
         }
         CoreEvent::AboutUpdated(about) => models.settings.update(cx, |s, cx| s.about_updated(about, cx)),
         CoreEvent::Voice(event) => models.voice.update(cx, |voice, cx| voice.apply(event, cx)),
+    }
+}
+
+fn format_ai_error(message: &str) -> String {
+    let trimmed = message.trim();
+    if trimmed.is_empty() {
+        return "Couldn’t reach the model.".to_string();
+    }
+    let single_line: String = trimmed.split_whitespace().collect::<Vec<_>>().join(" ");
+    let mut chars = single_line.chars();
+    let short: String = chars.by_ref().take(180).collect();
+    if chars.next().is_some() {
+        format!("Couldn’t reach the model: {short}…")
+    } else {
+        format!("Couldn’t reach the model: {short}")
     }
 }

@@ -292,6 +292,7 @@ pub struct ThreadCard {
     threads: Entity<Threads>,
     draft: String,
     focus: FocusHandle,
+    caret: ui::CaretBlink,
     scroll: ScrollHandle,
     menu_open: bool,
     leaving: bool,
@@ -312,11 +313,20 @@ impl ThreadCard {
             threads,
             draft: String::new(),
             focus: cx.focus_handle(),
+            caret: ui::CaretBlink::default(),
             scroll: ScrollHandle::new(),
             menu_open: false,
             leaving: false,
             autofocused_inline: false,
         }
+    }
+
+    pub fn focus_handle(&self) -> FocusHandle {
+        self.focus.clone()
+    }
+
+    pub fn caret_visible(&self) -> bool {
+        self.caret.visible()
     }
 
     pub fn set_variant(&mut self, variant: ThreadVariant, cx: &mut Context<Self>) {
@@ -401,6 +411,7 @@ impl ThreadCard {
         if k.key == "backspace" {
             cx.stop_propagation();
             self.draft.pop();
+            self.caret.reset(cx, |this| &mut this.caret);
             cx.notify();
             return;
         }
@@ -409,6 +420,7 @@ impl ThreadCard {
             if let Some(item) = cx.read_from_clipboard() {
                 if let Some(txt) = item.text() {
                     self.draft.push_str(&txt);
+                    self.caret.reset(cx, |this| &mut this.caret);
                     cx.notify();
                 }
             }
@@ -419,8 +431,16 @@ impl ThreadCard {
                 if !ch.is_empty() && !ch.chars().all(|c| c.is_control()) {
                     cx.stop_propagation();
                     self.draft.push_str(ch);
+                    self.caret.reset(cx, |this| &mut this.caret);
                     cx.notify();
+                    return;
                 }
+            }
+            if k.key == "space" {
+                cx.stop_propagation();
+                self.draft.push(' ');
+                self.caret.reset(cx, |this| &mut this.caret);
+                cx.notify();
             }
         }
     }
@@ -942,6 +962,7 @@ impl Render for ThreadCard {
 
         // Reply composer with focused underline gradient (`Thread.svelte:341-383`).
         let input_focused = self.focus.is_focused(window);
+        self.caret.sync(input_focused, t.reduced_motion, cx, |this| &mut this.caret);
         let has_draft = !self.draft.trim().is_empty();
         let placeholder_color = Hsla::from(t.c.faint).opacity(0.7);
         let underline_scale = crate::motion::transition_visual(
@@ -971,15 +992,21 @@ impl Render for ThreadCard {
                 cx.listener(|this, _, window, cx| {
                     cx.stop_propagation();
                     window.focus(&this.focus, cx);
+                    this.caret.reset(cx, |t| &mut t.caret);
                     cx.notify();
                 }),
             )
             .on_key_down(cx.listener(Self::on_reply_key_down))
-            .child(if self.draft.is_empty() {
-                div().text_color(placeholder_color).child("Write back…").into_any_element()
-            } else {
-                div().text_color(t.c.ink).child(self.draft.clone()).into_any_element()
-            });
+            .child(ui::composer_content(
+                &self.draft,
+                "Write back…",
+                input_focused,
+                self.caret.visible(),
+                18.0,
+                t.c.riddle,
+                t.c.ink,
+                placeholder_color,
+            ));
 
         let send_btn = div()
             .id(SharedString::from(format!("thread-send-{}", self.thread_id)))
@@ -1005,6 +1032,16 @@ impl Render for ThreadCard {
             .flex()
             .items_end()
             .gap(px(8.))
+            .cursor_text()
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _, window, cx| {
+                    cx.stop_propagation();
+                    window.focus(&this.focus, cx);
+                    this.caret.reset(cx, |t| &mut t.caret);
+                    cx.notify();
+                }),
+            )
             .child(reply_input)
             .child(send_btn);
 

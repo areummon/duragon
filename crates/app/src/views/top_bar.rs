@@ -232,11 +232,7 @@ impl Render for TopBar {
             });
         }
         let chat_el = if chat_open {
-            if (chat_v.scale - 1.0).abs() > f32::EPSILON {
-                crate::motion::scale_box("topbar-chat-away-scale", chat_v.scale, chat_btn).into_any_element()
-            } else {
-                chat_btn.into_any_element()
-            }
+            crate::motion::scale_box("topbar-chat-away-scale", chat_v.scale, chat_btn).into_any_element()
         } else {
             ui::pressable(&chat_id, 0.97, CHAT_PRESS, chat_btn, window, cx)
         };

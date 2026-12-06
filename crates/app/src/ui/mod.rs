@@ -103,11 +103,159 @@ pub(crate) fn pressable(
                 }
             });
         });
-    if (scale - 1.0).abs() > f32::EPSILON {
-        motion::scale_box((id.clone(), "press-box"), scale, el).into_any_element()
-    } else {
-        el.into_any_element()
+    // Always wrap in ScaleBox (which fast-paths at scale == 1.0) so `el`'s `GlobalElementId`
+    // never changes between `MouseDown` and `MouseUp` when press scale starts animating.
+    motion::scale_box((id.clone(), "press-box"), scale, el).into_any_element()
+}
+
+pub const CARET_BLINK_MS: u64 = 530;
+
+/// Timer-driven blinking caret for custom text composers (530ms blink, static under reduced motion,
+/// zero idle frames when unfocused).
+#[derive(Default)]
+pub struct CaretBlink {
+    was_focused: bool,
+    visible: bool,
+    task: Option<Task<()>>,
+}
+
+impl CaretBlink {
+    pub fn visible(&self) -> bool {
+        self.visible
     }
+
+    pub fn sync<V: 'static>(
+        &mut self,
+        focused: bool,
+        reduced_motion: bool,
+        cx: &mut Context<V>,
+        field: fn(&mut V) -> &mut Self,
+    ) {
+        if !focused {
+            self.was_focused = false;
+            self.visible = false;
+            self.task = None;
+            return;
+        }
+        if !self.was_focused {
+            self.was_focused = true;
+            self.visible = true;
+        }
+        if reduced_motion {
+            self.visible = true;
+            self.task = None;
+            return;
+        }
+        if self.task.is_none() {
+            self.start_timer(cx, field);
+        }
+    }
+
+    pub fn reset<V: 'static>(&mut self, cx: &mut Context<V>, field: fn(&mut V) -> &mut Self) {
+        self.visible = true;
+        if self.was_focused && !theme::theme(cx).reduced_motion {
+            self.start_timer(cx, field);
+        } else {
+            self.task = None;
+        }
+    }
+
+    fn start_timer<V: 'static>(&mut self, cx: &mut Context<V>, field: fn(&mut V) -> &mut Self) {
+        self.task = Some(cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor().timer(std::time::Duration::from_millis(CARET_BLINK_MS)).await;
+                let keep_going = this
+                    .update(cx, |view, cx| {
+                        let reduced = theme::theme(cx).reduced_motion;
+                        let blink = field(view);
+                        if !blink.was_focused || reduced {
+                            blink.visible = blink.was_focused;
+                            blink.task = None;
+                            return false;
+                        }
+                        blink.visible = !blink.visible;
+                        cx.notify();
+                        true
+                    })
+                    .unwrap_or(false);
+                if !keep_going {
+                    break;
+                }
+            }
+        }));
+    }
+}
+
+/// Renders a 1.5px text caret bar when focused (hidden via opacity during off-phase so layout never shifts).
+pub fn caret_bar(visible: bool, height: f32, color: Rgba) -> Div {
+    div()
+        .flex_none()
+        .w(px(1.5))
+        .h(px(height))
+        .rounded(px(0.75))
+        .bg(color)
+        .opacity(if visible { 1.0 } else { 0.0 })
+}
+
+/// Renders a plain-text composer body with a visible blinking caret when `focused`:
+/// - Empty + focused: caret immediately before the placeholder text.
+/// - Non-empty + focused: caret at the end of the last line of `draft`.
+/// - Unfocused: plain placeholder or draft text with no caret.
+#[allow(clippy::too_many_arguments)]
+pub fn composer_content(
+    draft: &str,
+    placeholder: &str,
+    focused: bool,
+    caret_visible: bool,
+    caret_height: f32,
+    caret_color: Rgba,
+    text_color: Rgba,
+    placeholder_color: Hsla,
+) -> AnyElement {
+    if draft.is_empty() {
+        if focused {
+            return div()
+                .flex()
+                .items_center()
+                .child(caret_bar(caret_visible, caret_height, caret_color).mr(px(1.)))
+                .child(div().text_color(placeholder_color).child(placeholder.to_string()))
+                .into_any_element();
+        }
+        return div().text_color(placeholder_color).child(placeholder.to_string()).into_any_element();
+    }
+    if !focused {
+        return div().text_color(text_color).child(draft.to_string()).into_any_element();
+    }
+    let lines: Vec<&str> = draft.split('\n').collect();
+    if lines.len() == 1 {
+        return div()
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .text_color(text_color)
+            .child(draft.to_string())
+            .child(caret_bar(caret_visible, caret_height, caret_color).ml(px(0.5)))
+            .into_any_element();
+    }
+    let mut col = div().flex().flex_col().w_full().text_color(text_color);
+    let last_idx = lines.len() - 1;
+    for (i, line) in lines.into_iter().enumerate() {
+        if i < last_idx {
+            col = col.child(if line.is_empty() {
+                div().h(px(caret_height)).into_any_element()
+            } else {
+                div().child(line.to_string()).into_any_element()
+            });
+        } else {
+            let mut row = div().flex().flex_wrap().items_center();
+            if !line.is_empty() {
+                row = row.child(line.to_string());
+            }
+            row = row.child(caret_bar(caret_visible, caret_height, caret_color).ml(px(0.5)));
+            col = col.child(row);
+        }
+    }
+    col.into_any_element()
 }
 
 pub(crate) fn theme_of(cx: &App) -> std::sync::Arc<Theme> {

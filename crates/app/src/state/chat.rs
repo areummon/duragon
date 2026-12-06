@@ -194,14 +194,32 @@ impl Chat {
         cx.notify();
 
         let note_id = self.note_id.clone();
-        let task = Services::run_async(cx, move |s| {
-            Box::pin(async move { s.ai.chat(&note_id, &trimmed, &near).await })
-        });
+        let flushed = cx
+            .try_global::<super::Models>()
+            .cloned()
+            .map(|m| m.session.update(cx, |s, cx| s.flush_open_editor(cx)));
         cx.spawn(async move |this, cx| {
-            if task.await.is_err() {
+            if let Some(f) = flushed {
+                f.await;
+            }
+            let task = cx.update(|cx| {
+                Services::run_async(cx, move |s| {
+                    Box::pin(async move { s.ai.chat(&note_id, &trimmed, &near).await })
+                })
+            });
+            if let Err(err) = task.await {
+                let msg = format!("{err}");
+                eprintln!("duragon: chat task error: {msg}");
                 let _ = this.update(cx, |chat, cx| {
                     chat.waiting = false;
                     cx.notify();
+                });
+                cx.update(|cx| {
+                    if let Some(models) = cx.try_global::<super::Models>().cloned() {
+                        models.toasts.update(cx, |t, cx| {
+                            t.show(format!("Couldn’t reach the model: {msg}"), None, cx);
+                        });
+                    }
                 });
             }
         })

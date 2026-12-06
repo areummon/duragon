@@ -416,7 +416,19 @@ impl Threads {
         self.replying.insert(id.clone());
         cx.notify();
 
-        Services::start_ai(cx, AiJob::Reply { thread_id: id, text: trimmed });
+        let flushed = cx
+            .try_global::<Models>()
+            .cloned()
+            .map(|m| m.session.update(cx, |s, cx| s.flush_open_editor(cx)));
+        if let Some(f) = flushed {
+            cx.spawn(async move |_, cx| {
+                f.await;
+                cx.update(|cx| Services::start_ai(cx, AiJob::Reply { thread_id: id, text: trimmed }));
+            })
+            .detach();
+        } else {
+            Services::start_ai(cx, AiJob::Reply { thread_id: id, text: trimmed });
+        }
     }
 
     pub fn ask_selection(&mut self, target: String, question: Option<String>, nth: usize, cx: &mut Context<Self>) {
