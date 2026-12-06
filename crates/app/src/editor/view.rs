@@ -13,7 +13,9 @@ use std::time::{Duration, Instant};
 
 use duragon_editor::clipboard::{self, Copied};
 use duragon_editor::commands::{self, Key};
+use duragon_editor::find::FindState;
 use duragon_editor::keymap::{self, EditorAction, Outcome};
+use duragon_editor::menus::{apply_note_link, apply_slash_item};
 use duragon_editor::{to_saved_json, BlockKey, EditorState, HeadingLevel, Mark, Node, NodeType, Pos, Selection, Transaction};
 use gpui_kit::base::text::editor_host::{FlowPosition, RenderContext};
 use gpui_kit::base::text::TextViewStyle;
@@ -114,6 +116,13 @@ pub struct NoteEditor {
     save_debounce: Option<Task<()>>,
     pending_scroll_caret: Cell<bool>,
     caret_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
+
+    // --- E5 editor surfaces ---
+    find: FindState,
+    inline_menu: super::menus::InlineMenuState,
+    code_tools: super::code_tools::CodeToolsState,
+    selection_pin: Option<Range<Pos>>,
+    math_atoms_frame: Vec<(Pos, Pos, u32)>,
 }
 
 impl Focusable for NoteEditor {
@@ -171,6 +180,11 @@ impl NoteEditor {
             save_debounce: None,
             pending_scroll_caret: Cell::new(false),
             caret_bounds: Rc::default(),
+            find: FindState::default(),
+            inline_menu: super::menus::InlineMenuState::default(),
+            code_tools: super::code_tools::CodeToolsState::default(),
+            selection_pin: None,
+            math_atoms_frame: Vec::new(),
         }
     }
 
@@ -270,7 +284,7 @@ impl NoteEditor {
         self
     }
 
-    pub(crate) fn now_ms(&self) -> u64 {
+    pub fn now_ms(&self) -> u64 {
         self.epoch.elapsed().as_millis() as u64
     }
 
@@ -284,6 +298,7 @@ impl NoteEditor {
         self.reset_blink(cx);
         if applied.doc_changed {
             self.dirty = true;
+            self.find.remap(&self.state);
             self.schedule_save(cx);
             cx.emit(EditorEvent::Changed);
             if applied.typing {
@@ -292,6 +307,7 @@ impl NoteEditor {
         } else {
             cx.emit(EditorEvent::SelectionChanged);
         }
+        self.sync_inline_menu(cx);
         cx.notify();
     }
 
@@ -566,8 +582,15 @@ impl NoteEditor {
 
     fn on_mouse_down(&mut self, e: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         window.focus(&self.focus, cx);
+        self.code_tools.close_picker();
         let Some(pos) = self.geometry.borrow().pos_at(e.position) else { return };
         self.marked_range = None;
+        if e.click_count <= 1 && !e.modifiers.shift {
+            if let Some(target) = self.math_click_target(pos) {
+                self.set_selection(Selection::cursor(target), false, cx);
+                return;
+            }
+        }
         match e.click_count {
             0 | 1 => {
                 let sel = if e.modifiers.shift {
@@ -655,6 +678,182 @@ impl NoteEditor {
         }
         (tops, heights, y)
     }
+
+    // --- E5 editor surfaces ---
+
+    pub fn find_state(&self) -> &FindState {
+        &self.find
+    }
+
+    pub fn open_find(&mut self, cx: &mut Context<Self>) {
+        self.find.open(&self.state);
+        cx.notify();
+    }
+
+    pub fn set_find_query(&mut self, query: &str, cx: &mut Context<Self>) {
+        self.find.set_query(query, &self.state);
+        cx.notify();
+    }
+
+    pub fn step_find(&mut self, forward: bool, cx: &mut Context<Self>) {
+        self.find.step(forward, &self.state);
+        cx.notify();
+    }
+
+    pub fn confirm_find(&mut self, cx: &mut Context<Self>) {
+        if let Some(m) = self.find.current() {
+            let mut tr = self.state.tr(duragon_editor::Origin::Command, self.now_ms());
+            tr.set_selection(Selection::cursor(m.start));
+            self.dispatch(tr, cx);
+        }
+        self.find.open = false;
+        cx.notify();
+    }
+
+    pub fn close_find(&mut self, cx: &mut Context<Self>) {
+        self.find.close();
+        cx.notify();
+    }
+
+    pub fn inline_menu(&self) -> &super::menus::InlineMenuState {
+        &self.inline_menu
+    }
+
+    pub fn sync_inline_menu(&mut self, cx: &App) {
+        let notes = super::menus::library_candidates(cx);
+        self.inline_menu.sync(&self.state, true, self.note_id.as_deref(), &notes);
+    }
+
+    pub fn set_inline_menu_index(&mut self, idx: usize, cx: &mut Context<Self>) {
+        if self.inline_menu.index != idx {
+            self.inline_menu.index = idx;
+            cx.notify();
+        }
+    }
+
+    pub fn dismiss_inline_menu(&mut self, cx: &mut Context<Self>) -> bool {
+        if self.inline_menu.dismiss() {
+            cx.notify();
+            return true;
+        }
+        false
+    }
+
+    pub fn choose_inline_menu_item(&mut self, choice: super::menus::MenuChoice, cx: &mut Context<Self>) {
+        let Some(m) = self.inline_menu.active.take() else { return };
+        self.inline_menu.index = 0;
+        let now = self.now_ms();
+        let tx = match choice {
+            super::menus::MenuChoice::Slash(id) => apply_slash_item(&self.state, m.range, id, now),
+            super::menus::MenuChoice::NoteLink { id, title } => apply_note_link(&self.state, m.range, &id, &title, now),
+        };
+        if let Some(tx) = tx {
+            self.dispatch(tx, cx);
+        } else {
+            cx.notify();
+        }
+    }
+
+    fn handle_inline_menu_nav(&mut self, delta: i32, cx: &mut Context<Self>) -> bool {
+        let Some(m) = self.inline_menu.active.clone() else { return false };
+        let notes = super::menus::library_candidates(cx);
+        let count = super::menus::display_items(&m, self.note_id.as_deref(), &notes).len();
+        if count == 0 {
+            return false;
+        }
+        self.inline_menu.move_selection(delta, count);
+        cx.notify();
+        true
+    }
+
+    fn handle_inline_menu_accept(&mut self, cx: &mut Context<Self>) -> bool {
+        let Some(m) = self.inline_menu.active.clone() else { return false };
+        let notes = super::menus::library_candidates(cx);
+        let items = super::menus::display_items(&m, self.note_id.as_deref(), &notes);
+        let Some(item) = items.get(self.inline_menu.index).or_else(|| items.first()) else {
+            return false;
+        };
+        self.choose_inline_menu_item(item.choice.clone(), cx);
+        true
+    }
+
+    pub fn is_dragging(&self) -> bool {
+        self.dragging.is_some()
+    }
+
+    pub fn set_selection_pin(&mut self, pin: Option<Range<Pos>>, cx: &mut Context<Self>) {
+        if self.selection_pin != pin {
+            self.selection_pin = pin;
+            cx.notify();
+        }
+    }
+
+    pub fn apply_cmd(&mut self, cmd: commands::Cmd, cx: &mut Context<Self>) {
+        self.run_cmd(cmd, cx);
+    }
+
+    pub fn toggle_code_lang_picker(&mut self, leaf_key: u64, cx: &mut Context<Self>) {
+        if self.code_tools.open_picker == Some(leaf_key) {
+            self.code_tools.open_picker = None;
+        } else {
+            self.code_tools.open_picker = Some(leaf_key);
+        }
+        cx.notify();
+    }
+
+    pub fn close_code_picker(&mut self, cx: &mut Context<Self>) -> bool {
+        if self.code_tools.close_picker() {
+            cx.notify();
+            return true;
+        }
+        false
+    }
+
+    pub fn set_code_hover(&mut self, leaf_key: u64, hovered: bool, cx: &mut Context<Self>) {
+        let next = if hovered {
+            Some(leaf_key)
+        } else if self.code_tools.hovered_block == Some(leaf_key) {
+            None
+        } else {
+            return;
+        };
+        if self.code_tools.hovered_block != next {
+            self.code_tools.hovered_block = next;
+            cx.notify();
+        }
+    }
+
+    pub fn set_code_block_language(&mut self, block_pos: Pos, language: Option<Arc<str>>, cx: &mut Context<Self>) {
+        self.code_tools.open_picker = None;
+        let cmd = commands::set_code_block_language(&self.state, block_pos, language, self.now_ms());
+        self.run_cmd(cmd, cx);
+    }
+
+    pub fn copy_code_block(&mut self, leaf_key: u64, raw_code: Arc<str>, cx: &mut Context<Self>) {
+        cx.write_to_clipboard(ClipboardItem::new_string(raw_code.to_string()));
+        self.code_tools.copied.insert(leaf_key);
+        super::code_tools::schedule_copied_clear(leaf_key, cx);
+        cx.notify();
+    }
+
+    pub fn clear_code_copied(&mut self, leaf_key: u64, cx: &mut Context<Self>) {
+        if self.code_tools.copied.remove(&leaf_key) {
+            cx.notify();
+        }
+    }
+
+    pub fn is_code_copied(&self, leaf_key: u64) -> bool {
+        self.code_tools.copied.contains(&leaf_key)
+    }
+
+    fn math_click_target(&self, pos: Pos) -> Option<Pos> {
+        for &(from, to, open_len) in &self.math_atoms_frame {
+            if pos >= from && pos <= to {
+                return Some(Pos::new((from.get() + open_len).min(to.get())));
+            }
+        }
+        None
+    }
 }
 
 /// Collects leaf keys of all code blocks in `node` (including nested inside quotes/lists) in document order.
@@ -675,7 +874,7 @@ fn container_of(b: &Node) -> Container {
         NodeType::Title => Container::Text { leaf: 0, role: TextRole::Title },
         NodeType::Heading(l) => Container::Text { leaf: 0, role: TextRole::Heading(l.get()) },
         NodeType::Paragraph => Container::Text { leaf: 0, role: TextRole::Paragraph },
-        NodeType::CodeBlock { language } => Container::Code { leaf: 0, language: language.clone() },
+        NodeType::CodeBlock { language } => Container::Code { leaf: 0, language: language.clone(), rel_pos: 0 },
         NodeType::HorizontalRule => Container::Rule,
         NodeType::Blockquote => Container::Quote(Vec::new()),
         NodeType::BulletList | NodeType::OrderedList { .. } => Container::List { start: None, items: Vec::new() },
@@ -691,7 +890,9 @@ fn render_context(t: &Theme) -> RenderContext {
         .with_inline_code_style(
             StyleRefinement::default().font_family(t.font.mono).text_size(px(size * 0.88)).bg(Hsla::from(t.c.code)).rounded(px(5.)).px(px(5.)).py(px(1.)),
         );
-    RenderContext::new(style).with_body_font_size(px(size))
+    RenderContext::new(style)
+        .with_body_font_size(px(size))
+        .with_markdown_extensions(super::math::math_markdown_extensions())
 }
 
 /// Resolves the active mind's display name for the editor placeholder (`riddlerName()`).
@@ -713,18 +914,21 @@ fn active_mind_name(cx: &App) -> String {
         .unwrap_or_else(|| "Duragon".to_string())
 }
 
-/// Draws containers, which is our layout: gaps, markers, the quote rule and the code box.
-struct Draw<'a> {
+/// Draws containers, which is our layout: gaps, markers, the quote rule, math blocks and the code box.
+struct Draw<'a, 'b> {
     leaves: &'a [Leaf],
+    origin: Pos,
+    caret_pos: Pos,
     rc: &'a RenderContext,
     code_scrolls: &'a mut HashMap<u64, ScrollHandle>,
+    code_tools: &'a super::code_tools::CodeToolsState,
     placeholder: Option<(String, f32)>,
     t: &'a Theme,
     window: &'a mut Window,
-    cx: &'a mut App,
+    cx: &'a mut Context<'b, NoteEditor>,
 }
 
-impl Draw<'_> {
+impl Draw<'_, '_> {
     fn leaf(&mut self, i: usize) -> AnyElement {
         let leaf = &self.leaves[i];
         leaf.node.render_with_id(("leaf", leaf.key), FlowPosition::at(&[&leaf.node], 0, true), self.rc, self.window, self.cx)
@@ -810,14 +1014,54 @@ impl Draw<'_> {
                     }
                 }
             }
-            Container::Code { leaf, .. } => {
+            Container::MathBlock { leaf, from, open_len, rendered } => {
                 let key = self.leaves[*leaf].key;
-                let handle = self.code_scrolls.entry(key).or_default().clone();
+                let click_pos = Pos::new(self.origin.get() + from.get() + *open_len);
                 div()
+                    .id(("math-block", key))
+                    .w_full()
+                    .pt(px(size * 0.2))
+                    .flex()
+                    .justify_center()
+                    .cursor_text()
+                    .on_mouse_down(MouseButton::Left, self.cx.listener(move |this, _, window, cx| {
+                        cx.stop_propagation();
+                        window.focus(&this.focus, cx);
+                        this.set_selection(Selection::cursor(click_pos), false, cx);
+                    }))
+                    .child(
+                        img(ImageSource::Render(rendered.image.clone()))
+                            .w(px(rendered.width))
+                            .h(px(rendered.height)),
+                    )
+                    .into_any_element()
+            }
+            Container::Code { leaf, language, rel_pos } => {
+                let key = self.leaves[*leaf].key;
+                let raw_code = self.leaves[*leaf].text.clone();
+                let map_shifted = self.leaves[*leaf].map.shifted(self.origin);
+                let caret_inside = map_shifted.contains(self.caret_pos);
+                let block_pos = Pos::new(self.origin.get() + *rel_pos);
+                let handle = self.code_scrolls.entry(key).or_default().clone();
+                let tools_el = super::code_tools::render_code_tools(
+                    key,
+                    block_pos,
+                    language.clone(),
+                    raw_code,
+                    caret_inside,
+                    self.code_tools,
+                    t,
+                    self.cx,
+                );
+                div()
+                    .id(("code-box", key))
+                    .relative()
                     .w_full()
                     .rounded(px(10.))
                     .bg(t.c.code)
-                    .overflow_hidden()
+                    .on_hover(self.cx.listener(move |this, &hovered, _, cx| {
+                        this.set_code_hover(key, hovered, cx);
+                    }))
                     .child(
                         div()
                             .id(("code-scroll", key))
@@ -834,6 +1078,7 @@ impl Draw<'_> {
                             .whitespace_nowrap()
                             .child(div().flex_none().min_w_full().px(px(18.)).py(px(16.)).child(self.leaf(*leaf))),
                     )
+                    .child(tools_el)
                     .into_any_element()
             }
             Container::Rule => div().w_full().h(px(1.)).bg(t.c.rule).into_any_element(),
@@ -941,7 +1186,13 @@ impl Render for NoteEditor {
             origins.push(Pos::new(pos));
             pos += b.size();
         }
-        let projected: Vec<Rc<Projected>> = blocks.iter().map(|b| self.projection.get(b, &style)).collect();
+        let sel = self.state.selection;
+        let sel_endpoints = Some((sel.anchor(), sel.head(&self.state.doc)));
+        let projected: Vec<Rc<Projected>> = blocks
+            .iter()
+            .zip(&origins)
+            .map(|(b, &origin)| self.projection.get_with_selection(b, origin, sel_endpoints, &style))
+            .collect();
 
         if self.render_context.as_ref().is_none_or(|(old, _)| !Arc::ptr_eq(old, &t)) {
             self.render_context = Some((t.clone(), render_context(&t)));
@@ -956,13 +1207,22 @@ impl Render for NoteEditor {
         }
 
         let mind_name = active_mind_name(cx);
+        let caret_pos = sel.head(&self.state.doc);
         self.rendered = blocks.iter().map(Node::key).collect();
+        self.math_atoms_frame.clear();
         let mut leaf_infos = Vec::new();
         let mut items: Vec<AnyElement> = Vec::with_capacity(blocks.len());
         for (k, (b, p)) in blocks.iter().zip(&projected).enumerate() {
             let i = first + k;
             let top_gap = if k == 0 { 0.0 } else { tops[i] - (tops[i - 1] + hs[i - 1]) };
             for l in &p.leaves {
+                for a in &l.math_atoms {
+                    self.math_atoms_frame.push((
+                        Pos::new(origins[k].get() + a.from.get()),
+                        Pos::new(origins[k].get() + a.to.get()),
+                        a.open_len,
+                    ));
+                }
                 leaf_infos.push(LeafInfo {
                     key: l.key,
                     block: b.key(),
@@ -974,7 +1234,18 @@ impl Render for NoteEditor {
                 });
             }
             let placeholder = self.placeholder_for_top_block(i, &mind_name);
-            let mut d = Draw { leaves: &p.leaves, rc: &rc, code_scrolls: &mut self.code_scrolls, placeholder, t: &t, window, cx };
+            let mut d = Draw {
+                leaves: &p.leaves,
+                origin: origins[k],
+                caret_pos,
+                rc: &rc,
+                code_scrolls: &mut self.code_scrolls,
+                code_tools: &self.code_tools,
+                placeholder,
+                t: &t,
+                window,
+                cx,
+            };
             items.push(div().id(("block", b.key().get())).mt(px(top_gap)).w_full().child(d.container(&p.tree)).into_any_element());
         }
         if self.last_doc.as_ref().is_none_or(|d| !d.ptr_eq(&self.state.doc)) {
@@ -987,21 +1258,31 @@ impl Render for NoteEditor {
             self.last_doc = Some(self.state.doc.clone());
         }
 
-        // Build selection background decorations per visible leaf.
+        // Build background decorations per visible leaf (find matches, selection, ask pin).
         let mut decorations: HashMap<u64, Vec<(Range<usize>, Hsla)>> = HashMap::new();
-        let sel = self.state.selection;
-        if !sel.is_empty(&self.state.doc) {
-            let (sel_from, sel_to) = (sel.from(&self.state.doc), sel.to(&self.state.doc));
-            let sel_color: Hsla = t.mix.selection.into();
+        let push_range = |decorations: &mut HashMap<u64, Vec<(Range<usize>, Hsla)>>, range: Range<Pos>, color: Hsla| {
             for l in &leaf_infos {
-                if l.map.start() < sel_to && l.map.end() > sel_from {
-                    let bs = l.map.to_byte(sel_from.max(l.map.start()));
-                    let be = l.map.to_byte(sel_to.min(l.map.end()));
+                if l.map.start() < range.end && l.map.end() > range.start {
+                    let bs = l.map.to_byte(range.start.max(l.map.start()));
+                    let be = l.map.to_byte(range.end.min(l.map.end()));
                     if bs < be {
-                        decorations.entry(l.key).or_default().push((bs..be, sel_color));
+                        decorations.entry(l.key).or_default().push((bs..be, color));
                     }
                 }
             }
+        };
+        if !self.find.matches.is_empty() {
+            let match_bg: Hsla = t.c.riddle_wash.into();
+            let active_bg: Hsla = t.mix.bulb_highlight.into();
+            for (idx, m) in self.find.matches.iter().enumerate() {
+                let bg = if self.find.index == Some(idx) { active_bg } else { match_bg };
+                push_range(&mut decorations, m.clone(), bg);
+            }
+        }
+        if let Some(pin) = &self.selection_pin {
+            push_range(&mut decorations, pin.clone(), t.c.riddle_wash.into());
+        } else if !sel.is_empty(&self.state.doc) {
+            push_range(&mut decorations, sel.from(&self.state.doc)..sel.to(&self.state.doc), t.mix.selection.into());
         }
 
         {
@@ -1066,7 +1347,9 @@ impl Render for NoteEditor {
             .on_mouse_up(MouseButton::Left, cx.listener(|this, _, _, _| this.dragging = None))
             .on_mouse_up_out(MouseButton::Left, cx.listener(|this, _, _, _| this.dragging = None))
             .on_action(cx.listener(|this, _: &bindings::Enter, _, cx| {
-                this.run_editor_action(EditorAction::Enter, false, cx);
+                if !this.handle_inline_menu_accept(cx) {
+                    this.run_editor_action(EditorAction::Enter, false, cx);
+                }
             }))
             .on_action(cx.listener(|this, _: &bindings::ModEnter, _, cx| {
                 this.run_editor_action(EditorAction::ModEnter, false, cx);
@@ -1091,7 +1374,9 @@ impl Render for NoteEditor {
                 this.run_cmd(cmd, cx);
             }))
             .on_action(cx.listener(|this, _: &bindings::Tab, _, cx| {
-                this.run_editor_action(EditorAction::Tab, true, cx);
+                if !this.handle_inline_menu_accept(cx) {
+                    this.run_editor_action(EditorAction::Tab, true, cx);
+                }
             }))
             .on_action(cx.listener(|this, _: &bindings::ShiftTab, _, cx| {
                 this.run_editor_action(EditorAction::ShiftTab, true, cx);
@@ -1112,8 +1397,15 @@ impl Render for NoteEditor {
                 let sel = commands::move_char(&this.state, 1, true);
                 this.set_selection(sel, false, cx);
             }))
-            .on_action(cx.listener(|this, _: &bindings::MoveUp, _, cx| this.move_vertical(-1, false, cx)))
+            .on_action(cx.listener(|this, _: &bindings::MoveUp, _, cx| {
+                if !this.handle_inline_menu_nav(-1, cx) {
+                    this.move_vertical(-1, false, cx);
+                }
+            }))
             .on_action(cx.listener(|this, _: &bindings::MoveDown, _, cx| {
+                if this.handle_inline_menu_nav(1, cx) {
+                    return;
+                }
                 if let Outcome::Apply(tr) = keymap::run(&EditorAction::ArrowDownCodeExit, &this.state, this.now_ms()) {
                     this.dispatch(*tr, cx);
                 } else {

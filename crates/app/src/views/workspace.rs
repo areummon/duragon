@@ -8,6 +8,9 @@ use std::time::Instant;
 
 use gpui_kit::*;
 
+use crate::editor::find_bar::{ActiveFindBar, FindBar};
+use crate::editor::menus::render_inline_menu;
+use crate::editor::toolbar::{ActiveToolbar, SelectionToolbar};
 use crate::motion::{tokens, transition_visual, Visual};
 use crate::state::Models;
 use crate::theme::{theme, ThemeState, SWITCH_MS};
@@ -47,11 +50,14 @@ pub struct Workspace {
     pub top_bar: Entity<TopBar>,
     pub sidebar: Entity<Sidebar>,
     pub page: Entity<Page>,
+    pub find_bar: Entity<FindBar>,
+    pub selection_toolbar: Entity<SelectionToolbar>,
     pub palette: Entity<CommandPalette>,
     pub trash: Entity<TrashDialog>,
     pub history: Entity<HistoryDialog>,
     pub customize: Entity<CustomizeDialog>,
     pub mind_dialog: Entity<MindDialog>,
+    observed_editor: Option<(String, Subscription)>,
     /// Last non-empty toast text & action so exit animations still show the leaving text.
     last_toast_text: String,
     last_toast_action: Option<SharedString>,
@@ -73,16 +79,24 @@ impl Workspace {
         cx.observe(&models.voice, |_, _, cx| cx.notify()).detach();
         cx.observe_global::<ThemeState>(|_, cx| cx.notify()).detach();
 
+        let find_bar = cx.new(|cx| FindBar::new(window, cx));
+        let selection_toolbar = cx.new(SelectionToolbar::new);
+        cx.set_global(ActiveFindBar(find_bar.downgrade()));
+        cx.set_global(ActiveToolbar(selection_toolbar.downgrade()));
+
         Self {
             focus,
             top_bar: cx.new(TopBar::new),
             sidebar: cx.new(Sidebar::new),
             page: cx.new(|cx| Page::new(window, cx)),
+            find_bar,
+            selection_toolbar,
             palette: cx.new(|cx| CommandPalette::new(window, cx)),
             trash: cx.new(|cx| TrashDialog::new(window, cx)),
             history: cx.new(|cx| HistoryDialog::new(window, cx)),
             customize: cx.new(|cx| CustomizeDialog::new(window, cx)),
             mind_dialog: cx.new(|cx| MindDialog::new(window, cx)),
+            observed_editor: None,
             last_toast_text: String::new(),
             last_toast_action: None,
             last_toast_seq: 0,
@@ -93,8 +107,16 @@ impl Workspace {
         self.focus.clone()
     }
 
-    /// Bubble-phase Escape: cancels active drag/popovers/confirmations/rebinding before popping `Layers`.
+    /// Bubble-phase Escape: cancels active inline menus/toolbar/drag/popovers/confirmations/rebinding before popping `Layers`.
     pub fn handle_escape(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if let Some(editor) = Models::get(cx).session.read(cx).scope().and_then(|s| s.editor.clone()) {
+            if editor.update(cx, |e, cx| e.dismiss_inline_menu(cx) || e.close_code_picker(cx)) {
+                return true;
+            }
+        }
+        if self.selection_toolbar.update(cx, |tb, cx| tb.hide(window, cx)) {
+            return true;
+        }
         if self.sidebar.update(cx, |sb, cx| sb.cancel_drag(cx)) {
             return true;
         }
@@ -136,6 +158,22 @@ impl Render for Workspace {
                 empty = empty.child(format!("Could not read the notebook: {err}"));
             }
             return empty.into_any_element();
+        }
+        let open_editor = session.scope().and_then(|s| s.editor.clone().map(|e| (s.id.clone(), e)));
+        if let Some((ref note_id, ref ed)) = open_editor {
+            let same = self.observed_editor.as_ref().is_some_and(|(id, _)| id == note_id);
+            if !same {
+                let tb = self.selection_toolbar.clone();
+                let fb = self.find_bar.clone();
+                let sub = cx.observe(ed, move |_, _, cx| {
+                    tb.update(cx, |_, cx| cx.notify());
+                    fb.update(cx, |_, cx| cx.notify());
+                    cx.notify();
+                });
+                self.observed_editor = Some((note_id.clone(), sub));
+            }
+        } else {
+            self.observed_editor = None;
         }
 
         let vim_mode = models.settings.read(cx).value().vim_mode;
@@ -250,6 +288,14 @@ impl Render for Workspace {
 
         // 5. TopBar (z 20, sits above sidebar's top padding so hamburger/wordmark stay visible).
         root = root.child(self.top_bar.clone());
+
+        // 5b. Editor floating surfaces: SelectionToolbar (z 25), FindBar (z 35), InlineMenuPopup (z 40).
+        root = root.child(self.selection_toolbar.clone()).child(self.find_bar.clone());
+        if let Some((_, ref ed)) = open_editor {
+            if let Some(menu_el) = render_inline_menu(ed, vw, &t, cx) {
+                root = root.child(menu_el);
+            }
+        }
 
         // 6. Modals in spec 4 Z-order: Command Palette (z 50), Trash (z 55), History (z 60),
         //    Customize (z 70), Mind Dialog (z 75).

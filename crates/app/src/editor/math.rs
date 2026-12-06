@@ -1,0 +1,315 @@
+//! RaTeX LaTeX math rendering, caching, and `\color` symbol-box locating (`math-spike/`, spec 7.7).
+//!
+//! Renders LaTeX to SVG via `ratex-parser` + `ratex-layout` + `ratex-svg` (with embedded KaTeX
+//! glyph outlines), rasterizes with `resvg` at 2x scale, and recolors black ink to the active
+//! theme's `ink` or `graphite` color in BGRA `RenderImage` format. Invalid LaTeX returns `Err`
+//! without panicking so the editor can show red source text.
+use std::collections::{BTreeMap, HashMap};
+use std::sync::{Arc, LazyLock, Mutex};
+
+use gpui_kit::base::text::{InlineElement, InlineRenderContext, MarkdownExtensions, MarkdownNode, MarkdownPlugin};
+use gpui_kit::{img, px, ImageSource, RenderImage, Rgba, Styled as _, Window};
+use ratex_layout::{layout, to_display_list, LayoutOptions};
+use ratex_parser::parser::parse;
+use ratex_svg::{render_to_svg, SvgOptions};
+use ratex_types::display_item::DisplayItem;
+use ratex_types::math_style::MathStyle;
+use smallvec::smallvec;
+
+/// Rasterization scale factor for crisp HiDPI rendering.
+const RASTER_SCALE: f32 = 2.0;
+
+/// Maximum cached rendered formulas before eviction.
+const MAX_CACHE_ENTRIES: usize = 512;
+
+/// Default SVG padding in logical pixels.
+const SVG_PADDING: f32 = 1.0;
+
+/// Scales `note_size` (15/16/18px) to RaTeX `font_size` for KaTeX visual parity.
+pub fn math_font_size(note_size: f32) -> f32 {
+    note_size * 1.01
+}
+
+/// Bounding box (in logical SVG pixels) of a `\color{...}`-tagged symbol group (used by P7 `InkText` tooltips).
+#[derive(Clone, Debug, PartialEq)]
+pub struct SymbolBox {
+    pub color: String,
+    pub x: f32,
+    pub y: f32,
+    pub width: f32,
+    pub height: f32,
+}
+
+/// Rendered math SVG + rasterized GPUI `RenderImage` + layout metrics.
+#[derive(Clone)]
+pub struct RenderedMath {
+    pub svg: String,
+    pub image: Arc<RenderImage>,
+    /// Logical width in pixels.
+    pub width: f32,
+    /// Logical height in pixels.
+    pub height: f32,
+    /// Logical ascent (distance from top of image to math baseline) in pixels.
+    pub ascent: f32,
+    /// Logical depth (distance from math baseline to bottom of image) in pixels.
+    pub depth: f32,
+    /// Located `\color` symbol boxes in logical pixels relative to image top-left.
+    pub symbol_boxes: Vec<SymbolBox>,
+}
+
+/// Output of SVG-only math rendering (`render_math_svg`).
+#[derive(Clone, Debug)]
+pub struct MathSvg {
+    pub svg: String,
+    pub width: f32,
+    pub height: f32,
+    pub ascent: f32,
+    pub depth: f32,
+    pub symbol_boxes: Vec<SymbolBox>,
+}
+
+/// Parses and lays out `tex` with RaTeX, returning the embedded-glyph SVG, logical dimensions,
+/// baseline ascent/depth, and any `\color` symbol bounding boxes.
+pub fn render_math_svg(tex: &str, display: bool, font_size: f32) -> Result<MathSvg, String> {
+    let tex_owned = tex.to_string();
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || -> Result<MathSvg, String> {
+        let nodes = parse(&tex_owned).map_err(|e| format!("{e:?}"))?;
+        let style = if display { MathStyle::Display } else { MathStyle::Text };
+        let lbox = layout(&nodes, &LayoutOptions::default().with_style(style));
+        let dl = to_display_list(&lbox);
+        let opts = SvgOptions {
+            font_size: f64::from(font_size),
+            padding: f64::from(SVG_PADDING),
+            embed_glyphs: true,
+            ..Default::default()
+        };
+        let svg = render_to_svg(&dl, &opts);
+        let width = (dl.width as f32) * font_size + 2.0 * SVG_PADDING;
+        let ascent = (dl.height as f32) * font_size + SVG_PADDING;
+        let depth = (dl.depth as f32) * font_size + SVG_PADDING;
+        let height = (ascent + depth).max(1.0);
+        let symbol_boxes = locate_symbol_boxes(&dl.items, dl.height as f32, font_size, SVG_PADDING);
+        Ok(MathSvg { svg, width: width.max(1.0), height, ascent, depth, symbol_boxes })
+    }));
+    match result {
+        Ok(inner) => inner,
+        Err(_) => Err("LaTeX layout panicked".to_string()),
+    }
+}
+
+fn locate_symbol_boxes(items: &[DisplayItem], dl_height_em: f32, font_size: f32, padding: f32) -> Vec<SymbolBox> {
+    let mut boxes: BTreeMap<String, (f64, f64, f64, f64)> = BTreeMap::new();
+    for it in items {
+        let (x, y, w, c) = match it {
+            DisplayItem::GlyphPath { x, y, scale, color, .. } => (*x, *y, *scale * 0.6, format!("{color:?}")),
+            DisplayItem::Line { x, y, width, color, .. } => (*x, *y, *width, format!("{color:?}")),
+            DisplayItem::Path { x, y, color, .. } => (*x, *y, 0.5, format!("{color:?}")),
+            DisplayItem::Rect { x, y, width, color, .. } => (*x, *y, *width, format!("{color:?}")),
+        };
+        // Skip default black ink; only collect explicitly colored groups.
+        if c.contains("r: 0.0, g: 0.0, b: 0.0") || c == "Color { r: 0.0, g: 0.0, b: 0.0, a: 1.0 }" {
+            continue;
+        }
+        let e = boxes.entry(c).or_insert((f64::MAX, f64::MAX, f64::MIN, f64::MIN));
+        e.0 = e.0.min(x);
+        e.1 = e.1.min(y - 0.7);
+        e.2 = e.2.max(x + w);
+        e.3 = e.3.max(y + 0.2);
+    }
+    boxes
+        .into_iter()
+        .map(|(color, (x0, y0, x1, y1))| {
+            let px0 = (x0 as f32) * font_size + padding;
+            let py0 = (dl_height_em + y0 as f32) * font_size + padding;
+            let px1 = (x1 as f32) * font_size + padding;
+            let py1 = (dl_height_em + y1 as f32) * font_size + padding;
+            SymbolBox {
+                color,
+                x: px0.max(0.0),
+                y: py0.max(0.0),
+                width: (px1 - px0).max(1.0),
+                height: (py1 - py0).max(1.0),
+            }
+        })
+        .collect()
+}
+
+/// Rasterizes an embedded-glyph SVG into a BGRA `RenderImage`, recoloring black ink pixels to `ink`.
+fn rasterize_svg(svg: &str, ink: Rgba) -> Result<(Arc<RenderImage>, f32, f32), String> {
+    let opt = resvg::usvg::Options::default();
+    let tree = resvg::usvg::Tree::from_str(svg, &opt).map_err(|e| e.to_string())?;
+    let sz = tree.size();
+    let logical_w = sz.width().max(1.0);
+    let logical_h = sz.height().max(1.0);
+    let pw = (logical_w * RASTER_SCALE).ceil().max(1.0) as u32;
+    let ph = (logical_h * RASTER_SCALE).ceil().max(1.0) as u32;
+    let mut pm = resvg::tiny_skia::Pixmap::new(pw, ph).ok_or_else(|| "pixmap allocation failed".to_string())?;
+    resvg::render(&tree, resvg::tiny_skia::Transform::from_scale(RASTER_SCALE, RASTER_SCALE), &mut pm.as_mut());
+
+    let tr = (ink.r * 255.0).round().clamp(0.0, 255.0) as u8;
+    let tg = (ink.g * 255.0).round().clamp(0.0, 255.0) as u8;
+    let tb = (ink.b * 255.0).round().clamp(0.0, 255.0) as u8;
+
+    let src = pm.data();
+    let mut bgra = vec![0u8; src.len()];
+    for (s, d) in src.as_chunks::<4>().0.iter().zip(bgra.as_chunks_mut::<4>().0.iter_mut()) {
+        let a = s[3];
+        if a == 0 {
+            continue;
+        }
+        // Unpremultiply tiny_skia RGBA.
+        let af = f32::from(a) / 255.0;
+        let ur = (f32::from(s[0]) / af).round().clamp(0.0, 255.0) as u8;
+        let ug = (f32::from(s[1]) / af).round().clamp(0.0, 255.0) as u8;
+        let ub = (f32::from(s[2]) / af).round().clamp(0.0, 255.0) as u8;
+        // Neutral dark pixels (black glyphs from RaTeX) recolor to theme ink; explicit \color stays.
+        let is_black = ur <= 4 && ug <= 4 && ub <= 4;
+        if is_black {
+            d[0] = tb;
+            d[1] = tg;
+            d[2] = tr;
+            d[3] = a;
+        } else {
+            d[0] = ub;
+            d[1] = ug;
+            d[2] = ur;
+            d[3] = a;
+        }
+    }
+    let img = image::RgbaImage::from_raw(pw, ph, bgra).ok_or_else(|| "image buffer size mismatch".to_string())?;
+    let render_img = Arc::new(RenderImage::new(smallvec![image::Frame::new(img)]));
+    Ok((render_img, logical_w, logical_h))
+}
+
+#[derive(Clone, PartialEq, Eq, Hash)]
+struct CacheKey {
+    tex: String,
+    display: bool,
+    font_size_bits: u32,
+    ink_rgba: [u8; 4],
+}
+
+fn rgba_key(c: Rgba) -> [u8; 4] {
+    [
+        (c.r * 255.0).round() as u8,
+        (c.g * 255.0).round() as u8,
+        (c.b * 255.0).round() as u8,
+        (c.a * 255.0).round() as u8,
+    ]
+}
+
+/// Bounded cache of rendered RaTeX formulas, safe to share across editor leaves and `InkText`.
+#[derive(Default)]
+pub struct MathCache {
+    entries: HashMap<CacheKey, Result<Arc<RenderedMath>, String>>,
+}
+
+impl MathCache {
+    pub fn get_or_render(&mut self, tex: &str, display: bool, font_size: f32, ink: Rgba) -> Result<Arc<RenderedMath>, String> {
+        let key = CacheKey {
+            tex: tex.to_string(),
+            display,
+            font_size_bits: font_size.to_bits(),
+            ink_rgba: rgba_key(ink),
+        };
+        if let Some(hit) = self.entries.get(&key) {
+            return hit.clone();
+        }
+        if self.entries.len() >= MAX_CACHE_ENTRIES {
+            self.entries.clear();
+        }
+        let res = render_math_svg(tex, display, font_size).and_then(|svg_out| {
+            let (image, width, height) = rasterize_svg(&svg_out.svg, ink)?;
+            Ok(Arc::new(RenderedMath {
+                svg: svg_out.svg,
+                image,
+                width,
+                height,
+                ascent: svg_out.ascent.min(height),
+                depth: svg_out.depth,
+                symbol_boxes: svg_out.symbol_boxes,
+            }))
+        });
+        self.entries.insert(key, res.clone());
+        res
+    }
+}
+
+static GLOBAL_MATH_CACHE: LazyLock<Mutex<MathCache>> = LazyLock::new(|| Mutex::new(MathCache::default()));
+
+/// Renders `tex` through the process-wide `MathCache`.
+pub fn render_math(tex: &str, display: bool, font_size: f32, ink: Rgba) -> Result<Arc<RenderedMath>, String> {
+    let mut guard = GLOBAL_MATH_CACHE.lock().unwrap_or_else(|e| e.into_inner());
+    guard.get_or_render(tex, display, font_size, ink)
+}
+
+/// Name of the custom `MarkdownNode` used for inline RaTeX math atoms in `editor_host`.
+pub const MATH_NODE_NAME: &str = "duragon-math";
+
+struct MathInlinePlugin;
+
+impl MarkdownPlugin for MathInlinePlugin {
+    fn name(&self) -> &str {
+        MATH_NODE_NAME
+    }
+
+    fn parse(
+        &self,
+        _node: &gpui_kit::base::text::markdown_ast::Node,
+        _cx: &gpui_kit::base::text::MarkdownParseContext<'_>,
+    ) -> Option<MarkdownNode> {
+        None
+    }
+
+    fn render_inline(
+        &self,
+        node: &MarkdownNode,
+        _context: &InlineRenderContext,
+        _window: &mut Window,
+        _cx: &mut gpui_kit::App,
+    ) -> Option<InlineElement> {
+        let rendered = node.data::<Arc<RenderedMath>>()?;
+        let el = img(ImageSource::Render(rendered.image.clone()))
+            .w(px(rendered.width))
+            .h(px(rendered.height));
+        Some(InlineElement::new(el).with_baseline(px(rendered.ascent)))
+    }
+}
+
+/// Shared `MarkdownExtensions` bundle registering the inline RaTeX math renderer.
+pub fn math_markdown_extensions() -> Arc<MarkdownExtensions> {
+    static EXT: LazyLock<Arc<MarkdownExtensions>> =
+        LazyLock::new(|| Arc::new(MarkdownExtensions::default().plugin(MathInlinePlugin)));
+    EXT.clone()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gpui_kit::rgb;
+
+    #[test]
+    fn renders_valid_inline_and_display_formulas() {
+        let ink = rgb(0x1d1c1a);
+        let inline = render_math("E = mc^2", false, 19.36, ink).expect("inline math");
+        assert!(inline.width > 10.0 && inline.height > 8.0);
+        assert!(inline.svg.contains("<svg"));
+
+        let display = render_math(r"\int_0^1 x^2 \, dx = \frac{1}{3}", true, 19.36, ink).expect("display math");
+        assert!(display.width > 20.0 && display.height > 20.0);
+    }
+
+    #[test]
+    fn invalid_latex_returns_err_without_panicking() {
+        let ink = rgb(0x1d1c1a);
+        let err = render_math(r"\frac{1}{", false, 19.36, ink);
+        assert!(err.is_err());
+    }
+
+    #[test]
+    fn locates_colored_symbol_boxes_for_ink_text() {
+        let tex = r"\color{#ff0001}{\hat m_t} = \beta_1 \color{#ff0002}{g_t^2}";
+        let out = render_math_svg(tex, false, 20.0).expect("colored math");
+        assert!(out.symbol_boxes.len() >= 2, "expected >= 2 symbol boxes, got {:?}", out.symbol_boxes);
+    }
+}
