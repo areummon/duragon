@@ -145,6 +145,7 @@ pub fn display_items(m: &MenuMatch, current_note_id: Option<&str>, notes: &[Note
 pub fn render_inline_menu(
     editor: &Entity<NoteEditor>,
     viewport_width: f32,
+    viewport_height: f32,
     t: &Theme,
     cx: &App,
 ) -> Option<AnyElement> {
@@ -163,8 +164,22 @@ pub fn render_inline_menu(
         MenuKind::Slash => SLASH_MENU_WIDTH,
         MenuKind::NoteLink => NOTELINK_MENU_WIDTH,
     };
+    let est_h = (items.len() as f32 * 33.0 + 10.0).min(MENU_MAX_HEIGHT);
+    let below_space = (viewport_height - f32::from(trigger_rect.bottom()) - 20.0).max(0.0);
+    let above_space = (f32::from(trigger_rect.top()) - 20.0).max(0.0);
+    let flip_up = below_space < est_h && above_space > below_space;
+    let max_h = if flip_up {
+        above_space.clamp(96.0, MENU_MAX_HEIGHT)
+    } else {
+        below_space.clamp(96.0, MENU_MAX_HEIGHT)
+    };
+    let placed_h = est_h.min(max_h);
     let x = f32::from(trigger_rect.left()).clamp(12.0, (viewport_width - width - 12.0).max(12.0));
-    let y = f32::from(trigger_rect.bottom()) + 8.0;
+    let y = if flip_up {
+        (f32::from(trigger_rect.top()) - 8.0 - placed_h).max(12.0)
+    } else {
+        (f32::from(trigger_rect.bottom()) + 8.0).clamp(12.0, (viewport_height - placed_h - 12.0).max(12.0))
+    };
 
     let mut rows = Vec::with_capacity(items.len());
     for (i, item) in items.into_iter().enumerate() {
@@ -206,15 +221,24 @@ pub fn render_inline_menu(
         rows.push(row.into_any_element());
     }
 
+    let list = div()
+        .id("inline-menu-list")
+        .max_h(px((max_h - 8.0).max(64.0)))
+        .overflow_y_scroll()
+        .track_scroll(&scroll_handle)
+        .on_scroll(|_, _, cx| cx.stop_propagation())
+        .flex()
+        .flex_col()
+        .children(rows);
+
     let popup = div()
         .id("inline-menu-popup")
         .absolute()
         .left(px(x))
         .top(px(y))
         .w(px(width))
-        .max_h(px(MENU_MAX_HEIGHT))
-        .overflow_y_scroll()
-        .track_scroll(&scroll_handle)
+        .max_h(px(max_h))
+        .overflow_hidden()
         .p(px(4.))
         .bg(t.c.paper)
         .border_1()
@@ -222,7 +246,8 @@ pub fn render_inline_menu(
         .rounded(px(12.))
         .shadow(shadows(&t.shadow.lift))
         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-        .child(div().flex().flex_col().children(rows));
+        .on_scroll(|_, _, cx| cx.stop_propagation())
+        .child(list);
 
     Some(popup.into_any_element())
 }

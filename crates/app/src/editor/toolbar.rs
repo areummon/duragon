@@ -54,6 +54,7 @@ pub struct SelectionToolbar {
     question: String,
     dismissed_sel: Option<(Pos, Pos)>,
     pinned_range: Option<Range<Pos>>,
+    last_layout_key: (i32, i32),
     pub last_action: Option<SelectionAction>,
 }
 
@@ -63,6 +64,7 @@ impl SelectionToolbar {
         cx.observe(&models.session, |_, _, cx| cx.notify()).detach();
         cx.observe(&models.layout, |_, _, cx| cx.notify()).detach();
         cx.observe(&models.settings, |_, _, cx| cx.notify()).detach();
+        cx.observe(&models.layers, |_, _, cx| cx.notify()).detach();
         cx.observe_global::<ThemeState>(|_, cx| cx.notify()).detach();
         Self {
             ask_focus: cx.focus_handle(),
@@ -70,6 +72,7 @@ impl SelectionToolbar {
             question: String::new(),
             dismissed_sel: None,
             pinned_range: None,
+            last_layout_key: (0, 0),
             last_action: None,
         }
     }
@@ -326,17 +329,36 @@ impl Render for SelectionToolbar {
         let models = Models::get(cx);
         let settings = models.settings.read(cx).value().clone();
         let layout = models.layout.read(cx);
-        let vw = f32::from(window.viewport_size().width);
+        let layers = models.layers.read(cx);
+        let sidebar_open = layers.sidebar_open();
+        let chat_open = layers.chat_open();
+        let viewport = window.viewport_size();
+        let vw = f32::from(viewport.width);
+        let vh = f32::from(viewport.height);
         let page_w = layout.rendered_page_width(&settings);
-        let page_left = ((vw - page_w) * 0.5).max(0.0);
+        let layout_key = (page_w.round() as i32, vw.round() as i32);
+        if layout_key != self.last_layout_key {
+            self.last_layout_key = layout_key;
+            window.request_animation_frame();
+        }
+        let stage_x = if sidebar_open {
+            288.0
+        } else if chat_open && vw >= 1100.0 {
+            -210.0
+        } else {
+            0.0
+        };
+        let page_left = ((vw - page_w) * 0.5).max(0.0) + stage_x;
         let room = layout.margin_width(&settings) > 0.0;
 
-        let (left, top) = if room {
+        let (raw_left, raw_top) = if room {
             (page_left + page_w + MARGIN_GAP, f32::from(first_r.top()))
         } else {
             let x = f32::from(first_r.left()).clamp(page_left, (page_left + page_w - MENU_WIDTH).max(page_left));
             (x, f32::from(last_r.bottom()) + 10.0)
         };
+        let left = raw_left.clamp(12.0, (vw - MENU_WIDTH - 12.0).max(12.0));
+        let top = raw_top.clamp(12.0, (vh - 240.0).max(12.0));
 
         let st = editor.read(cx).state().clone();
         let is_para = commands::is_node_active_state(&st, Kind::Paragraph, |_| true)
@@ -554,6 +576,7 @@ impl Render for SelectionToolbar {
             .text_size(px(14.))
             .line_height(relative(1.3))
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_scroll(|_, _, cx| cx.stop_propagation())
             .child(blocks_row)
             .child(marks_row)
             .child(colors_row)

@@ -240,9 +240,18 @@ impl Threads {
         }
         let layers = Models::cloned(cx).layers;
         layers.update(cx, |l, cx| {
-            l.close(|layer| matches!(layer, super::Layer::ThreadFold(_)), window, cx);
+            // Only close ThreadFold entries for *other* threads so a stale entry for `id`
+            // (e.g. left behind after `move_to_margin` or `collapse_on_type`) cannot emit
+            // `LayersEvent::Closed(ThreadFold(id))` and immediately wipe `self.open` back to `None`.
+            l.close(
+                |layer| matches!(layer, super::Layer::ThreadFold(existing) if Some(existing.as_str()) != id.as_deref()),
+                window,
+                cx,
+            );
             if let Some(tid) = id {
-                l.open(super::Layer::ThreadFold(tid), window, cx);
+                if !l.is_open(&super::Layer::ThreadFold(tid.clone())) {
+                    l.open(super::Layer::ThreadFold(tid), window, cx);
+                }
             }
         });
     }
@@ -368,6 +377,16 @@ impl Threads {
         cx.notify();
 
         Services::query(cx, move |s| s.db.set_thread_kind(&id, ThreadKind::Question)).detach();
+    }
+
+    /// Moves a thread to the margin and removes any open `Layer::ThreadFold` entry for it.
+    pub fn move_to_margin_in(&mut self, id: String, window: &mut gpui_kit::Window, cx: &mut Context<Self>) {
+        self.move_to_margin(id.clone(), cx);
+        if cx.try_global::<Models>().is_some() {
+            Models::cloned(cx).layers.update(cx, |l, cx| {
+                l.close(|layer| matches!(layer, super::Layer::ThreadFold(tid) if tid == &id), window, cx);
+            });
+        }
     }
 
     pub fn reply(&mut self, id: String, text: String, cx: &mut Context<Self>) {

@@ -335,10 +335,13 @@ pub fn render(
             cx,
         )
         .w(r(172.))
-        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-        .on_click(cx.listener(move |this, _, window, cx| {
-            this.toggle_job_picker(OpenJobPicker::Model(job), window, cx);
-        }));
+        .on_mouse_down(
+            MouseButton::Left,
+            cx.listener(move |this, _, window, cx| {
+                cx.stop_propagation();
+                this.toggle_job_picker(OpenJobPicker::Model(job), window, cx);
+            }),
+        );
 
         let mut model_ctrl = div().relative().w(r(172.)).flex_none().child(model_trigger);
         if model_open {
@@ -354,10 +357,13 @@ pub fn render(
         )
         .min_w(r(104.))
         .w(r(104.))
-        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-        .on_click(cx.listener(move |this, _, window, cx| {
-            this.toggle_job_picker(OpenJobPicker::Thinking(job), window, cx);
-        }));
+        .on_mouse_down(
+            MouseButton::Left,
+            cx.listener(move |this, _, window, cx| {
+                cx.stop_propagation();
+                this.toggle_job_picker(OpenJobPicker::Thinking(job), window, cx);
+            }),
+        );
 
         let mut think_ctrl = div().relative().w(r(104.)).flex_none().child(think_trigger);
         if thinking_open {
@@ -416,18 +422,30 @@ pub fn render(
         .text_size(r(13.))
         .text_color(t.c.ink)
         .cursor_pointer()
-        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-        .on_click(cx.listener(|this, _, _, cx| {
-            this.providers_ui.add_menu_open = !this.providers_ui.add_menu_open;
-            this.providers_ui.open_picker = None;
-            cx.notify();
-        }))
+        .on_mouse_down(
+            MouseButton::Left,
+            cx.listener(|this, _, _, cx| {
+                cx.stop_propagation();
+                this.providers_ui.add_menu_open = !this.providers_ui.add_menu_open;
+                this.providers_ui.open_picker = None;
+                cx.notify();
+            }),
+        )
         .child(icon_with_stroke(Icon::Plus, r(14.), Stroke::W15).text_color(t.c.ink))
         .child("Add");
 
     let mut adder = div().relative().flex_none().child(add_btn);
     if ui_state.add_menu_open {
-        let mut menu_content = div().w(r(260.)).flex().flex_col();
+        let vh = f32::from(window.viewport_size().height);
+        let add_max_h = (vh - 160.0).clamp(120.0, 300.0);
+        let mut menu_content = div()
+            .id("providers-add-list")
+            .w(r(260.))
+            .max_h(px(add_max_h))
+            .overflow_y_scroll()
+            .on_scroll(|_, _, cx| cx.stop_propagation())
+            .flex()
+            .flex_col();
         let local_others: Vec<&&ProviderView> = others.iter().filter(|v| v.provider.kind.is_local_server()).collect();
         let http_others: Vec<&&ProviderView> = others.iter().filter(|v| !v.provider.kind.is_local_server()).collect();
         for (heading, group) in [("On this computer", local_others), ("With an API key", http_others)] {
@@ -455,13 +473,16 @@ pub fn render(
                         .text_color(t.c.ink)
                         .cursor_pointer()
                         .hover(|st| st.bg(t.c.shelf))
-                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.providers_ui.add_menu_open = false;
-                            this.providers_ui.pinned_providers.insert(pid.clone());
-                            this.providers_ui.expanded_providers.insert(pid.clone());
-                            cx.notify();
-                        }))
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(move |this, _, _, cx| {
+                                cx.stop_propagation();
+                                this.providers_ui.add_menu_open = false;
+                                this.providers_ui.pinned_providers.insert(pid.clone());
+                                this.providers_ui.expanded_providers.insert(pid.clone());
+                                cx.notify();
+                            }),
+                        )
                         .child(v.provider.name.clone()),
                 );
             }
@@ -477,11 +498,14 @@ pub fn render(
                 .text_color(t.c.ink)
                 .cursor_pointer()
                 .hover(|st| st.bg(t.c.shelf))
-                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                .on_click(cx.listener(|this, _, _, cx| {
-                    this.providers_ui.add_menu_open = false;
-                    cx.notify();
-                }))
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(|this, _, _, cx| {
+                        cx.stop_propagation();
+                        this.providers_ui.add_menu_open = false;
+                        cx.notify();
+                    }),
+                )
                 .child("Something else…"),
         );
         if let Some(pop) = ui::popover("providers-add-pop", true, false, menu_content, window, cx) {
@@ -755,7 +779,16 @@ fn render_model_picker(
         }
     }
 
-    let mut list = div().id("model-picker-list").max_h(r(280.)).overflow_y_scroll().flex().flex_col().p(r(4.));
+    let vh = f32::from(window.viewport_size().height);
+    let list_max_h = (vh - 200.0).clamp(120.0, 280.0);
+    let mut list = div()
+        .id("model-picker-list")
+        .max_h(px(list_max_h))
+        .overflow_y_scroll()
+        .on_scroll(|_, _, cx| cx.stop_propagation())
+        .flex()
+        .flex_col()
+        .p(r(4.));
     for v in &choices {
         let mut models = v.models();
         if v.provider.id == current.provider.id && !current_model.is_empty() && !models.iter().any(|m| m == current_model) {
@@ -805,33 +838,36 @@ fn render_model_picker(
                 .text_color(t.c.ink)
                 .cursor_pointer()
                 .on_hover(on_hov)
-                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    this.providers_ui.open_picker = None;
-                    this.providers_ui.model_query.clear();
-                    let pid = pid.clone();
-                    let model_name = model_name.clone();
-                    Models::cloned(cx).settings.update(cx, |st, cx| {
-                        st.update(
-                            move |s| match job {
-                                JobKind::Read => {
-                                    s.read_provider = pid;
-                                    s.read_model = model_name;
-                                }
-                                JobKind::Chat => {
-                                    s.chat_provider = pid;
-                                    s.chat_model = model_name;
-                                }
-                                JobKind::Draw => {
-                                    s.draw_provider = pid;
-                                    s.draw_model = model_name;
-                                }
-                            },
-                            cx,
-                        );
-                    });
-                    cx.notify();
-                }))
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |this, _, _, cx| {
+                        cx.stop_propagation();
+                        this.providers_ui.open_picker = None;
+                        this.providers_ui.model_query.clear();
+                        let pid = pid.clone();
+                        let model_name = model_name.clone();
+                        Models::cloned(cx).settings.update(cx, |st, cx| {
+                            st.update(
+                                move |s| match job {
+                                    JobKind::Read => {
+                                        s.read_provider = pid;
+                                        s.read_model = model_name;
+                                    }
+                                    JobKind::Chat => {
+                                        s.chat_provider = pid;
+                                        s.chat_model = model_name;
+                                    }
+                                    JobKind::Draw => {
+                                        s.draw_provider = pid;
+                                        s.draw_model = model_name;
+                                    }
+                                },
+                                cx,
+                            );
+                        });
+                        cx.notify();
+                    }),
+                )
                 .child(div().overflow_hidden().whitespace_nowrap().text_ellipsis().child(m));
             if is_cur {
                 opt = opt.child(icon_with_stroke(Icon::Check, r(14.), Stroke::W16).text_color(t.c.graphite));
@@ -847,7 +883,10 @@ fn render_model_picker(
     };
 
     let card = div()
+        .id("model-picker-card")
         .w(r(280.))
+        .max_h(px(list_max_h + 44.0))
+        .overflow_hidden()
         .rounded(r(10.))
         .border_1()
         .border_color(t.c.rule)
@@ -856,6 +895,7 @@ fn render_model_picker(
         .flex()
         .flex_col()
         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        .on_scroll(|_, _, cx| cx.stop_propagation())
         .child(
             div()
                 .flex()
@@ -908,21 +948,24 @@ fn render_thinking_picker(
             .text_color(if active || hov { t.c.ink } else { t.c.graphite })
             .cursor_pointer()
             .on_hover(on_hov)
-            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .on_click(cx.listener(move |this, _, _, cx| {
-                this.providers_ui.open_picker = None;
-                Models::cloned(cx).settings.update(cx, |st, cx| {
-                    st.update(
-                        move |s| match job {
-                            JobKind::Read => s.read_thinking = level,
-                            JobKind::Chat => s.chat_thinking = level,
-                            JobKind::Draw => s.draw_thinking = level,
-                        },
-                        cx,
-                    );
-                });
-                cx.notify();
-            }))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |this, _, _, cx| {
+                    cx.stop_propagation();
+                    this.providers_ui.open_picker = None;
+                    Models::cloned(cx).settings.update(cx, |st, cx| {
+                        st.update(
+                            move |s| match job {
+                                JobKind::Read => s.read_thinking = level,
+                                JobKind::Chat => s.chat_thinking = level,
+                                JobKind::Draw => s.draw_thinking = level,
+                            },
+                            cx,
+                        );
+                    });
+                    cx.notify();
+                }),
+            )
             .child(label);
         if active {
             row = row.font_weight(FontWeight::MEDIUM).child(icon_with_stroke(Icon::Check, r(14.), Stroke::W16).text_color(t.c.graphite));
@@ -931,13 +974,17 @@ fn render_thinking_picker(
     }
 
     let card = div()
+        .id("thinking-picker-card")
         .w(r(128.))
+        .overflow_hidden()
         .p(r(4.))
         .rounded(r(10.))
         .border_1()
         .border_color(t.c.rule)
         .bg(t.c.paper)
         .shadow(ui::shadows(&t.shadow.lift))
+        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        .on_scroll(|_, _, cx| cx.stop_propagation())
         .child(content);
 
     deferred(div().absolute().right_0().top(r(38.)).child(card))
@@ -973,17 +1020,29 @@ fn render_web_search(
         .text_size(r(13.))
         .text_color(t.c.ink)
         .cursor_pointer()
-        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-        .on_click(cx.listener(|this, _, _, cx| {
-            this.providers_ui.search_menu_open = !this.providers_ui.search_menu_open;
-            cx.notify();
-        }))
+        .on_mouse_down(
+            MouseButton::Left,
+            cx.listener(|this, _, _, cx| {
+                cx.stop_propagation();
+                this.providers_ui.search_menu_open = !this.providers_ui.search_menu_open;
+                cx.notify();
+            }),
+        )
         .child(pinned_label)
         .child(icon_with_stroke(Icon::ChevronDown, r(14.), Stroke::W17).text_color(t.c.faint));
 
     let mut picker_wrap = div().relative().flex_none().child(picker_btn);
     if ui_state.search_menu_open {
-        let mut content = div().w(r(220.)).flex().flex_col();
+        let vh = f32::from(window.viewport_size().height);
+        let search_max_h = (vh - 160.0).clamp(120.0, 280.0);
+        let mut content = div()
+            .id("search-engine-list")
+            .w(r(220.))
+            .max_h(px(search_max_h))
+            .overflow_y_scroll()
+            .on_scroll(|_, _, cx| cx.stop_propagation())
+            .flex()
+            .flex_col();
         content = content
             .child(
                 div()
@@ -998,13 +1057,17 @@ fn render_web_search(
                     .text_color(t.c.ink)
                     .cursor_pointer()
                     .hover(|st| st.bg(t.c.shelf))
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.providers_ui.search_menu_open = false;
-                        Models::cloned(cx)
-                            .settings
-                            .update(cx, |st, cx| st.update(|v| v.web_search_engine = None, cx));
-                        cx.notify();
-                    }))
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|this, _, _, cx| {
+                            cx.stop_propagation();
+                            this.providers_ui.search_menu_open = false;
+                            Models::cloned(cx)
+                                .settings
+                                .update(cx, |st, cx| st.update(|v| v.web_search_engine = None, cx));
+                            cx.notify();
+                        }),
+                    )
                     .child("Automatic")
                     .children(pinned.is_none().then(|| icon_with_stroke(Icon::Check, r(14.), Stroke::W18).text_color(t.c.graphite))),
             )
@@ -1023,19 +1086,23 @@ fn render_web_search(
                     .text_color(t.c.ink)
                     .cursor_pointer()
                     .hover(|st| st.bg(t.c.shelf))
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.providers_ui.search_menu_open = false;
-                        Models::cloned(cx)
-                            .settings
-                            .update(cx, |st, cx| st.update(|v| v.web_search_engine = Some(eng), cx));
-                        cx.notify();
-                    }))
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |this, _, _, cx| {
+                            cx.stop_propagation();
+                            this.providers_ui.search_menu_open = false;
+                            Models::cloned(cx)
+                                .settings
+                                .update(cx, |st, cx| st.update(|v| v.web_search_engine = Some(eng), cx));
+                            cx.notify();
+                        }),
+                    )
                     .child(eng.label())
                     .children((pinned == Some(eng)).then(|| icon_with_stroke(Icon::Check, r(14.), Stroke::W18).text_color(t.c.graphite))),
             );
         }
-        if let Some(pop) = ui::popover("search-engine-pop", true, false, content, window, cx) {
-            picker_wrap = picker_wrap.child(deferred(div().absolute().right_0().top(r(36.)).child(pop)).with_priority(35));
+        if let Some(pop) = ui::popover("search-engine-pop", true, true, content, window, cx) {
+            picker_wrap = picker_wrap.child(deferred(div().absolute().right_0().bottom(r(36.)).child(pop)).with_priority(35));
         }
     }
 

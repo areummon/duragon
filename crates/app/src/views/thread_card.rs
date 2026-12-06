@@ -159,9 +159,12 @@ pub fn render_thread_menu(props: ThreadMenuProps<'_>, t: &Theme, window: &mut Wi
         v.playing && last_mind.as_ref().is_some_and(|lm| v.speaking_message_id.as_deref() == Some(lm.id.as_str()))
     });
 
+    let max_h = (f32::from(window.viewport_size().height) - 48.0).clamp(120.0, 360.0);
     let mut list = div()
         .id(menu_id.clone())
         .min_w(px(148.))
+        .max_h(px(max_h))
+        .overflow_hidden()
         .p(px(4.))
         .rounded(px(10.))
         .bg(t.c.paper)
@@ -173,7 +176,8 @@ pub fn render_thread_menu(props: ThreadMenuProps<'_>, t: &Theme, window: &mut Wi
         .font_family(t.font.sans)
         .text_size(px(13.))
         .line_height(relative(1.3))
-        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation());
+        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        .on_scroll(|_, _, cx| cx.stop_propagation());
 
     for &action in actions {
         let label: &'static str = match action {
@@ -261,7 +265,7 @@ pub fn render_thread_menu(props: ThreadMenuProps<'_>, t: &Theme, window: &mut Wi
                         }
                         ThreadAction::Margin => {
                             let tid = thread_clone.id.clone();
-                            threads_clone.update(cx, |th, cx| th.move_to_margin(tid, cx));
+                            threads_clone.update(cx, |th, cx| th.move_to_margin_in(tid, window, cx));
                         }
                     }
                 })
@@ -640,8 +644,18 @@ impl Render for ThreadCard {
             .font_family(t.font.voice)
             .text_size(px(font_size))
             .line_height(relative(line_height))
-            .text_color(t.c.riddle)
-            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation());
+            .text_color(t.c.riddle);
+
+        if !is_open {
+            let tid_open = self.thread_id.clone();
+            let threads_open = self.threads.clone();
+            root = root.cursor_pointer().on_mouse_down(MouseButton::Left, move |_, window, cx| {
+                cx.stop_propagation();
+                threads_open.update(cx, |th, cx| th.open_thread_in(Some(tid_open.clone()), window, cx));
+            });
+        } else {
+            root = root.on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation());
+        }
 
         // Hover tracking for margin tether.
         if matches!(self.variant, ThreadVariant::Margin(_)) {
@@ -842,10 +856,18 @@ impl Render for ThreadCard {
 
         match self.variant {
             ThreadVariant::Margin(_) => {
-                msg_list = msg_list.max_h(px(vh * 0.60)).overflow_y_scroll().track_scroll(&self.scroll);
+                msg_list = msg_list
+                    .max_h(px(vh * 0.60))
+                    .overflow_y_scroll()
+                    .track_scroll(&self.scroll)
+                    .on_scroll(|_, _, cx| cx.stop_propagation());
             }
             ThreadVariant::Inline => {
-                msg_list = msg_list.max_h(px((vh * 0.52).min(520.0))).overflow_y_scroll().track_scroll(&self.scroll);
+                msg_list = msg_list
+                    .max_h(px((vh * 0.52).min(520.0)))
+                    .overflow_y_scroll()
+                    .track_scroll(&self.scroll)
+                    .on_scroll(|_, _, cx| cx.stop_propagation());
             }
             ThreadVariant::Card | ThreadVariant::Dialog => {}
         }

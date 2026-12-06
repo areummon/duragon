@@ -274,6 +274,7 @@ impl Render for FindBar {
                 cx.stop_propagation();
                 window.focus(&this.focus, cx);
             }))
+            .on_scroll(|_, _, cx| cx.stop_propagation())
             .flex()
             .items_center()
             .gap(px(6.))
@@ -340,10 +341,20 @@ impl Render for FindBar {
                 .child(close),
         );
 
+        let vw = f32::from(window.viewport_size().width);
+        let chat_open = Models::get(cx).layers.read(cx).chat_open();
+        let right_offset = if chat_open && vw > 720.0 {
+            480.0f32.min(vw.max(320.0)) + 23.0
+        } else {
+            23.0
+        };
+        let max_w = (vw - 32.0).max(200.0);
+
         div()
             .absolute()
             .top(px(64.))
-            .right(px(23.))
+            .right(px(right_offset))
+            .max_w(px(max_w))
             .child(bar.visual("find-bar-visual", v))
             .into_any_element()
     }

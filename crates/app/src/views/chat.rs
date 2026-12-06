@@ -439,6 +439,7 @@ impl Render for ChatPanel {
             .flex_1()
             .overflow_y_scroll()
             .track_scroll(&self.scroll)
+            .on_scroll(|_, _, cx| cx.stop_propagation())
             .pt(px(22.))
             .px(px(24.))
             .pb(px(24.))
@@ -734,6 +735,7 @@ impl Render for ChatPanel {
             .opacity(drawer_v.opacity)
             .flex()
             .flex_col()
+            .on_scroll(|_, _, cx| cx.stop_propagation())
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .child(header)
             .child(body)
@@ -746,6 +748,7 @@ impl Render for ChatPanel {
                     .id("chat-scrim")
                     .absolute()
                     .inset_0()
+                    .on_scroll(|_, _, cx| cx.stop_propagation())
                     .on_mouse_down(MouseButton::Left, |_, window, cx| {
                         cx.stop_propagation();
                         Self::close(window, cx);

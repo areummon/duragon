@@ -13,7 +13,18 @@ pub fn popover(id: impl Into<ElementId>, open: bool, upward: bool, content: impl
     let enter = Enter::Rise { y: if upward { 4.0 } else { -4.0 }, scale: 0.97, ms: 180 };
     let v = presence((id.clone(), "presence"), open, enter, window, cx)?;
     let origin = if upward { point(0.0, 1.0) } else { point(0.0, 0.0) };
-    let body = card(&t).min_w(r(200.)).p(r(4.)).rounded(r(10.)).text_size(r(14.)).line_height(relative(1.3)).child(content);
+    let max_h = (f32::from(window.viewport_size().height) - 24.0).max(120.0);
+    let body = card(&t)
+        .min_w(r(200.))
+        .max_h(px(max_h))
+        .overflow_hidden()
+        .p(r(4.))
+        .rounded(r(10.))
+        .text_size(r(14.))
+        .line_height(relative(1.3))
+        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        .on_scroll(|_, _, cx| cx.stop_propagation())
+        .child(content);
     Some(body.visual_with_origin((id, "visual"), v, origin))
 }
 
@@ -129,8 +140,22 @@ pub fn dialog(
     let t = theme_of(cx);
     let scrim = presence((id.clone(), "scrim"), open, Enter::Veil { ms: 200 }, window, cx)?;
     let card_v = presence((id.clone(), "card"), open, Enter::Pop { from: 0.98, ms: 200 }, window, cx);
-    let mut layer = div().absolute().inset_0().flex().items_center().justify_center().p(r(24.));
-    layer = layer.child(div().absolute().inset_0().bg(t.c.veil).opacity(scrim.opacity));
+    let mut layer = div()
+        .absolute()
+        .inset_0()
+        .flex()
+        .items_center()
+        .justify_center()
+        .p(r(24.))
+        .on_scroll(|_, _, cx| cx.stop_propagation());
+    layer = layer.child(
+        div()
+            .absolute()
+            .inset_0()
+            .bg(t.c.veil)
+            .opacity(scrim.opacity)
+            .on_scroll(|_, _, cx| cx.stop_propagation()),
+    );
     if let Some(v) = card_v {
         let close_btn = close_button((id.clone(), "close"), on_close, window, cx);
         let body = div()
@@ -173,7 +198,16 @@ pub fn sheet(id: impl Into<ElementId>, open: bool, Drawer { side, width, slide }
     };
     let target = if open { Visual::SHOWN } else { Visual::HIDDEN.with_offset(away, 0.) };
     let v = transition_visual((id.clone(), "drawer"), target, tokens::DRAWER, window, cx);
-    let panel = div().absolute().top_0().bottom_0().w(px(width)).bg(t.c.paper).text_color(t.c.ink).opacity(v.opacity).child(content);
+    let panel = div()
+        .absolute()
+        .top_0()
+        .bottom_0()
+        .w(px(width))
+        .bg(t.c.paper)
+        .text_color(t.c.ink)
+        .opacity(v.opacity)
+        .on_scroll(|_, _, cx| cx.stop_propagation())
+        .child(content);
     let panel = match side {
         Side::Left => panel.left(v.offset.x).border_r_1(),
         Side::Right => panel.right(-v.offset.x).border_l_1(),

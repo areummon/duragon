@@ -99,8 +99,13 @@ impl NoteHeaderRow {
             .text_color(fg)
             .cursor_pointer()
             .on_hover(on_hover)
-            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .on_click(cx.listener(move |this, _, window, cx| on_click(this, window, cx)));
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |this, _, window, cx| {
+                    cx.stop_propagation();
+                    on_click(this, window, cx);
+                }),
+            );
 
         btn = if spec.icon_only {
             btn.w(px(30.)).justify_center()
@@ -141,13 +146,16 @@ impl NoteHeaderRow {
             .bg(bg)
             .cursor_pointer()
             .on_hover(on_hover)
-            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .on_click(cx.listener(move |this, _, _, cx| {
-                this.open_menu = None;
-                let patch = NoteMetaPatch { riddler_id: Some(rid.clone()), ..Default::default() };
-                Models::cloned(cx).session.update(cx, |s, cx| s.update_meta(patch, cx));
-                cx.notify();
-            }))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |this, _, _, cx| {
+                    cx.stop_propagation();
+                    this.open_menu = None;
+                    let patch = NoteMetaPatch { riddler_id: Some(rid.clone()), ..Default::default() };
+                    Models::cloned(cx).session.update(cx, |s, cx| s.update_meta(patch, cx));
+                    cx.notify();
+                }),
+            )
             .child(div().mt(r(2.)).child(blot("duragon", r(15.), t.c.riddle)))
             .child(
                 div()
@@ -182,13 +190,21 @@ impl NoteHeaderRow {
     ) -> Option<AnyElement> {
         let builtins: Vec<&Riddler> = riddlers.iter().filter(|r| r.builtin).collect();
         let custom: Vec<&Riddler> = riddlers.iter().filter(|r| !r.builtin).collect();
+        let vh = f32::from(window.viewport_size().height);
+        let list_max_h = (vh - 180.0).clamp(120.0, 340.0);
 
-        let mut content = div().w(r(280.)).flex().flex_col();
+        let mut list = div()
+            .id("header-mind-list")
+            .max_h(px(list_max_h))
+            .overflow_y_scroll()
+            .on_scroll(|_, _, cx| cx.stop_propagation())
+            .flex()
+            .flex_col();
         for r in builtins {
-            content = content.child(self.render_mind_option(r, r.id == current_id, t, window, cx));
+            list = list.child(self.render_mind_option(r, r.id == current_id, t, window, cx));
         }
         if !custom.is_empty() {
-            content = content.child(
+            list = list.child(
                 div()
                     .pt(r(8.))
                     .px(r(10.))
@@ -199,9 +215,10 @@ impl NoteHeaderRow {
                     .child("Yours"),
             );
             for r in custom {
-                content = content.child(self.render_mind_option(r, r.id == current_id, t, window, cx));
+                list = list.child(self.render_mind_option(r, r.id == current_id, t, window, cx));
             }
         }
+        let mut content = div().w(r(280.)).flex().flex_col().child(list);
 
         let new_id = ElementId::Name("header-mind-new".into());
         let (new_hov, on_new_hov) = ui::hover(&new_id, window, cx);
@@ -226,14 +243,17 @@ impl NoteHeaderRow {
             .text_color(new_fg)
             .cursor_pointer()
             .on_hover(on_new_hov)
-            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .on_click(cx.listener(|this, _, window, cx| {
-                this.open_menu = None;
-                Models::cloned(cx)
-                    .layers
-                    .update(cx, |l, cx| l.open(Layer::Modal(Modal::Mind(MindTarget::New { assign: true })), window, cx));
-                cx.notify();
-            }))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _, window, cx| {
+                    cx.stop_propagation();
+                    this.open_menu = None;
+                    Models::cloned(cx)
+                        .layers
+                        .update(cx, |l, cx| l.open(Layer::Modal(Modal::Mind(MindTarget::New { assign: true })), window, cx));
+                    cx.notify();
+                }),
+            )
             .child(icon_with_stroke(Icon::Plus, r(14.), Stroke::W15).text_color(new_fg))
             .child("New Mind");
 
@@ -260,14 +280,17 @@ impl NoteHeaderRow {
             .text_color(mgr_fg)
             .cursor_pointer()
             .on_hover(on_mgr_hov)
-            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .on_click(cx.listener(|this, _, window, cx| {
-                this.open_menu = None;
-                Models::cloned(cx)
-                    .layers
-                    .update(cx, |l, cx| l.open(Layer::Modal(Modal::Customize(CustomizePage::Minds)), window, cx));
-                cx.notify();
-            }))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _, window, cx| {
+                    cx.stop_propagation();
+                    this.open_menu = None;
+                    Models::cloned(cx)
+                        .layers
+                        .update(cx, |l, cx| l.open(Layer::Modal(Modal::Customize(CustomizePage::Minds)), window, cx));
+                    cx.notify();
+                }),
+            )
             .child("Manage");
 
         content = content.child(
@@ -333,13 +356,16 @@ impl NoteHeaderRow {
                 .bg(bg)
                 .cursor_pointer()
                 .on_hover(on_hover)
-                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    this.open_menu = None;
-                    let patch = NoteMetaPatch { mode: Some(mode), ..Default::default() };
-                    Models::cloned(cx).session.update(cx, |s, cx| s.update_meta(patch, cx));
-                    cx.notify();
-                }))
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |this, _, _, cx| {
+                        cx.stop_propagation();
+                        this.open_menu = None;
+                        let patch = NoteMetaPatch { mode: Some(mode), ..Default::default() };
+                        Models::cloned(cx).session.update(cx, |s, cx| s.update_meta(patch, cx));
+                        cx.notify();
+                    }),
+                )
                 .child(div().mt(r(2.)).child(ic))
                 .child(
                     div()
@@ -395,12 +421,15 @@ impl NoteHeaderRow {
                     .text_color(t.c.ink)
                     .cursor_pointer()
                     .on_hover(on_hover)
-                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.open_menu = None;
-                        Models::cloned(cx).session.update(cx, |s, cx| s.export_note(fmt, cx));
-                        cx.notify();
-                    }))
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |this, _, _, cx| {
+                            cx.stop_propagation();
+                            this.open_menu = None;
+                            Models::cloned(cx).session.update(cx, |s, cx| s.export_note(fmt, cx));
+                            cx.notify();
+                        }),
+                    )
                     .child(label),
             );
         }
@@ -413,11 +442,14 @@ impl NoteHeaderRow {
             .border_color(t.c.rule)
             .shadow(ui::shadows(&t.shadow.lift))
             .w(r(150.))
+            .overflow_hidden()
             .p(r(4.))
             .rounded(r(10.))
             .text_size(r(14.))
             .line_height(relative(1.3))
             .text_color(t.c.ink)
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_scroll(|_, _, cx| cx.stop_propagation())
             .child(content);
         let pop = crate::motion::VisualExt::visual_with_origin(card, "header-export-visual", v, point(1.0, 0.0));
         Some(deferred(div().absolute().right_0().top(px(36.)).child(pop)).with_priority(30).into_any_element())
@@ -610,9 +642,11 @@ impl Render for NoteHeaderRow {
             cx,
         );
 
+        let vw = f32::from(window.viewport_size().width);
         let mut row = div()
             .test_id(TestId::HeaderRow)
             .flex()
+            .flex_wrap()
             .items_center()
             .gap(px(2.))
             .min_h(px(30.))
@@ -631,7 +665,8 @@ impl Render for NoteHeaderRow {
         row = row.child(mode_slot).child(voice_btn).child(web_btn).child(end_group);
 
         if scrolled {
-            row = row.px(px(10.)).rounded(px(18.)).min_w(px(page_w + 36.0));
+            let pill_w = (page_w + 36.0).min((vw - 32.0).max(280.0));
+            row = row.px(px(10.)).rounded(px(18.)).w(px(pill_w));
         } else {
             row = row.mx(px(-6.)).rounded_full();
         }

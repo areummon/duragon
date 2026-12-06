@@ -363,6 +363,7 @@ impl Render for MindDialog {
                     .inset_0()
                     .bg(t.c.veil_soft)
                     .opacity(scrim_v.opacity)
+                    .on_scroll(|_, _, cx| cx.stop_propagation())
                     .on_mouse_down(
                         MouseButton::Left,
                         cx.listener(|this, _, window, cx| {
@@ -391,6 +392,7 @@ impl Render for MindDialog {
                 .max_h_full()
                 .overflow_y_scroll()
                 .track_scroll(&self.scroll)
+                .on_scroll(|_, _, cx| cx.stop_propagation())
                 .px(r(32.))
                 .py(r(24.))
                 .rounded(r(14.))

@@ -260,10 +260,13 @@ impl Render for CommandPalette {
                             cx.notify();
                         }
                     }))
-                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        this.pick(i, window, cx);
-                    }))
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |this, _, window, cx| {
+                            cx.stop_propagation();
+                            this.pick(i, window, cx);
+                        }),
+                    )
                     .child(icon_with_stroke(Icon::FileText, r(15.), Stroke::W15).text_color(t.c.faint))
                     .child(div().flex_1().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().child(title));
                 if is_active {
@@ -292,10 +295,13 @@ impl Render for CommandPalette {
                             cx.notify();
                         }
                     }))
-                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        this.pick(i, window, cx);
-                    }))
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |this, _, window, cx| {
+                            cx.stop_propagation();
+                            this.pick(i, window, cx);
+                        }),
+                    )
                     .child(icon_with_stroke(Icon::Plus, r(15.), Stroke::W15).text_color(t.c.faint))
                     .child(
                         div()
@@ -324,6 +330,7 @@ impl Render for CommandPalette {
             .items_start()
             .pt(px(vh * 0.18))
             .bg(t.mix.frosted)
+            .on_scroll(|_, _, cx| cx.stop_propagation())
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|this, _, window, cx| {
