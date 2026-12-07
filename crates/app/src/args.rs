@@ -30,9 +30,9 @@ mod tests {
 
     #[test]
     fn data_dir_and_notes_mcp() {
-        assert_eq!(Args::parse(&args(&["duragon-gpui"])), Args::default());
-        assert_eq!(Args::parse(&args(&["duragon-gpui", "--data-dir", "/x"])).data_dir, Some("/x".into()));
-        let mcp = Args::parse(&args(&["duragon-gpui", "--notes-mcp", "/d.db", "id", "--web"])).notes_mcp.unwrap();
+        assert_eq!(Args::parse(&args(&["duragon"])), Args::default());
+        assert_eq!(Args::parse(&args(&["duragon", "--data-dir", "/x"])).data_dir, Some("/x".into()));
+        let mcp = Args::parse(&args(&["duragon", "--notes-mcp", "/d.db", "id", "--web"])).notes_mcp.unwrap();
         assert_eq!((mcp.db.as_str(), mcp.exclude.as_str(), mcp.web, mcp.notes), ("/d.db", "id", true, true));
     }
 }

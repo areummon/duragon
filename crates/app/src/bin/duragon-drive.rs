@@ -1,4 +1,4 @@
-//! Talks to a running `duragon-gpui` started with `--features driver` and `DURAGON_DRIVER=<socket>`.
+//! Talks to a running `duragon` started with `--features driver` and `DURAGON_DRIVER=<socket>`.
 //!
 //!   duragon-drive snapshot
 //!   duragon-drive keys "ctrl-k enter"

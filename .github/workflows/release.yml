@@ -1,4 +1,4 @@
-name: Release Bundles (Linux, Windows & macOS)
+name: Release Binaries (Linux, Windows & macOS)
 
 on:
   push:
@@ -7,9 +7,9 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: 'Release tag name (e.g. v0.1.0)'
+        description: 'Release tag name (e.g. v0.3.0)'
         required: true
-        default: 'v0.1.0'
+        default: 'v0.3.0'
 
 permissions:
   contents: read
@@ -20,56 +20,31 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
-      - name: Install Linux & Tauri build dependencies
+      - name: Install Linux build dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y \
-            libwebkit2gtk-4.1-dev \
-            libappindicator3-dev \
-            librsvg2-dev \
-            patchelf \
-            libasound2-dev \
-            libssl-dev \
-            pkg-config \
-            flatpak \
-            flatpak-builder
-
-      - uses: actions/setup-node@v7
-        with:
-          node-version: 22
-          cache: npm
+          sudo apt-get install -y libasound2-dev libssl-dev pkg-config libwayland-dev libxkbcommon-x11-dev libxcb1-dev libx11-xcb-dev libvulkan-dev libfontconfig-dev
 
       - uses: dtolnay/rust-toolchain@stable
-
       - uses: Swatinem/rust-cache@v2
 
-      - run: npm ci
-
-      - name: Build AppImage and deb
-        env:
-          APPIMAGE_EXTRACT_AND_RUN: '1'
-        run: npx --yes @tauri-apps/cli@2 build --config src-tauri/tauri.bundle.conf.json --bundles appimage,deb
-
-      - name: Build Flatpak single-file bundle
+      - name: Build release binaries
         run: |
-          flatpak remote-add --user --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo
-          flatpak install --user -y flathub org.gnome.Platform//48 org.gnome.Sdk//48
-          flatpak-builder --user --force-clean --repo=flatpak-repo build-flatpak packaging/flatpak/dev.duragon.app.yml
+          cargo build --release -p duragon-app --bin duragon
+          cargo build --release -p duragon-voice --bin duragon-voice
+
+      - name: Stage Linux archive
+        run: |
           TAG="${GITHUB_REF_NAME}"
           if [ "${GITHUB_EVENT_NAME}" = "workflow_dispatch" ]; then
             TAG="${{ github.event.inputs.tag }}"
           fi
-          flatpak build-bundle flatpak-repo "Duragon-${TAG}-x86_64.flatpak" dev.duragon.app
-
-      - name: Stage Linux bundles
-        run: |
-          mkdir -p dist-bundles
-          cp target/release/bundle/appimage/*.AppImage dist-bundles/
-          cp target/release/bundle/deb/*.deb dist-bundles/
-          cp Duragon-*-x86_64.flatpak dist-bundles/
+          mkdir -p dist-bundles stage
+          cp target/release/duragon target/release/duragon-voice stage/
+          tar -C stage -czf "dist-bundles/duragon-${TAG}-x86_64-unknown-linux-gnu.tar.gz" duragon duragon-voice
           ls -lh dist-bundles
 
-      - name: Upload Linux bundles
+      - name: Upload Linux bundle
         uses: actions/upload-artifact@v4
         with:
           name: bundles-linux
@@ -80,34 +55,22 @@ jobs:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v7
-
-      - uses: actions/setup-node@v7
-        with:
-          node-version: 22
-          cache: npm
-
       - uses: dtolnay/rust-toolchain@stable
-
       - uses: Swatinem/rust-cache@v2
 
-      - run: npm ci
+      - name: Build release binaries
+        run: |
+          cargo build --release -p duragon-app --bin duragon
+          cargo build --release -p duragon-voice --bin duragon-voice
 
-      - name: Build NSIS installer
-        run: npx --yes @tauri-apps/cli@2 build --config src-tauri/tauri.bundle.conf.json --bundles nsis
-
-      - name: Inspect and stage Windows bundle
+      - name: Stage Windows archive
         shell: pwsh
         run: |
-          New-Item -ItemType Directory -Force -Path dist-bundles | Out-Null
-          Copy-Item target/release/bundle/nsis/*.exe dist-bundles/
+          $tag = if ("${{ github.event_name }}" -eq "workflow_dispatch") { "${{ github.event.inputs.tag }}" } else { "${{ github.ref_name }}" }
+          New-Item -ItemType Directory -Force -Path dist-bundles, stage | Out-Null
+          Copy-Item target/release/duragon.exe, target/release/duragon-voice.exe stage/
+          Compress-Archive -Path stage/* -DestinationPath "dist-bundles/duragon-$tag-x86_64-pc-windows-msvc.zip"
           Get-ChildItem dist-bundles | Format-Table Name, @{Name='SizeMB';Expression={[math]::Round($_.Length / 1MB, 2)}}
-          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
-          $vsPath = & $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
-          $dumpbin = Get-ChildItem -Path "$vsPath\VC\Tools\MSVC" -Filter dumpbin.exe -Recurse | Where-Object { $_.FullName -match 'Hostx64\\x64\\dumpbin\.exe$' } | Select-Object -First 1 -ExpandProperty FullName
-          if ($dumpbin) {
-            & $dumpbin /dependents target/release/duragon.exe
-            & $dumpbin /dependents target/release/duragon-voice.exe
-          }
 
       - name: Upload Windows bundle
         uses: actions/upload-artifact@v4
@@ -121,31 +84,27 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
-      - uses: actions/setup-node@v7
-        with:
-          node-version: 22
-          cache: npm
-
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: aarch64-apple-darwin
 
       - uses: Swatinem/rust-cache@v2
 
-      - run: npm ci
-
-      - name: Build Apple Silicon DMG
-        run: npx --yes @tauri-apps/cli@2 build --config src-tauri/tauri.bundle.conf.json --target aarch64-apple-darwin --bundles dmg
-
-      - name: Inspect and stage macOS bundle
+      - name: Build release binaries
         run: |
-          mkdir -p dist-bundles
-          cp target/aarch64-apple-darwin/release/bundle/dmg/*.dmg dist-bundles/
+          cargo build --release --target aarch64-apple-darwin -p duragon-app --bin duragon
+          cargo build --release --target aarch64-apple-darwin -p duragon-voice --bin duragon-voice
+
+      - name: Stage macOS archive
+        run: |
+          TAG="${GITHUB_REF_NAME}"
+          if [ "${GITHUB_EVENT_NAME}" = "workflow_dispatch" ]; then
+            TAG="${{ github.event.inputs.tag }}"
+          fi
+          mkdir -p dist-bundles stage
+          cp target/aarch64-apple-darwin/release/duragon target/aarch64-apple-darwin/release/duragon-voice stage/
+          tar -C stage -czf "dist-bundles/duragon-${TAG}-aarch64-apple-darwin.tar.gz" duragon duragon-voice
           ls -lh dist-bundles
-          for bin in target/aarch64-apple-darwin/release/duragon target/aarch64-apple-darwin/release/duragon-voice; do
-            echo "=== $bin ==="
-            otool -L "$bin"
-          done
 
       - name: Upload macOS bundle
         uses: actions/upload-artifact@v4

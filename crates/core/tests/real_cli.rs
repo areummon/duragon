@@ -5,6 +5,7 @@ use common::Capture;
 use duragon_core::ai::{budget, prompts, run_claude, svg, Ai, ClaudeRequest};
 use duragon_core::doc;
 use duragon_core::db::Db;
+use duragon_core::events::CoreEvent;
 use duragon_core::model::*;
 use serde_json::json;
 use std::sync::Arc;
@@ -26,12 +27,12 @@ async fn real_read_on_a_wrong_sentence() {
     let cap = Arc::new(Capture::default());
     let ai = Ai::new(db, cap.clone());
     ai.read(&note.meta.id, text, 0).await.unwrap();
-    for (name, payload) in cap.all() {
-        println!("{name}: {payload}");
+    for event in cap.all() {
+        println!("{event:?}");
     }
-    let names = cap.names();
-    assert_eq!(names[0], "ai:thinking");
-    assert!(names.contains(&"ai:thread".to_string()), "{names:?}");
+    let kinds = cap.kinds();
+    assert_eq!(kinds[0], "thinking");
+    assert!(kinds.contains(&"thread"), "{kinds:?}");
 }
 
 #[tokio::test]
@@ -113,8 +114,8 @@ async fn real_read_of(title: &str, text: &str) -> Vec<Thread> {
     let cap = Arc::new(Capture::default());
     let ai = Ai::new(db, cap.clone());
     ai.read(&note.meta.id, text, 0).await.unwrap();
-    for (name, payload) in cap.all() {
-        println!("{name}: {payload}");
+    for event in cap.all() {
+        println!("{event:?}");
     }
     ai.db.list_threads(&note.meta.id).unwrap()
 }
@@ -165,8 +166,8 @@ async fn real_chat_recalls_another_note() {
     let mut ai = Ai::new(db.clone(), cap.clone());
     ai.notes_search = Some(NotesSearch { exe: exe.canonicalize().unwrap(), db: path });
     ai.chat(&open, "In one of my older notes I made up my own collision trick for hash maps. What was it called, and how did it work?", "").await.unwrap();
-    for (name, payload) in cap.all() {
-        println!("{name}: {payload}");
+    for event in cap.all() {
+        println!("{event:?}");
     }
     let reply = db.list_chat(&open).unwrap().pop().unwrap();
     assert_eq!(reply.author, Author::Riddled);
@@ -226,7 +227,7 @@ async fn real_chat_on_a_huge_note_reads_around_the_cursor() {
     let cap = Arc::new(Capture::default());
     let ai = Ai::new(db.clone(), cap.clone());
     ai.chat(&note, "In one sentence: where did the granite for the bridge in the paragraph at my cursor come from?", near).await.unwrap();
-    let errors: Vec<_> = cap.all().into_iter().filter(|(n, _)| n == "ai:error").collect();
+    let errors: Vec<_> = cap.all().into_iter().filter(|e| matches!(e, CoreEvent::AiError { .. })).collect();
     assert!(errors.is_empty(), "{errors:?}");
     let reply = db.list_chat(&note).unwrap().pop().unwrap();
     println!("TRIMMED: {}\nMESSAGE: {}", reply.trimmed, reply.text);
@@ -264,7 +265,7 @@ async fn real_chat_summary_keeps_an_early_decision() {
     let ai = Ai::new(db.clone(), cap.clone());
     ai.chat(&note, "Just reply with the single word OK this time.", "").await.unwrap();
     for _ in 0..240 {
-        if cap.names().iter().any(|n| n == "chat:summary") {
+        if cap.kinds().contains(&"chat_summary") {
             break;
         }
         tokio::time::sleep(Duration::from_millis(500)).await;

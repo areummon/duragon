@@ -258,10 +258,8 @@ mod tests {
         format!("{}{}", prefix.unwrap_or_default(), rest.map(|r| format!("{r}{suffix}")).unwrap_or_default()).trim().to_string()
     }
 
-    /// `oracle/schema.json` is dumped by `oracle.mjs` from the real schema in `src/lib/editor/create.ts`. This walks
-    /// each node's ContentMatch DFA and allowed marks there and the hand-written ones here in lockstep. The dump only
-    /// changes when `oracle.mjs` is rerun, so CI reruns it and fails on any diff in `crates/editor/oracle`. This test
-    /// then fails until `spec` and `NodeType::allows_marks` follow.
+    /// `oracle/schema.json` is the committed Tiptap/ProseMirror schema snapshot. This walks each node's ContentMatch
+    /// DFA and allowed marks there and the hand-written ones here in lockstep.
     #[test]
     fn dfas_equal_the_schema_in_create_ts() {
         let dump: Value = serde_json::from_str(include_str!("../oracle/schema.json")).unwrap();

@@ -1,4 +1,4 @@
-//! Replays the Tiptap oracle fixtures (`oracle/fixtures`, written by `oracle/oracle.mjs` from the repo's real editor)
+//! Replays the committed Tiptap oracle fixtures (`oracle/fixtures`)
 //! through the Rust command API and compares the resulting JSON, the command's `applied` result and the selection.
 //!
 //! A fixture marked `divergent` needs a key rule that arrives with E4 (list, quote or code-block keymaps). It runs,
@@ -192,7 +192,7 @@ fn oracle_fixtures_replay_to_the_same_result() {
     let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/oracle/fixtures");
     let mut files: Vec<_> = std::fs::read_dir(dir).expect("fixtures dir").map(|e| e.unwrap().path()).collect();
     files.sort();
-    assert!(!files.is_empty(), "no fixtures; run `node crates/editor/oracle/oracle.mjs`");
+    assert!(!files.is_empty(), "no oracle fixtures found in {dir}");
     let (mut failures, mut selection_misses, mut divergent) = (Vec::new(), Vec::new(), Vec::new());
     for path in &files {
         let fx: Value = serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();

@@ -4,6 +4,7 @@ use common::{fake_claude, fixture, recording_claude, Capture};
 use duragon_core::ai::tasks::{SUMMARIZE_AFTER, SUMMARIZE_FOLD};
 use duragon_core::ai::Ai;
 use duragon_core::db::Db;
+use duragon_core::events::CoreEvent;
 use duragon_core::model::*;
 use serde_json::json;
 use std::sync::Arc;
@@ -69,8 +70,12 @@ async fn summarizing_folds_the_oldest_eight_and_advances_the_watermark() {
     let sent = std::fs::read_to_string(bin.with_extension("stdin")).unwrap();
     assert!(sent.starts_with("SUMMARY SO FAR:\n(empty)\n\nMESSAGES TO FOLD IN (oldest first):\nWriter: chat message 00\n"), "{sent}");
     assert!(sent.contains("chat message 07") && !sent.contains("chat message 08"));
-    let (name, payload) = fx.cap.all().pop().unwrap();
-    assert_eq!((name.as_str(), payload), ("chat:summary", json!({"noteId": fx.note, "summary": "They settled on light."})));
+    match fx.cap.all().pop().unwrap() {
+        CoreEvent::ChatSummary { note_id, summary } => {
+            assert_eq!((note_id, summary), (fx.note.clone(), "They settled on light.".into()));
+        }
+        other => panic!("expected ChatSummary, got {other:?}"),
+    }
 
     assert!(!fx.ai.summarize(&fx.note).await.unwrap(), "9 left unsummarized");
 }
@@ -94,7 +99,7 @@ async fn a_failed_summary_changes_nothing_and_the_next_run_retries() {
     fx.ai.bin = Some(fixture("fail.sh"));
     assert!(!fx.ai.summarize(&fx.note).await.unwrap());
     assert_eq!(fx.ai.db.get_chat_summary(&fx.note).unwrap(), ChatSummary::default());
-    assert!(!fx.cap.names().contains(&"ai:error".to_string()), "background failures are silent");
+    assert!(!fx.cap.kinds().contains(&"error"), "background failures are silent");
 
     fx.ai.bin = Some(recording_claude(fx.dir.path(), &json!({"summary":"Second try."}), "0"));
     assert!(fx.ai.summarize(&fx.note).await.unwrap());
@@ -122,15 +127,15 @@ async fn a_delivered_chat_reply_triggers_the_summary_afterwards() {
     fx.ai.bin = Some(fake_claude(fx.dir.path(), &json!({"message":"Sure.","summary":"Folded."}), &json!({})));
     fx.ai.chat(&fx.note, "One more?", "").await.unwrap();
     for _ in 0..50 {
-        if fx.cap.names().contains(&"chat:summary".to_string()) {
+        if fx.cap.kinds().contains(&"chat_summary") {
             break;
         }
         tokio::time::sleep(Duration::from_millis(40)).await;
     }
-    let names = fx.cap.names();
-    let message = names.iter().position(|n| n == "ai:message").unwrap();
-    let summary = names.iter().position(|n| n == "chat:summary").expect("summary ran");
-    assert!(message < summary, "{names:?}");
+    let kinds = fx.cap.kinds();
+    let message = kinds.iter().position(|&k| k == "message").unwrap();
+    let summary = kinds.iter().position(|&k| k == "chat_summary").expect("summary ran");
+    assert!(message < summary, "{kinds:?}");
     assert_eq!(fx.ai.db.get_chat_summary(&fx.note).unwrap().text, "Folded.");
 }
 
@@ -201,8 +206,8 @@ async fn a_long_chat_on_a_short_note_is_not_marked_as_a_trimmed_note() {
     }
     fx.ai.bin = Some(recording_claude(fx.dir.path(), &json!({"message":"Sure."}), "0"));
     fx.ai.chat(&fx.note, "And now?", "").await.unwrap();
-    let (_, m) = fx.cap.all().into_iter().find(|(n, _)| n == "ai:message").expect("replied");
-    assert_eq!(m["trimmed"], false, "only old messages were cut, not the note");
+    let m = fx.cap.all().into_iter().find_map(|e| match e { CoreEvent::Message(m) => Some(m), _ => None }).expect("replied");
+    assert!(!m.trimmed, "only old messages were cut, not the note");
 }
 
 #[tokio::test]
@@ -216,5 +221,5 @@ async fn clearing_the_chat_cancels_the_reply_on_its_way() {
     fx.ai.clear_chat(&fx.note).unwrap();
     tokio::time::timeout(Duration::from_millis(700), run).await.expect("cancelled, not waited out").unwrap().unwrap();
     assert!(fx.ai.db.list_chat(&fx.note).unwrap().is_empty(), "nothing comes back");
-    assert!(!fx.cap.names().contains(&"ai:message".to_string()), "{:?}", fx.cap.names());
+    assert!(!fx.cap.kinds().contains(&"message"), "{:?}", fx.cap.kinds());
 }

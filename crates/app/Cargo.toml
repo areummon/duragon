@@ -8,7 +8,7 @@ name = "duragon_app"
 path = "src/lib.rs"
 
 [[bin]]
-name = "duragon-gpui"
+name = "duragon"
 path = "src/main.rs"
 
 [[bin]]
