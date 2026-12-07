@@ -372,6 +372,19 @@ impl NoteEditor {
         self.needs_focus = true;
     }
 
+    /// Focuses the editor at the end of the last writable line without jumping the scroll offset (`Page.svelte:writeBelow`).
+    pub fn focus_end_without_scroll(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        window.focus(&self.focus, cx);
+        let end_sel = commands::move_doc_edge(&self.state, true, false);
+        if self.state.selection != end_sel {
+            let mut tr = self.state.tr(duragon_editor::Origin::Command, self.now_ms());
+            tr.set_selection(end_sel);
+            self.dispatch(tr, cx);
+        }
+        self.pending_scroll_caret.set(false);
+        cx.notify();
+    }
+
     /// Consumes any accumulated V7 scroll-anchoring delta for `Page` in embedded mode.
     pub fn take_page_scroll_delta(&self) -> f32 {
         self.page_scroll_delta.replace(0.0)
@@ -661,6 +674,15 @@ impl NoteEditor {
     /// Directly pastes HTML (with plain-text fallback) into the editor.
     pub fn paste_html(&mut self, html: &str, plain: &str, cx: &mut Context<Self>) {
         if let Some(tr) = clipboard::paste(&self.state, plain, None, Some(html), self.now_ms()) {
+            self.dispatch(tr, cx);
+        }
+    }
+
+    /// Pastes the clipboard's plain text only (stripping formatting/slices), triggering `Origin::Paste`.
+    pub fn paste_plain_clipboard(&mut self, cx: &mut Context<Self>) {
+        let Some(item) = cx.read_from_clipboard() else { return };
+        let plain = item.text().unwrap_or_default();
+        if let Some(tr) = clipboard::paste(&self.state, &plain, None, None, self.now_ms()) {
             self.dispatch(tr, cx);
         }
     }
@@ -1812,7 +1834,8 @@ impl Render for NoteEditor {
             }))
             .on_action(cx.listener(|this, _: &bindings::Copy, _, cx| this.copy_selection(cx)))
             .on_action(cx.listener(|this, _: &bindings::Cut, _, cx| this.cut_selection(cx)))
-            .on_action(cx.listener(|this, _: &bindings::Paste, _, cx| this.paste_clipboard(cx)));
+            .on_action(cx.listener(|this, _: &bindings::Paste, _, cx| this.paste_clipboard(cx)))
+            .on_action(cx.listener(|this, _: &bindings::PastePlain, _, cx| this.paste_plain_clipboard(cx)));
 
         if self.embedded {
             root = root.w_full().h(px(total.max(1.0)));

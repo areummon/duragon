@@ -2,7 +2,12 @@
 //!
 //! Owns the scrollable stage (drawer shift/dim transitions), symmetric page-width handles with live
 //! readout pill, and the note content slot hosting `NoteEditor`.
+use std::cell::Cell;
+use std::rc::Rc;
+
 use gpui_kit::*;
+
+const MARGIN_BOTTOM_PAD: f32 = 64.0;
 
 use crate::motion::{tokens, transition_visual, Visual};
 use crate::state::layout::{PAGE_WIDTH_DEFAULT, PAGE_WIDTH_MAX, PAGE_WIDTH_MIN};
@@ -30,6 +35,7 @@ pub struct Page {
     pub header: Entity<NoteHeaderRow>,
     pub tell_card: Entity<TellCard>,
     pub margin: Entity<MarginLayer>,
+    editor_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
     last_note_id: Option<String>,
     observed_chat: Option<(EntityId, Subscription)>,
 }
@@ -48,7 +54,30 @@ impl Page {
         let margin = cx.new(MarginLayer::new);
         cx.observe(&header, |_, _, cx| cx.notify()).detach();
         cx.observe(&tell_card, |_, _, cx| cx.notify()).detach();
-        Self { scroll: ScrollHandle::new(), drag: None, header, tell_card, margin, last_note_id: None, observed_chat: None }
+        cx.observe(&margin, |_, _, cx| cx.notify()).detach();
+        Self {
+            scroll: ScrollHandle::new(),
+            drag: None,
+            header,
+            tell_card,
+            margin,
+            editor_bounds: Rc::new(Cell::new(None)),
+            last_note_id: None,
+            observed_chat: None,
+        }
+    }
+
+    pub fn max_scroll_y(&self) -> f32 {
+        f32::from(self.scroll.max_offset().y).max(0.0)
+    }
+
+    pub fn scroll_y(&self) -> f32 {
+        (-f32::from(self.scroll.offset().y)).max(0.0)
+    }
+
+    #[cfg(feature = "test-support")]
+    pub fn editor_bounds(&self) -> Option<Bounds<Pixels>> {
+        self.editor_bounds.get()
     }
 
     pub fn close_header_menu(&mut self, cx: &mut Context<Self>) -> bool {
@@ -225,7 +254,23 @@ impl Page {
 
         let mut editor_body = div().pb(px(64.)).w_full();
         if let Some(editor) = &scope.editor {
-            editor_body = editor_body.child(editor.clone());
+            let bounds_out = self.editor_bounds.clone();
+            editor_body = editor_body.child(
+                div()
+                    .relative()
+                    .w_full()
+                    .child(
+                        canvas(
+                            move |bounds, _, _| bounds_out.set(Some(bounds)),
+                            |_, _, _, _| {},
+                        )
+                        .absolute()
+                        .inset_0(),
+                    )
+                    .child(editor.clone()),
+            );
+        } else {
+            self.editor_bounds.set(None);
         }
         slot = slot.child(editor_body);
 
@@ -242,6 +287,7 @@ impl Page {
                 .border_color(t.c.rule)
                 .text_size(px(13.))
                 .line_height(relative(1.5))
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .child(div().mr(px(2.)).text_color(t.c.faint).child("Mentioned in"));
             for (i, link) in backlinks.into_iter().enumerate() {
                 if i > 0 {
@@ -378,6 +424,7 @@ impl Render for Page {
             }
         }
 
+        let margin_bottom = self.margin.read(cx).margin_bottom();
         let mut page_col = div()
             .relative()
             .mx_auto()
@@ -386,6 +433,9 @@ impl Render for Page {
             .pb(px(vh * 0.34))
             .child(self.render_handle(DragSide::Left, rendered_width, &t, window, cx))
             .child(self.render_handle(DragSide::Right, rendered_width, &t, window, cx));
+        if margin_bottom > 0.0 {
+            page_col = page_col.min_h(px(margin_bottom + MARGIN_BOTTOM_PAD));
+        }
 
         let scrolled = models.layout.read(cx).scrolled;
         if let Some(scope) = &open_scope {
@@ -408,7 +458,7 @@ impl Render for Page {
             .size_full()
             .on_mouse_down(
                 MouseButton::Left,
-                cx.listener(|this, _, window, cx| {
+                cx.listener(|this, e: &MouseDownEvent, window, cx| {
                     this.close_header_menu(cx);
                     this.close_margin_menus(cx);
                     // Clicking outside an open, unpinned thread folds it (`Thread.svelte:136-141`).
@@ -422,6 +472,24 @@ impl Render for Page {
                         };
                         if should_fold {
                             threads.update(cx, |th, cx| th.open_thread_in(None, window, cx));
+                        }
+                    }
+                    // Clicking blank canvas below the editor's bottom edge focuses the end of the
+                    // last writable line without jumping scroll (`Page.svelte:writeBelow`).
+                    let models = Models::get(cx);
+                    if models.layers.read(cx).top_modal().is_none() {
+                        if let (Some(b), Some(editor)) = (
+                            this.editor_bounds.get(),
+                            models.session.read(cx).scope().and_then(|s| s.editor.clone()),
+                        ) {
+                            if e.position.y >= b.bottom()
+                                && e.position.x >= b.left()
+                                && e.position.x <= b.right()
+                            {
+                                cx.stop_propagation();
+                                window.prevent_default();
+                                editor.update(cx, |ed, cx| ed.focus_end_without_scroll(window, cx));
+                            }
                         }
                     }
                 }),

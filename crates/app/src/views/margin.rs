@@ -143,6 +143,7 @@ struct MeasureHeight {
     id: String,
     heights: Rc<RefCell<HashMap<String, f32>>>,
     changed: Rc<Cell<bool>>,
+    margin: WeakEntity<MarginLayer>,
     child: AnyElement,
 }
 
@@ -170,6 +171,11 @@ impl Element for MeasureHeight {
             if (prev - h).abs() > 1.0 {
                 map.insert(self.id.clone(), h);
                 self.changed.set(true);
+                window.request_animation_frame();
+                let margin = self.margin.clone();
+                cx.defer(move |cx| {
+                    let _ = margin.update(cx, |_, cx| cx.notify());
+                });
             }
         }
     }
@@ -187,6 +193,7 @@ pub struct MarginLayer {
     cards: HashMap<String, Entity<ThreadCard>>,
     heights: Rc<RefCell<HashMap<String, f32>>>,
     height_changed: Rc<Cell<bool>>,
+    margin_bottom: f32,
     last_top: HashMap<String, f32>,
     page_origin: Rc<Cell<Option<Point<Pixels>>>>,
     /// Tracks when each reading target started drawing so `ReadingPencil` animates linearly.
@@ -215,6 +222,7 @@ impl MarginLayer {
             cards: HashMap::new(),
             heights: Rc::default(),
             height_changed: Rc::new(Cell::new(false)),
+            margin_bottom: 0.0,
             last_top: HashMap::new(),
             page_origin: Rc::new(Cell::new(None)),
             pencil_started: HashMap::new(),
@@ -222,6 +230,21 @@ impl MarginLayer {
             last_layout_key: (0, 0, 0),
             #[cfg(feature = "test-support")]
             last_slots: Vec::new(),
+        }
+    }
+
+    /// Bottom-most extent (in `page_col`-local pixels) of all placed margin cards, or `0.0` when none.
+    pub fn margin_bottom(&self) -> f32 {
+        self.margin_bottom
+    }
+
+    fn update_margin_bottom(&mut self, next: f32, cx: &mut Context<Self>) {
+        if (self.margin_bottom - next).abs() > 1.0 {
+            self.margin_bottom = next;
+            let weak = cx.entity().downgrade();
+            cx.defer(move |cx| {
+                let _ = weak.update(cx, |_, cx| cx.notify());
+            });
         }
     }
 
@@ -257,6 +280,7 @@ impl Render for MarginLayer {
         let t = theme(cx);
         let models = Models::get(cx).clone();
         let Some(scope) = models.session.read(cx).scope().cloned() else {
+            self.update_margin_bottom(0.0, cx);
             return div().into_any_element();
         };
 
@@ -267,6 +291,7 @@ impl Render for MarginLayer {
             self.heights.borrow_mut().clear();
             self.last_top.clear();
             self.pencil_started.clear();
+            self.update_margin_bottom(0.0, cx);
         }
 
         // Observe the active note's `Threads` and `NoteEditor`.
@@ -286,10 +311,12 @@ impl Render for MarginLayer {
 
         let settings = models.settings.read(cx).value().clone();
         if settings.just_my_words {
+            self.update_margin_bottom(0.0, cx);
             return div().into_any_element();
         }
 
         let Some(editor) = editor else {
+            self.update_margin_bottom(0.0, cx);
             return div().into_any_element();
         };
 
@@ -407,6 +434,11 @@ impl Render for MarginLayer {
         if self.height_changed.replace(false) {
             window.request_animation_frame();
         }
+
+        // Propagate the bottom-most margin card extent to `Page` so tall/expanded margin threads
+        // make the stage scrollable when they extend past the viewport.
+        let next_bottom = placed.iter().map(|p| p.y + p.height).fold(0.0f32, f32::max);
+        self.update_margin_bottom(next_bottom, cx);
 
         // Sync live `ThreadCard` entities for placed margin threads.
         let live_ids: HashSet<&str> = placed.iter().map(|p| p.id.as_str()).collect();
@@ -656,6 +688,7 @@ impl Render for MarginLayer {
                 id: slot.id.clone(),
                 heights: self.heights.clone(),
                 changed: self.height_changed.clone(),
+                margin: cx.entity().downgrade(),
                 child: card.into_any_element(),
             };
 

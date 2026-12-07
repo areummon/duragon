@@ -345,14 +345,15 @@ impl ChangeWatch {
             return reactions;
         }
 
-        let candidate = changed.iter().rev().copied().find(|&i| !is_addressed(&lines[i], mind));
-        if let Some(i) = candidate {
+        let candidate = changed.iter().rev().copied().find(|&i| {
             let target = &lines[i];
             let min_len = if is_request(target) { MIN_REQUEST } else { MIN_TARGET };
-            if target.chars().count() >= min_len && !open_blocks.contains(&i) {
-                self.read_target = Some(target.clone());
-                reactions.push(Reaction::Read { target: target.clone(), nth: line_occurrence(&texts, i) });
-            }
+            !is_addressed(target, mind) && target.chars().count() >= min_len && !open_blocks.contains(&i)
+        });
+        if let Some(i) = candidate {
+            let target = &lines[i];
+            self.read_target = Some(target.clone());
+            reactions.push(Reaction::Read { target: target.clone(), nth: line_occurrence(&texts, i) });
         }
 
         reactions

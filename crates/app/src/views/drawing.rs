@@ -140,6 +140,34 @@ static DRAWING_CACHE: LazyLock<Mutex<DrawingCache>> =
 static LAYERED_CACHE: LazyLock<Mutex<LayeredCache>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
 
+#[cfg(feature = "test-support")]
+type DrawingCanvasState = (Bounds<Pixels>, bool);
+
+#[cfg(feature = "test-support")]
+static LAST_DRAWING_CANVAS: LazyLock<Mutex<Option<DrawingCanvasState>>> =
+    LazyLock::new(|| Mutex::new(None));
+
+#[cfg(feature = "test-support")]
+fn record_last_drawing_canvas(bounds: Bounds<Pixels>, hovered: bool) {
+    if let Ok(mut guard) = LAST_DRAWING_CANVAS.lock() {
+        *guard = Some((bounds, hovered));
+    }
+}
+
+/// Returns `(canvas_bounds, expand_icon_visible)` recorded on the most recent prepaint of an
+/// interactive `render_drawing_card` (available under `test-support`).
+#[cfg(feature = "test-support")]
+pub fn last_drawing_canvas_state() -> Option<DrawingCanvasState> {
+    LAST_DRAWING_CANVAS.lock().ok().and_then(|g| *g)
+}
+
+#[cfg(feature = "test-support")]
+pub fn clear_last_drawing_canvas_state() {
+    if let Ok(mut guard) = LAST_DRAWING_CANVAS.lock() {
+        *guard = None;
+    }
+}
+
 fn hash_svg(svg: &str) -> u64 {
     let mut h = DefaultHasher::new();
     svg.hash(&mut h);
@@ -804,7 +832,73 @@ pub fn render_drawing_card(
                 }
             }
 
-            figure = figure.child(div().w_full().flex().justify_center().child(stack));
+            let canvas_el: AnyElement = if let Some(ref cb) = on_larger {
+                if size != DrawingSize::Dialog {
+                    let canvas_id: ElementId = (id.clone(), "canvas").into();
+                    let (canvas_hovered, on_canvas_hover) = ui::hover(&canvas_id, window, cx);
+                    let cb_canvas = cb.clone();
+                    let mut interactive = stack
+                        .id(canvas_id)
+                        .cursor(cursors::hand())
+                        .on_hover(on_canvas_hover)
+                        .on_mouse_down(MouseButton::Left, move |_, window, cx| {
+                            cx.stop_propagation();
+                            cb_canvas(window, cx);
+                        });
+
+                    #[cfg(feature = "test-support")]
+                    {
+                        interactive = interactive.child(
+                            canvas(
+                                move |bounds, _, _| {
+                                    record_last_drawing_canvas(bounds, canvas_hovered);
+                                },
+                                |_, _, _, _| {},
+                            )
+                            .absolute()
+                            .inset_0(),
+                        );
+                    }
+
+                    if canvas_hovered {
+                        let expand_id: ElementId = (id.clone(), "expand").into();
+                        let (exp_hovered, on_exp_hover) = ui::hover(&expand_id, window, cx);
+                        let cb_expand = cb.clone();
+                        let icon_color = if exp_hovered { t.c.ink } else { t.c.graphite };
+                        interactive = interactive.child(
+                            div()
+                                .id(expand_id)
+                                .absolute()
+                                .top(px(6.))
+                                .right(px(6.))
+                                .size(px(28.))
+                                .rounded_full()
+                                .bg(Hsla::from(t.c.paper).opacity(0.9))
+                                .border_1()
+                                .border_color(t.c.rule)
+                                .shadow(shadows(&t.shadow.lift))
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .cursor(cursors::hand())
+                                .text_color(icon_color)
+                                .on_hover(on_exp_hover)
+                                .on_mouse_down(MouseButton::Left, move |_, window, cx| {
+                                    cx.stop_propagation();
+                                    cb_expand(window, cx);
+                                })
+                                .child(icon_with_stroke(Icon::Maximize2, r(14.), Stroke::W16).text_color(icon_color)),
+                        );
+                    }
+                    interactive.into_any_element()
+                } else {
+                    stack.into_any_element()
+                }
+            } else {
+                stack.into_any_element()
+            };
+
+            figure = figure.child(div().w_full().flex().justify_center().child(canvas_el));
 
             if total > 0 {
                 let display_idx = shown.max(1);

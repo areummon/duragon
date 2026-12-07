@@ -12,7 +12,6 @@ use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 
 use crate::state::keymap::AppAction;
-use crate::state::layout::MARGIN_GAP;
 use crate::state::Models;
 use crate::theme::{theme, ThemeState};
 use crate::ui::{icon_with_stroke, r, shadows, Icon, Stroke};
@@ -21,6 +20,34 @@ use super::project::text_color_of;
 use super::view::NoteEditor;
 
 pub const MENU_WIDTH: f32 = 252.0;
+pub const MENU_EST_HEIGHT: f32 = 224.0;
+
+/// Computes the `(left, top)` window coordinates for the selection toolbar, centered
+/// horizontally over the selected text's `line_rects` bounding box and placed cleanly
+/// above it (falling back below when near the top of the viewport), clamped to viewport.
+///
+/// `FrameGeometry::line_rects` is already in window coordinates (including any `Page`
+/// stage shift when Sidebar or Chat is open), so no extra `stage_x` offset is added.
+pub fn compute_toolbar_position(rects: &[Bounds<Pixels>], vw: f32, vh: f32) -> (f32, f32) {
+    let mut sel_left = f32::INFINITY;
+    let mut sel_right = f32::NEG_INFINITY;
+    let mut sel_top = f32::INFINITY;
+    let mut sel_bottom = f32::NEG_INFINITY;
+    for r in rects {
+        sel_left = sel_left.min(f32::from(r.left()));
+        sel_right = sel_right.max(f32::from(r.right()));
+        sel_top = sel_top.min(f32::from(r.top()));
+        sel_bottom = sel_bottom.max(f32::from(r.bottom()));
+    }
+    let center_x = (sel_left + sel_right) * 0.5;
+    let raw_left = center_x - MENU_WIDTH * 0.5;
+    let left = raw_left.clamp(12.0, (vw - MENU_WIDTH - 12.0).max(12.0));
+
+    let above = sel_top - MENU_EST_HEIGHT - 10.0;
+    let raw_top = if above >= 12.0 { above } else { sel_bottom + 10.0 };
+    let top = raw_top.clamp(12.0, (vh - MENU_EST_HEIGHT - 12.0).max(12.0));
+    (left, top)
+}
 
 const ALL_COLORS: &[DocColor] = &[
     DocColor::Gray,
@@ -54,7 +81,8 @@ pub struct SelectionToolbar {
     question: String,
     dismissed_sel: Option<(Pos, Pos)>,
     pinned_range: Option<Range<Pos>>,
-    last_layout_key: (i32, i32),
+    last_layout_key: (i32, i32, bool, bool),
+    last_position: Option<(f32, f32)>,
     pub last_action: Option<SelectionAction>,
 }
 
@@ -72,9 +100,14 @@ impl SelectionToolbar {
             question: String::new(),
             dismissed_sel: None,
             pinned_range: None,
-            last_layout_key: (0, 0),
+            last_layout_key: (0, 0, false, false),
+            last_position: None,
             last_action: None,
         }
+    }
+
+    pub fn last_position(&self) -> Option<(f32, f32)> {
+        self.last_position
     }
 
     pub fn is_asking(&self) -> bool {
@@ -305,6 +338,7 @@ fn selected_plain_text(doc: &duragon_editor::Node, from: Pos, to: Pos) -> String
 impl Render for SelectionToolbar {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let Some((from, to, _)) = self.visible_selection(cx) else {
+            self.last_position = None;
             // Reset dismissed marker once selection becomes empty or changes.
             if self.dismissed_sel.is_some() {
                 if let Some(ed) = active_editor(cx) {
@@ -317,13 +351,15 @@ impl Render for SelectionToolbar {
             return div().into_any_element();
         };
         let Some(editor) = active_editor(cx) else {
+            self.last_position = None;
             return div().into_any_element();
         };
 
         let rects = editor.read(cx).geometry().borrow().line_rects(from..to);
-        let (Some(first_r), Some(last_r)) = (rects.first(), rects.last()) else {
+        if rects.is_empty() {
+            self.last_position = None;
             return div().into_any_element();
-        };
+        }
 
         let t = theme(cx);
         let models = Models::get(cx);
@@ -336,29 +372,13 @@ impl Render for SelectionToolbar {
         let vw = f32::from(viewport.width);
         let vh = f32::from(viewport.height);
         let page_w = layout.rendered_page_width(&settings);
-        let layout_key = (page_w.round() as i32, vw.round() as i32);
+        let layout_key = (page_w.round() as i32, vw.round() as i32, sidebar_open, chat_open);
         if layout_key != self.last_layout_key {
             self.last_layout_key = layout_key;
             window.request_animation_frame();
         }
-        let stage_x = if sidebar_open {
-            288.0
-        } else if chat_open && vw >= 1100.0 {
-            -210.0
-        } else {
-            0.0
-        };
-        let page_left = ((vw - page_w) * 0.5).max(0.0) + stage_x;
-        let room = layout.margin_width(&settings) > 0.0;
-
-        let (raw_left, raw_top) = if room {
-            (page_left + page_w + MARGIN_GAP, f32::from(first_r.top()))
-        } else {
-            let x = f32::from(first_r.left()).clamp(page_left, (page_left + page_w - MENU_WIDTH).max(page_left));
-            (x, f32::from(last_r.bottom()) + 10.0)
-        };
-        let left = raw_left.clamp(12.0, (vw - MENU_WIDTH - 12.0).max(12.0));
-        let top = raw_top.clamp(12.0, (vh - 240.0).max(12.0));
+        let (left, top) = compute_toolbar_position(&rects, vw, vh);
+        self.last_position = Some((left, top));
 
         let st = editor.read(cx).state().clone();
         let is_para = commands::is_node_active_state(&st, Kind::Paragraph, |_| true)

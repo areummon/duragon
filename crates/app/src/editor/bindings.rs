@@ -55,6 +55,7 @@ actions!(
         Copy,
         Cut,
         Paste,
+        PastePlain,
     ]
 );
 
@@ -150,5 +151,7 @@ pub fn bind(cx: &mut App) {
         KeyBinding::new("cmd-x", Cut, Some(CONTEXT)),
         KeyBinding::new("ctrl-v", Paste, Some(CONTEXT)),
         KeyBinding::new("cmd-v", Paste, Some(CONTEXT)),
+        KeyBinding::new("ctrl-shift-v", PastePlain, Some(CONTEXT)),
+        KeyBinding::new("cmd-shift-v", PastePlain, Some(CONTEXT)),
     ]);
 }
