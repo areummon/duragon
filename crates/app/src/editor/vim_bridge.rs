@@ -2,7 +2,7 @@
 //! `duragon_editor::vim::Vim` state machine (design 3.2, 3.5; spec 7.10).
 use duragon_core::model::{NoteMetaPatch, ReadingMode};
 use duragon_editor::vim::{AppIntent, Pending, VimEnv, VimKey, VimMode, VimOutcome};
-use gpui_kit::{App, ClipboardItem, Context, KeyDownEvent, Keystroke, Window};
+use gpui_kit::{App, ClipboardItem, Context, Focusable, KeyDownEvent, Keystroke, Window};
 
 use super::view::NoteEditor;
 use crate::state::{CustomizePage, Layer, Modal, Models};
@@ -105,7 +105,7 @@ impl NoteEditor {
     /// Runs before `on_action` bindings and `EntityInputHandler`, stopping propagation only when
     /// Vim consumes the key.
     pub(crate) fn on_vim_key_down(&mut self, e: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.vim_enabled(cx) {
+        if !self.focus_handle(cx).is_focused(window) || !self.vim_enabled(cx) {
             return;
         }
         let key = vim_key_from_keystroke(&e.keystroke);

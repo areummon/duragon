@@ -1659,7 +1659,6 @@ impl Render for NoteEditor {
             .id("note-editor")
             .relative()
             .track_focus(&self.focus)
-            .key_context(bindings::CONTEXT)
             .cursor(editor_cursor)
             .font_family(t.font.sans)
             .text_color(t.c.ink)
@@ -1836,6 +1835,9 @@ impl Render for NoteEditor {
             .on_action(cx.listener(|this, _: &bindings::Cut, _, cx| this.cut_selection(cx)))
             .on_action(cx.listener(|this, _: &bindings::Paste, _, cx| this.paste_clipboard(cx)))
             .on_action(cx.listener(|this, _: &bindings::PastePlain, _, cx| this.paste_plain_clipboard(cx)));
+        if focused {
+            root = root.key_context(bindings::CONTEXT);
+        }
 
         if self.embedded {
             root = root.w_full().h(px(total.max(1.0)));

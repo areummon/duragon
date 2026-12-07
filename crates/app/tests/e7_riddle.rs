@@ -276,3 +276,106 @@ fn typing_emits_typed_and_collapses_unpinned_open_thread_but_keeps_pinned() {
         "typing must NOT collapse a pinned open thread"
     );
 }
+
+#[test]
+fn inline_answer_reply_enter_and_backspace_submit_without_editing_note() {
+    use duragon_core::events::CoreEvent;
+    use duragon_core::model::{Author, DrawingState, Message, Thread};
+
+    let quote = "Hey Duragon, explain osmosis.";
+    let doc = json!({
+        "type": "doc",
+        "content": [
+            { "type": "title", "content": [{ "type": "text", "text": "Inline Reply Note" }] },
+            { "type": "paragraph", "content": [{ "type": "text", "text": quote }] },
+            { "type": "paragraph" }
+        ]
+    });
+    let mut h = launch(Fixture {
+        notes: vec![("Inline Reply Note".into(), doc)],
+        replace_default_note: true,
+        ..Fixture::default()
+    });
+    h.draw();
+
+    let note_id = h.snapshot().open_note_id.expect("open note");
+    let tid = "inline-reply-thread".to_string();
+    let reply_thread = Thread {
+        id: tid.clone(),
+        note_id: note_id.clone(),
+        quote: quote.into(),
+        status: ThreadStatus::Open,
+        kind: ThreadKind::Reply,
+        created_at: 1000,
+        pinned: false,
+        messages: vec![Message {
+            id: "inline-reply-msg-1".into(),
+            note_id: note_id.clone(),
+            thread_id: Some(tid.clone()),
+            author: Author::Riddled,
+            text: "Water moves across a semipermeable membrane.".into(),
+            created_at: 1001,
+            drawing: DrawingState::None,
+            svg: None,
+            sources: Vec::new(),
+            trimmed: false,
+            symbols: Vec::new(),
+        }],
+    };
+    h.cx.update(|cx| {
+        duragon_app::events::route(CoreEvent::Thread(reply_thread), cx);
+    });
+    h.settle();
+
+    // Open the inline answer in the main pane so InlineAnswerView mounts ThreadCard and autofocuses it.
+    let tid_open = tid.clone();
+    h.cx.update(|cx| {
+        let th = Models::get(cx).session.read(cx).scope().unwrap().threads.clone();
+        th.update(cx, |t, cx| t.open_thread(Some(tid_open), cx));
+    });
+    for _ in 0..4 {
+        h.draw();
+    }
+
+    let doc_before = h.cx.update(|cx| {
+        let ed = Models::get(cx).session.read(cx).scope().unwrap().editor.clone().unwrap();
+        ed.read(cx).state().doc.clone()
+    });
+
+    // Type a reply with a typo, fix it with Backspace, and submit with Enter.
+    h.cx.update_window(h.window.into(), |_, window, cx| {
+        for key in ["o", "k", "x", "backspace", "enter"] {
+            let mut ks = gpui_kit::Keystroke::parse(key).expect("parse keystroke");
+            if key.len() == 1 {
+                ks.key_char = Some(key.to_string());
+            }
+            window.dispatch_event(
+                gpui_kit::PlatformInput::KeyDown(gpui_kit::KeyDownEvent {
+                    keystroke: ks,
+                    is_held: false,
+                    prefer_character_input: false,
+                }),
+                cx,
+            );
+        }
+        window.refresh();
+    })
+    .unwrap();
+    h.settle();
+
+    let (messages, replying, doc_after) = h.cx.update(|cx| {
+        let scope = Models::get(cx).session.read(cx).scope().unwrap();
+        let th = scope.threads.read(cx);
+        let t = th.find(&tid).expect("thread").clone();
+        let rep = th.replying.contains(&tid);
+        let ed = scope.editor.clone().unwrap();
+        let d = ed.read(cx).state().doc.clone();
+        (t.messages, rep, d)
+    });
+
+    assert_eq!(doc_after, doc_before, "replying in an inline answer must not edit the note");
+    assert_eq!(messages.len(), 2, "Enter in inline answer must append the user's reply");
+    assert_eq!(messages[1].author, Author::You);
+    assert_eq!(messages[1].text, "ok");
+    assert!(replying, "Enter in inline answer must start the reply AI task");
+}
