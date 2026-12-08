@@ -100,11 +100,11 @@ pub struct RenderedDrawing {
 
 /// Instrument Sans and Newsreader lack arrows, math operators and non-Latin scripts. WebKit let fontconfig pick a
 /// face per missing glyph; usvg only looks inside its own database, so the faces fontconfig would pick are added to it.
-/// usvg takes the first face that has a glyph, so CJK comes first and a last-resort face covering the whole plane
-/// (unifont) comes last, where it only answers glyphs nothing else has.
+/// usvg takes the first face that has a glyph, so the symbol faces come before the CJK one (which also has arrows) and a
+/// last-resort face covering the whole plane (unifont) comes last, where it only answers glyphs nothing else has.
 #[cfg(target_os = "linux")]
 fn load_symbol_fallbacks(db: &mut resvg::usvg::fontdb::Database) {
-    const COVERAGE: &[&str] = &["4e00-9fff", "2190-21ff", "2200-22ff", "2000-206f", "25a0-25ff"];
+    const COVERAGE: &[&str] = &["2190-21ff", "2200-22ff", "2000-206f", "25a0-25ff", "4e00-9fff"];
     let mut files: Vec<String> = Vec::new();
     for charset in COVERAGE {
         let Ok(out) = std::process::Command::new("fc-match")
