@@ -1,7 +1,7 @@
 //! Thread card, inline thread body, marks-mode card, dialog thread body, and `ThreadMenu`
 //! (`Thread.svelte`, `ThreadMenu.svelte`, `Sources.svelte`, spec 4.6 & 4.17).
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use duragon_core::model::{Author, DrawingState, Message, Source, Thread, ThreadStatus};
 use gpui_kit::prelude::FluentBuilder;
@@ -9,6 +9,7 @@ use gpui_kit::*;
 
 use crate::effects;
 use crate::motion::{frames, keyframes, presence, Ease, Enter, Motion, Reduced, VisualExt};
+use crate::state::chat::ink_window_ms;
 use crate::state::threads::Threads;
 use crate::state::{Layer, Modal, Models};
 use crate::theme::{theme, Theme, ThemeState};
@@ -297,6 +298,7 @@ pub struct ThreadCard {
     menu_open: bool,
     leaving: bool,
     autofocused_inline: bool,
+    mounted_at: Instant,
 }
 
 impl ThreadCard {
@@ -318,6 +320,7 @@ impl ThreadCard {
             menu_open: false,
             leaving: false,
             autofocused_inline: false,
+            mounted_at: cx.background_executor().now(),
         }
     }
 
@@ -464,19 +467,32 @@ impl ThreadCard {
         };
 
         if m.author == Author::You {
-            return div()
-                .mt(px(mt))
-                .w_full()
-                .font_family(t.font.sans)
-                .text_size(px(15.))
-                .line_height(relative(1.55))
-                .text_color(t.c.graphite)
-                .child(m.text.clone())
-                .into_any_element();
+            let ink = render_ink_text(
+                InkTextProps {
+                    id: SharedString::from(format!("thread-ink-{}-{}", self.thread_id, m.id)).into(),
+                    text: &m.text,
+                    font_family: t.font.sans,
+                    font_size: 15.0,
+                    line_height: 1.55,
+                    para_gap: 10.0,
+                    color: t.c.graphite,
+                    elapsed_ms: None,
+                    copyable: false,
+                    symbols: &[],
+                    on_ask: None,
+                },
+                window,
+                cx,
+            );
+            return div().mt(px(mt)).w_full().child(ink).into_any_element();
         }
 
         let threads_ref = self.threads.read(cx);
-        let elapsed_ms = threads_ref.text_fresh_elapsed_ms(&m.id, cx);
+        let card_ink = (self.variant == ThreadVariant::Card)
+            .then(|| cx.background_executor().now().saturating_duration_since(self.mounted_at))
+            .map(|d| d.as_secs_f32() * 1000.0)
+            .filter(|ms| *ms < ink_window_ms(&m.text));
+        let elapsed_ms = threads_ref.text_fresh_elapsed_ms(&m.id, cx).or(card_ink);
         let draw_fresh = threads_ref.is_drawing_fresh(&m.id, cx);
         let playing = cx.try_global::<Models>().is_some_and(|models| {
             let v = models.voice.read(cx);

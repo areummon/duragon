@@ -22,6 +22,7 @@ use crate::effects::pencil::{
 use crate::effects::tether::{paint_tether, tether_progress, TetherSpec};
 use crate::motion::{tokens, transition_visual, Visual};
 use crate::state::layout::MARGIN_GAP;
+use crate::state::threads::QUIET_MS;
 use crate::state::Models;
 use crate::theme::{theme, ThemeState};
 use crate::ui::r;
@@ -33,7 +34,6 @@ pub const DEFAULT_CARD_HEIGHT: f32 = 60.0;
 const BLOT_C: f32 = -0.5;
 const BLOT_Y: f32 = 12.5;
 const QUOTE_GAP: f32 = 9.0;
-const QUIET_MS: u64 = 2400;
 
 /// Pure input to [`layout_margin_slots`] for one open question thread.
 #[derive(Clone, Debug, PartialEq)]

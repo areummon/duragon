@@ -4,9 +4,10 @@
 //! Freshness is derived from timestamps (`cx.background_executor().now()`) rather than toggled by timers,
 //! so the test clock in `HeadlessAppContext` advances fresh windows deterministically.
 use std::collections::HashMap;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use duragon_core::model::{AiTask, Author, DrawingState, Message, ThreadStatus};
+use duragon_core::model::{AiTask, Author, DrawingState, Message};
 use gpui_kit::{App, Context, EventEmitter, Task};
 
 use crate::services::Services;
@@ -34,38 +35,33 @@ struct FreshWindow {
 
 pub struct Chat {
     note_id: String,
-    messages: Vec<Message>,
+    messages: Arc<Vec<Message>>,
     summary: String,
     waiting: bool,
     pinned: bool,
     fresh: HashMap<String, FreshWindow>,
     local_seq: u64,
-    thread_counts: (usize, usize),
 }
 
 impl Chat {
-    /// Creates the per-note `Chat` entity and starts loading its persisted messages, summary, and thread counts.
+    /// Creates the per-note `Chat` entity and starts loading its persisted messages, summary and summary.
     pub fn new(note_id: String, pinned: bool, cx: &mut Context<Self>) -> Self {
         let id_for_db = note_id.clone();
         let load = Services::query(cx, move |s| {
             let messages = s.db.list_chat(&id_for_db)?;
             let summary = s.db.get_chat_summary(&id_for_db)?.text;
-            let threads = s.db.list_threads(&id_for_db)?;
-            let total = threads.len();
-            let open = threads.iter().filter(|t| t.status == ThreadStatus::Open).count();
-            Ok((messages, summary, (total, open)))
+            Ok((messages, summary))
         });
         cx.spawn(async move |this, cx| {
-            if let Ok((messages, summary, counts)) = load.await {
+            if let Ok((messages, summary)) = load.await {
                 let _ = this.update(cx, |chat, cx| {
                     // Only apply if no messages were already pushed optimistically/seeded while loading.
                     if chat.messages.is_empty() {
-                        chat.messages = messages;
+                        chat.messages = Arc::new(messages);
                     }
                     if chat.summary.is_empty() {
                         chat.summary = summary;
                     }
-                    chat.thread_counts = counts;
                     cx.notify();
                 });
             }
@@ -74,18 +70,21 @@ impl Chat {
 
         Self {
             note_id,
-            messages: Vec::new(),
+            messages: Arc::new(Vec::new()),
             summary: String::new(),
             waiting: false,
             pinned,
             fresh: HashMap::new(),
             local_seq: 0,
-            thread_counts: (0, 0),
         }
     }
 
     pub fn note_id(&self) -> &str {
         &self.note_id
+    }
+
+    pub fn messages_arc(&self) -> Arc<Vec<Message>> {
+        self.messages.clone()
     }
 
     pub fn messages(&self) -> &[Message] {
@@ -114,31 +113,6 @@ impl Chat {
     pub fn toggle_pinned(&mut self, cx: &mut Context<Self>) {
         self.pinned = !self.pinned;
         cx.notify();
-    }
-
-    pub fn thread_counts(&self) -> (usize, usize) {
-        self.thread_counts
-    }
-
-    pub fn refresh_thread_counts(&mut self, cx: &mut Context<Self>) {
-        let note_id = self.note_id.clone();
-        let task = Services::query(cx, move |s| {
-            let threads = s.db.list_threads(&note_id)?;
-            let total = threads.len();
-            let open = threads.iter().filter(|t| t.status == ThreadStatus::Open).count();
-            Ok((total, open))
-        });
-        cx.spawn(async move |this, cx| {
-            if let Ok(counts) = task.await {
-                let _ = this.update(cx, |chat, cx| {
-                    if chat.thread_counts != counts {
-                        chat.thread_counts = counts;
-                        cx.notify();
-                    }
-                });
-            }
-        })
-        .detach();
     }
 
     fn mark_fresh(&mut self, key: String, duration: Duration, cx: &App) {
@@ -176,7 +150,7 @@ impl Chat {
         self.local_seq += 1;
         let id = format!("local-{}", self.local_seq);
         let now_ms = crate::views::time_fmt::now_ms();
-        self.messages.push(Message {
+        Arc::make_mut(&mut self.messages).push(Message {
             id: id.clone(),
             note_id: self.note_id.clone(),
             thread_id: None,
@@ -228,7 +202,7 @@ impl Chat {
 
     /// Clears chat messages and summary locally and in SQLite (cancelling any in-flight chat task).
     pub fn clear(&mut self, cx: &mut Context<Self>) {
-        self.messages.clear();
+        self.messages = Arc::new(Vec::new());
         self.summary.clear();
         self.fresh.clear();
         self.waiting = false;
@@ -271,12 +245,12 @@ impl Chat {
             if is_riddled && msg.drawing == DrawingState::Done && self.messages[i].drawing != DrawingState::Done {
                 self.mark_fresh(format!("d{}", msg.id), Duration::from_millis(DRAW_FRESH_MS), cx);
             }
-            self.messages[i] = msg;
+            Arc::make_mut(&mut self.messages)[i] = msg;
         } else {
             let id = msg.id.clone();
             let word_count = msg.text.split_whitespace().count() as u64;
             let drawing_done = msg.drawing == DrawingState::Done;
-            self.messages.push(msg);
+            Arc::make_mut(&mut self.messages).push(msg);
             if is_riddled {
                 let ink_ms = INK_DRY_MS.max(word_count.saturating_mul(INK_WORD_MS) + INK_WORD_DUR_MS) + INK_PAD_MS;
                 self.mark_fresh(id.clone(), Duration::from_millis(ink_ms), cx);
@@ -326,10 +300,16 @@ impl Chat {
 
     /// Directly seeds messages, summary, and waiting state (used by parity states and tests).
     pub fn seed(&mut self, messages: Vec<Message>, summary: String, waiting: bool, cx: &mut Context<Self>) {
-        self.messages = messages;
+        self.messages = Arc::new(messages);
         self.summary = summary;
         self.waiting = waiting;
         self.fresh.clear();
         cx.notify();
     }
+}
+
+/// How long a reply of `text` takes to ink in: the per-word stagger plus the last word's fade, never under the dry floor.
+pub fn ink_window_ms(text: &str) -> f32 {
+    let words = text.split_whitespace().count() as u64;
+    (INK_DRY_MS.max(words.saturating_mul(INK_WORD_MS) + INK_WORD_DUR_MS) + INK_PAD_MS) as f32
 }

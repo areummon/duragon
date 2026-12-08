@@ -546,10 +546,15 @@ pub struct InkTextProps<'a> {
 /// Renders an AI reply (or user message) with prose, inline code, syntax-highlighted fenced code blocks,
 /// RaTeX inline/display math, symbol tooltips, and optional word-by-word ink animation.
 pub fn render_ink_text(props: InkTextProps<'_>, window: &mut Window, cx: &mut App) -> AnyElement {
+    let blocks = parse_reply(props.text);
+    render_ink_blocks(props, &blocks, window, cx)
+}
+
+/// `render_ink_text` over blocks the caller already parsed, so a settled message is parsed once.
+pub fn render_ink_blocks(props: InkTextProps<'_>, blocks: &[Block], window: &mut Window, cx: &mut App) -> AnyElement {
     let t = theme(cx);
     let animate = props.elapsed_ms.is_some() && !t.reduced_motion;
     let elapsed = props.elapsed_ms.unwrap_or(f32::MAX);
-    let blocks = parse_reply(props.text);
 
     let mut order: usize = 0;
     let mut still_animating = false;
@@ -564,17 +569,17 @@ pub fn render_ink_text(props: InkTextProps<'_>, window: &mut Window, cx: &mut Ap
         .text_color(props.color);
 
     let mut prev_was_para = false;
-    for (bi, block) in blocks.into_iter().enumerate() {
+    for (bi, block) in blocks.iter().enumerate() {
         match block {
             Block::Para(inlines) => {
                 let top_gap = if prev_was_para { props.para_gap } else { 0.0 };
                 let has_rich_inline = inlines.iter().any(|x| !matches!(x, Inline::Text(_)));
                 let el = if !has_rich_inline {
                     let combined: String = inlines
-                        .into_iter()
+                        .iter()
                         .map(|x| match x {
-                            Inline::Text(s) => s,
-                            _ => String::new(),
+                            Inline::Text(s) => s.as_str(),
+                            _ => "",
                         })
                         .collect();
                     render_plain_para(
@@ -589,7 +594,7 @@ pub fn render_ink_text(props: InkTextProps<'_>, window: &mut Window, cx: &mut Ap
                 } else {
                     render_rich_para(
                         (props.id.clone(), SharedString::from(format!("p-{bi}"))),
-                        &inlines,
+                        inlines,
                         &props,
                         animate,
                         elapsed,

@@ -84,7 +84,6 @@ pub fn route(event: CoreEvent, cx: &mut App) {
             if let Some(scope) = open_scope.filter(|s| s.id == note_id) {
                 // `Threads::apply` merges the thread and recomputes `has_open_question` across all threads of the note.
                 scope.threads.update(cx, |threads, cx| threads.apply(CoreEvent::Thread(thread), cx));
-                scope.chat.update(cx, |chat, cx| chat.refresh_thread_counts(cx));
             } else {
                 // Background note: recompute `has_open_question` from SQLite so resolving one thread never
                 // clears the indicator when another thread on that note is still open (P2 F7).
