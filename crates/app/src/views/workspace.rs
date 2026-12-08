@@ -157,6 +157,9 @@ impl Workspace {
         use crate::state::Modal;
         match layer {
             Layer::Modal(Modal::Palette) => Some(self.palette.read(cx).focus_handle(cx)),
+            Layer::Modal(Modal::Trash) => Some(self.trash.read(cx).focus_handle()),
+            Layer::Modal(Modal::ThreadFull(_)) => Some(self.thread_dialog.read(cx).focus_handle()),
+            Layer::Modal(Modal::Drawing(_)) => Some(self.drawing_dialog.read(cx).focus_handle()),
             Layer::Modal(Modal::History) => Some(self.history.read(cx).focus_handle()),
             Layer::Modal(Modal::Customize(_)) => Some(self.customize.read(cx).focus_handle()),
             Layer::Modal(Modal::Mind(_)) => Some(self.mind_dialog.read(cx).focus_handle()),
@@ -182,7 +185,7 @@ impl Workspace {
         if self.owed.as_ref().is_some_and(|(at, _)| self.render_count <= at + 1) {
             self.give_focus_back(window, cx);
         } else if window.focused(cx).is_none() {
-            window.focus(&self.focus, cx);
+            self.focus_fallback(None, window, cx);
         }
         self.owed = None;
     }
@@ -193,6 +196,10 @@ impl Workspace {
         let Some((_, saved)) = self.owed.take() else {
             return;
         };
+        self.focus_fallback(saved, window, cx);
+    }
+
+    fn focus_fallback(&mut self, saved: Option<FocusHandle>, window: &mut Window, cx: &mut Context<Self>) {
         let top_dialog = Models::get(cx).layers.read(cx).top_modal().map(|m| Layer::Modal(m.clone())).and_then(|l| self.layer_focus(&l, cx));
         let editor = Models::get(cx).session.read(cx).scope().and_then(|s| s.editor.clone()).map(|e| e.focus_handle(cx));
         let target = [saved, top_dialog, editor, Some(self.focus.clone())].into_iter().flatten().find(|h| window.is_focusable_now(h));

@@ -240,14 +240,24 @@ fn tab_with_nothing_selected_does_not_reach_a_toolbar() {
     let ed_focus = h.cx.update(|cx| ed.read(cx).focus_handle(cx));
     focus(&mut h, &ed_focus);
     assert!(first_toolbar_button(&mut h).is_none());
+    let next = h
+        .cx
+        .update_window(h.window, |_, window, cx| {
+            window.focus_next(cx);
+            let next = window.focused(cx);
+            window.focus(&ed_focus, cx);
+            next
+        })
+        .expect("probe")
+        .expect("a stop after the note");
     press(&mut h, "tab");
     assert!(
-        !focused_is(&mut h, &ed_focus),
-        "Tab moved on instead of being swallowed"
+        focused_is(&mut h, &next),
+        "Tab goes to the control after the note"
     );
 }
 
-fn open_settings_menu_from_the_keyboard(h: &mut Harness) {
+fn open_settings_menu_from_the_keyboard(h: &mut Harness) -> Option<FocusHandle> {
     let ws = workspace(h);
     h.cx.update_window(h.window, |_, window, cx| {
         Models::cloned(cx)
@@ -259,6 +269,16 @@ fn open_settings_menu_from_the_keyboard(h: &mut Harness) {
     h.advance(std::time::Duration::from_millis(500));
     // A key press puts focus in keyboard mode, so the menu takes focus as it opens.
     press(h, "tab");
+    let next = h.cx.update_window(h.window, |_, window, cx| {
+        let opener = window.focused(cx);
+        window.focus_next(cx);
+        let next = window.focused(cx);
+        if let Some(o) = opener {
+            window.focus(&o, cx);
+        }
+        next
+    })
+    .expect("probe");
     h.cx.update_window(h.window, |_, window, cx| {
         let sidebar = ws.read(cx).sidebar.clone();
         sidebar.update(cx, |s, cx| s.open_settings_menu(true, window, cx));
@@ -267,6 +287,7 @@ fn open_settings_menu_from_the_keyboard(h: &mut Harness) {
     h.settle();
     h.draw();
     h.draw();
+    next
 }
 
 fn just_my_words(h: &mut Harness) -> bool {
@@ -313,14 +334,14 @@ fn up_from_the_first_menu_item_wraps_to_the_last() {
 #[test]
 fn tab_closes_the_menu_and_goes_on_from_its_opener() {
     let mut h = one_note(&["Words."]);
-    open_settings_menu_from_the_keyboard(&mut h);
+    let next = open_settings_menu_from_the_keyboard(&mut h).expect("a stop after the opener");
     press(&mut h, "down");
     press(&mut h, "tab");
     assert!(!settings_menu_open(&mut h), "Tab closes the menu");
-    let focused =
-        h.cx.update_window(h.window, |_, window, cx| window.focused(cx))
-            .expect("window");
-    assert!(focused.is_some(), "focus did not fall to nothing");
+    assert!(
+        focused_is(&mut h, &next),
+        "focus goes on to the control after the opener"
+    );
 }
 
 #[test]
@@ -457,4 +478,142 @@ fn up_in_a_thread_menu_wraps_to_dismiss() {
     press(&mut h, "enter");
     h.advance(std::time::Duration::from_millis(800));
     assert_eq!(thread_status(&mut h, &tid), ThreadStatus::Dismissed);
+}
+
+fn close_returns_focus_to_the_note(layer: impl FnOnce(&mut Harness) -> Layer, mut h: Harness) {
+    let ed = editor(&mut h);
+    let ed_focus = h.cx.update(|cx| ed.read(cx).focus_handle(cx));
+    focus(&mut h, &ed_focus);
+    let layer = layer(&mut h);
+    open(&mut h, layer);
+    assert!(
+        !focused_is(&mut h, &ed_focus),
+        "the dialog took focus as it opened"
+    );
+    h.advance(std::time::Duration::from_millis(700));
+    h.draw();
+    h.keys("escape");
+    let ws = workspace(&h);
+    for _ in 0..40 {
+        h.advance(std::time::Duration::from_millis(16));
+        h.cx.update(|cx| ws.update(cx, |_, cx| cx.notify()));
+        h.draw();
+    }
+    assert!(
+        focused_is(&mut h, &ed_focus),
+        "closing the dialog gives focus back to the note"
+    );
+}
+
+#[test]
+fn a_menu_row_that_unmounts_with_focus_sends_it_to_the_note() {
+    let mut h = one_note(&["Words."]);
+    open_settings_menu_from_the_keyboard(&mut h);
+    press(&mut h, "enter");
+    h.advance(std::time::Duration::from_millis(600));
+    h.draw();
+    assert!(!settings_menu_open(&mut h));
+    let ed = editor(&mut h);
+    let ed_focus = h.cx.update(|cx| ed.read(cx).focus_handle(cx));
+    assert!(
+        focused_is(&mut h, &ed_focus),
+        "focus falls to the note, not the workspace root"
+    );
+}
+
+#[test]
+fn closing_trash_gives_focus_back_to_the_note() {
+    close_returns_focus_to_the_note(|_| Layer::Modal(Modal::Trash), one_note(&["Words."]));
+}
+
+#[test]
+fn closing_a_full_screen_thread_gives_focus_back_to_the_note() {
+    let mut h = thread_menu_h();
+    h.draw();
+    let tid = h.cx.update(|cx| {
+        let scope = Models::get(cx)
+            .session
+            .read(cx)
+            .scope()
+            .cloned()
+            .expect("scope");
+        let list = scope.threads.read(cx).list.clone();
+        list.first().expect("seeded thread").id.clone()
+    });
+    close_returns_focus_to_the_note(|_| Layer::Modal(Modal::ThreadFull(tid)), h);
+}
+
+#[test]
+fn closing_a_drawing_gives_focus_back_to_the_note() {
+    close_returns_focus_to_the_note(
+        |_| {
+            Layer::Modal(Modal::Drawing(
+                "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 10 10\"><path d=\"M1 1L9 9\"/></svg>".into(),
+            ))
+        },
+        one_note(&["Words."]),
+    );
+}
+
+fn open_settings_menu_with(h: &mut Harness, ed_focus: &FocusHandle) {
+    let ws = workspace(h);
+    h.cx.update_window(h.window, |_, window, cx| {
+        Models::cloned(cx)
+            .session
+            .update(cx, |s, cx| s.set_sidebar(true, window, cx));
+    })
+    .expect("open sidebar");
+    h.settle();
+    h.advance(std::time::Duration::from_millis(500));
+    focus(h, ed_focus);
+    h.cx.update_window(h.window, |_, window, cx| {
+        let sidebar = ws.read(cx).sidebar.clone();
+        sidebar.update(cx, |s, cx| s.open_settings_menu(true, window, cx));
+    })
+    .expect("open settings menu");
+    h.settle();
+    h.draw();
+    h.draw();
+}
+
+#[test]
+fn a_menu_opened_by_the_mouse_answers_the_arrow_keys() {
+    let mut h = one_note(&["Words."]);
+    let ed = editor(&mut h);
+    let ed_focus = h.cx.update(|cx| ed.read(cx).focus_handle(cx));
+    open_settings_menu_with(&mut h, &ed_focus);
+    assert!(settings_menu_open(&mut h));
+    assert!(
+        focused_is(&mut h, &ed_focus),
+        "a menu opened without the keyboard leaves focus in the note"
+    );
+    press(&mut h, "up");
+    assert!(
+        !focused_is(&mut h, &ed_focus),
+        "Up moved focus into the menu"
+    );
+    press(&mut h, "enter");
+    h.advance(std::time::Duration::from_millis(400));
+    let minds = h.cx.update(|cx| {
+        Models::get(cx)
+            .layers
+            .read(cx)
+            .has(|l| matches!(l, Layer::Modal(Modal::Customize(CustomizePage::Minds))))
+    });
+    assert!(minds, "Up from outside lands on the last item, Minds");
+}
+
+#[test]
+fn a_menu_opened_while_the_note_has_keyboard_focus_leaves_focus_in_the_note() {
+    let mut h = one_note(&["Words."]);
+    let ed = editor(&mut h);
+    let ed_focus = h.cx.update(|cx| ed.read(cx).focus_handle(cx));
+    focus(&mut h, &ed_focus);
+    press(&mut h, "right");
+    open_settings_menu_with(&mut h, &ed_focus);
+    assert!(settings_menu_open(&mut h));
+    assert!(
+        focused_is(&mut h, &ed_focus),
+        "only a focused button hands focus to its menu"
+    );
 }

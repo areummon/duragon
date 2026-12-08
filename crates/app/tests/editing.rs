@@ -261,10 +261,11 @@ fn idle_focused_between_blink_ticks_and_unfocused_editor_request_zero_frames() {
     assert_ne!(vis_before, vis_after, "blink timer toggles caret visibility at 530ms");
 
     // Blur editor and advance 3 seconds: 0 frames & blink stopped.
+    let root = h.cx.update(|cx| h.workspace.clone().expect("workspace").read(cx).focus_handle());
     h.cx.update_window(window, |_, window, cx| {
-        window.blur(cx);
+        window.focus(&root, cx);
     })
-    .expect("blur");
+    .expect("focus away");
     h.draw();
     let frames_unfocused_start = h.cx.update(|cx| ed.read(cx).stats.borrow().frames.len());
     h.advance(Duration::from_secs(3));

@@ -1117,6 +1117,10 @@ impl DrawingDialog {
         Self { last_svg: None, forced_step: None, scope: cx.focus_handle(), was_open: false }
     }
 
+    pub fn focus_handle(&self) -> FocusHandle {
+        self.scope.clone()
+    }
+
     /// Pins the dialog's drawing step (used by parity states to match a specific step frame).
     pub fn set_forced_step(&mut self, step: Option<usize>, cx: &mut Context<Self>) {
         self.forced_step = step;

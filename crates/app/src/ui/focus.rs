@@ -40,6 +40,16 @@ fn ring(t: &Theme) -> Vec<BoxShadow> {
     vec![spread(3., t.c.riddle_line), spread(2., t.c.paper)]
 }
 
+fn inset_ring(t: &Theme) -> Vec<BoxShadow> {
+    vec![BoxShadow {
+        color: Hsla::from(t.c.riddle_line),
+        offset: point(px(0.), px(0.)),
+        blur_radius: px(0.),
+        spread_radius: px(1.),
+        inset: true,
+    }]
+}
+
 fn keyboard_press(e: &ClickEvent) -> Option<MouseDownEvent> {
     let ClickEvent::Keyboard(k) = e else {
         return None;
@@ -60,6 +70,40 @@ pub trait KeyStop: StatefulInteractiveElement + Styled + Sized {
         self.focusable()
             .tab_stop(true)
             .focus_visible(move |s| s.shadow(ring))
+    }
+
+    /// A transparent control on a surface that is not paper, or a row that fills its parent: an outer ring would paint
+    /// its paper gap under the control, so the line is drawn inside the edge.
+    fn button_stop_inset(self, t: &Theme) -> Self {
+        let ring = inset_ring(t);
+        self.focusable()
+            .tab_stop(true)
+            .focus_visible(move |s| s.shadow(ring))
+    }
+
+    /// [`press`](Self::press) with the inset ring.
+    fn press_inset(
+        self,
+        t: &Theme,
+        f: impl Fn(&MouseDownEvent, &mut Window, &mut App) + 'static,
+    ) -> Self {
+        activate(self.button_stop_inset(t), false, f)
+    }
+
+    /// Text that acts like a link (`.close:focus-visible`): a riddle-line underline in place of the ring.
+    fn press_text(
+        self,
+        t: &Theme,
+        f: impl Fn(&MouseDownEvent, &mut Window, &mut App) + 'static,
+    ) -> Self {
+        let line = t.c.riddle_line;
+        activate(
+            self.focusable()
+                .tab_stop(true)
+                .focus_visible(move |s| s.underline().text_decoration_color(line)),
+            false,
+            f,
+        )
     }
 
     /// A button that sits at opacity 0 until hover (`.more:focus-visible`): focus shows it.
@@ -163,10 +207,28 @@ fn advance_within(
     }
 }
 
+/// Down, Up and Tab with focus outside an open menu move into it, before whatever has focus sees them (`menuKeys`'s
+/// capture listener on the window). Up from outside lands on the last item.
+fn enter_from_outside(menu: &FocusHandle, k: &Keystroke, window: &mut Window, cx: &mut App) {
+    if menu.contains_focused(window, cx) || k.modifiers.control || k.modifiers.alt || k.modifiers.platform {
+        return;
+    }
+    if !matches!(k.key.as_str(), "down" | "up" | "tab") {
+        return;
+    }
+    window.focus(menu, cx);
+    window.focus_next(cx);
+    if k.key == "up" {
+        advance_within(window, cx, menu, false, true);
+    }
+    cx.stop_propagation();
+}
+
 struct MenuState {
     handle: FocusHandle,
     opener: Option<FocusHandle>,
     armed: bool,
+    outside_keys: Option<Subscription>,
 }
 
 /// The keys of one open menu (`menuKeys`): a menu opened from the keyboard takes focus on its first item, Up and
@@ -191,14 +253,17 @@ pub fn menu_keys(
             handle: cx.focus_handle(),
             opener: None,
             armed: false,
+            outside_keys: None,
         },
     );
     let opener = Rc::new(RefCell::new(None));
     let handle = state.update(cx, |s, cx| {
         if open && !s.armed {
             s.armed = true;
+            let scope = s.handle.clone();
+            s.outside_keys = Some(cx.intercept_keystrokes(move |e, window, cx| enter_from_outside(&scope, &e.keystroke, window, cx)));
             s.opener = window.focused(cx);
-            if s.opener.is_some() && window.last_input_was_keyboard() {
+            if s.opener.as_ref().is_some_and(|o| o.tab_stop) && window.last_input_was_keyboard() {
                 let first = s.handle.clone();
                 window.defer(cx, move |window, cx| {
                     window.focus(&first, cx);
@@ -207,6 +272,7 @@ pub fn menu_keys(
             }
         } else if !open {
             s.armed = false;
+            s.outside_keys = None;
             s.opener = None;
         }
         *opener.borrow_mut() = s.opener.clone();

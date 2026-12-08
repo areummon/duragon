@@ -516,7 +516,7 @@ impl Sidebar {
             .text_color(fg)
             .cursor(crate::cursors::hand())
             .on_hover(on_hover)
-            .press(
+            .press_inset(
                 t,
                 cx.listener(move |this, _, window, cx| {
                     cx.stop_propagation();
@@ -579,7 +579,7 @@ impl Sidebar {
                     this.press = Some(PressState { item: grab_item.clone(), origin: e.position });
                 }),
             )
-            .button_stop(t).on_click(cx.listener(move |this, _, _, cx| {
+            .button_stop_inset(t).on_click(cx.listener(move |this, _, _, cx| {
                 if this.just_dragged {
                     this.just_dragged = false;
                     return;
@@ -756,7 +756,7 @@ impl Sidebar {
                         this.press = Some(PressState { item: grab_item.clone(), origin: e.position });
                     }),
                 )
-                .button_stop(t).on_click(cx.listener(move |this, _, _, cx| {
+                .button_stop_inset(t).on_click(cx.listener(move |this, _, _, cx| {
                     if this.just_dragged {
                         this.just_dragged = false;
                         return;

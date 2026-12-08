@@ -1098,7 +1098,7 @@ impl Render for ThreadCard {
                     .id(SharedString::from(format!("thread-resolve-{}", self.thread_id)))
                     .cursor(crate::cursors::hand())
                     .hover(|s| s.text_color(t.c.ink))
-                    .press(
+                    .press_text(
                         &t,
                         cx.listener(|this, _, _, cx| {
                             cx.stop_propagation();
@@ -1115,7 +1115,7 @@ impl Render for ThreadCard {
                     .id(SharedString::from(format!("thread-dismiss-{}", self.thread_id)))
                     .cursor(crate::cursors::hand())
                     .hover(|s| s.text_color(t.c.ink))
-                    .press(
+                    .press_text(
                         &t,
                         cx.listener(|this, _, _, cx| {
                             cx.stop_propagation();
