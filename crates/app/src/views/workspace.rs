@@ -154,7 +154,9 @@ impl Workspace {
     /// Where focus goes once closing a layer leaves it nowhere: what had it before the layer opened, else the
     /// note, else the workspace root (`escape.ts` `giveBack`). Unrendered handles are skipped.
     fn restore_lost_focus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let pending = Models::cloned(cx).layers.update(cx, |l, _| l.take_pending_focus());
+        let Some(pending) = Models::cloned(cx).layers.update(cx, |l, _| l.take_pending_focus()) else {
+            return;
+        };
         let editor = Models::get(cx).session.read(cx).scope().and_then(|s| s.editor.clone()).map(|e| e.focus_handle(cx));
         let target = [pending, editor, Some(self.focus.clone())].into_iter().flatten().find(|h| window.is_focusable_now(h));
         if let Some(target) = target {

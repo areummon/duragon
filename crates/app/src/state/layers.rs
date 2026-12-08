@@ -3,7 +3,11 @@
 //! Modals, the sidebar, chat, tell card, find bar and thread folds all open and close through `Layers`.
 //! Escape pops the newest layer. The focus that layer displaced is remembered here; `Workspace` hands it back
 //! only if closing left focus nowhere usable (`escape.ts` `giveBack`).
+use std::time::{Duration, Instant};
+
 use gpui_kit::{Context, EventEmitter, FocusHandle, Window};
+
+const FOCUS_DEBT_TTL: Duration = Duration::from_secs(1);
 
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub enum Layer {
@@ -131,15 +135,18 @@ pub enum LayersEvent {
 pub struct Layers {
     /// Oldest first, newest last. Each entry keeps the focus handle active when it opened.
     stack: Vec<(Layer, Option<FocusHandle>)>,
-    /// What had focus when the newest closed layer opened; consumed by the workspace if focus ends up lost.
-    pending_focus: Option<FocusHandle>,
+    /// What had focus when the newest closed layer opened, owed to the workspace if focus ends up lost soon after.
+    pending_focus: Option<(Instant, Option<FocusHandle>)>,
 }
 
 impl EventEmitter<LayersEvent> for Layers {}
 
 impl Layers {
-    pub fn take_pending_focus(&mut self) -> Option<FocusHandle> {
-        self.pending_focus.take()
+    /// The focus a recent close owes back: `Some(handle)` is where it was, `Some(None)` that it had no record.
+    /// Empty once the close is older than an exit animation, so a later unrelated blur is left alone.
+    pub fn take_pending_focus(&mut self) -> Option<Option<FocusHandle>> {
+        let (closed_at, handle) = self.pending_focus.take()?;
+        (closed_at.elapsed() < FOCUS_DEBT_TTL).then_some(handle)
     }
 
     /// Seeds the sidebar as pinned at startup (before a window exists).
@@ -188,7 +195,7 @@ impl Layers {
         for layer in closed {
             cx.emit(LayersEvent::Closed(layer));
         }
-        self.pending_focus = restore;
+        self.pending_focus = Some((Instant::now(), restore));
         cx.notify();
         true
     }
@@ -212,7 +219,7 @@ impl Layers {
             return false;
         };
         cx.emit(LayersEvent::Closed(layer));
-        self.pending_focus = saved;
+        self.pending_focus = Some((Instant::now(), saved));
         cx.notify();
         true
     }
