@@ -42,6 +42,8 @@ pub struct ChatPanel {
     summary: Entity<TextField>,
     /// The stored summary the field is an edit of. A fold that lands meanwhile makes the save fail instead of being lost.
     summary_base: String,
+    /// The stored summary the field last showed; the field follows the store only when that changes.
+    summary_seen: String,
     summary_timer: Option<Task<()>>,
     /// The last queued save. Saves run one at a time, so each is based on the text the one before it stored.
     summary_saving: Option<Shared<Task<()>>>,
@@ -106,6 +108,7 @@ impl ChatPanel {
             summary_open: false,
             summary,
             summary_base: String::new(),
+            summary_seen: String::new(),
             summary_timer: None,
             summary_saving: None,
             last_msg_count: 0,
@@ -128,6 +131,16 @@ impl ChatPanel {
     pub fn set_draft(&mut self, text: impl Into<String>, cx: &mut Context<Self>) {
         let text = text.into();
         self.composer.update(cx, |c, cx| c.input.update(cx, |f, cx| f.set_text(&text, cx)));
+    }
+
+    /// The EarlierInChat field, for tests and parity states.
+    pub fn summary_field(&self) -> Entity<TextField> {
+        self.summary.clone()
+    }
+
+    pub fn set_summary_open(&mut self, open: bool, cx: &mut Context<Self>) {
+        self.summary_open = open;
+        cx.notify();
     }
 
     /// Pins the step shown for drawings rendered inside chat messages (used by parity states).
@@ -329,8 +342,11 @@ impl Render for ChatPanel {
         };
 
         let summary_focused = self.summary.read(cx).is_focused(window);
-        if !summary_focused && self.summary.read(cx).text() != summary {
-            self.summary.update(cx, |f, cx| f.set_text(&summary, cx));
+        if self.summary_seen != summary {
+            self.summary_seen = summary.clone();
+            if !summary_focused {
+                self.summary.update(cx, |f, cx| f.set_text(&summary, cx));
+            }
         }
 
         // Scroll to bottom when a new message lands or waiting toggles.

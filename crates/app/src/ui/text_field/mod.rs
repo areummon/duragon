@@ -17,6 +17,15 @@ use crate::theme::{theme, Theme};
 use crate::ui::CaretBlink;
 pub use buffer::{utf16_len, Buffer, Dir};
 
+const CONTEXT: &str = "TextField";
+
+actions!(text_field, [CopySelection]);
+
+/// Mod+C is bound in the field's key context, so it wins over the window root's copy of selected page text.
+pub fn bind(cx: &mut App) {
+    cx.bind_keys([KeyBinding::new("ctrl-c", CopySelection, Some(CONTEXT)), KeyBinding::new("cmd-c", CopySelection, Some(CONTEXT))]);
+}
+
 /// What Enter does in a field. Enter with Mod or Alt is never the field's: it goes on to the owner.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum EnterKey {
@@ -59,7 +68,7 @@ impl TextField {
     /// A one-line field whose Enter submits.
     pub fn new(cx: &mut Context<Self>) -> Self {
         Self {
-            focus: cx.focus_handle(),
+            focus: cx.focus_handle().tab_stop(true),
             buf: Buffer::default(),
             enter: EnterKey::Submit,
             masked: false,
@@ -361,9 +370,11 @@ impl Render for TextField {
         div()
             .w_full()
             .min_w_0()
+            .key_context(CONTEXT)
             .track_focus(&self.focus)
             .cursor_text()
             .on_key_down(cx.listener(Self::on_key_down))
+            .on_action(cx.listener(|this, _: &CopySelection, window, cx| this.apply(Key::Copy, window, cx)))
             .on_mouse_down(MouseButton::Left, cx.listener(Self::on_mouse_down))
             .on_mouse_move(cx.listener(Self::on_mouse_move))
             .on_mouse_up(MouseButton::Left, cx.listener(|this, _, _, _| this.dragging = false))

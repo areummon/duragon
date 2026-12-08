@@ -208,3 +208,204 @@ fn typing_sends_changed_but_set_text_does_not() {
     r.type_text("!");
     assert!(r.events.borrow().contains(&TextFieldEvent::Changed));
 }
+
+mod surfaces {
+    use std::time::Duration;
+
+    use duragon_app::state::{CustomizePage, Layer, Modal, Models};
+    use duragon_app::ui::text_field::TextField;
+    use duragon_app::verify::harness::{launch, Fixture, Harness};
+    use duragon_app::views::customize::fields::{FieldId, KeyTarget};
+    use duragon_app::views::customize::providers::{JobKind, OpenJobPicker};
+    use serde_json::json;
+
+    fn note(title: &str, text: &str) -> (String, serde_json::Value) {
+        let doc = json!({
+            "type": "doc",
+            "content": [
+                { "type": "title", "content": [{ "type": "text", "text": title }] },
+                { "type": "paragraph", "content": [{ "type": "text", "text": text }] }
+            ]
+        });
+        (title.to_string(), doc)
+    }
+
+    fn app() -> Harness {
+        let mut h = launch(Fixture { notes: vec![note("Moss", "Mosses keep water. A word here.")], replace_default_note: true, ..Fixture::default() });
+        h.cx.update_window(h.window, |_, w, _| w.activate_window()).expect("activate");
+        h.settle();
+        h.draw();
+        h
+    }
+
+    fn open_customize(h: &mut Harness, page: CustomizePage) {
+        h.cx.update_window(h.window, |_, window, cx| {
+            Models::cloned(cx).layers.update(cx, |l, cx| l.open(Layer::Modal(Modal::Customize(page)), window, cx));
+        })
+        .expect("open");
+        h.settle();
+        h.draw();
+    }
+
+    fn close_customize(h: &mut Harness) {
+        h.cx.update_window(h.window, |_, window, cx| {
+            Models::cloned(cx).layers.update(cx, |l, cx| l.close(|l| matches!(l, Layer::Modal(Modal::Customize(_))), window, cx));
+        })
+        .expect("close");
+        h.settle();
+        h.draw();
+    }
+
+    #[test]
+    fn the_palette_takes_typing_in_the_middle_of_its_query() {
+        let mut h = app();
+        let ws = h.workspace.clone().expect("workspace");
+        h.keys("ctrl-k");
+        h.draw();
+        h.type_text("Gries").keys("left left left left").type_text("roce");
+        h.draw();
+        assert_eq!(h.cx.update(|cx| ws.read(cx).palette.read(cx).query(cx).to_string()), "Groceries");
+    }
+
+    #[test]
+    fn the_find_bar_takes_typing_in_the_middle_of_its_query() {
+        let mut h = app();
+        let ws = h.workspace.clone().expect("workspace");
+        h.keys("ctrl-f");
+        h.draw();
+        h.keys("ctrl-a backspace").type_text("wrd").keys("left left").type_text("o");
+        assert_eq!(h.cx.update(|cx| ws.read(cx).find_bar.read(cx).query(cx).to_string()), "word");
+    }
+
+    #[test]
+    fn the_chat_composer_takes_typing_in_the_middle_and_sends_on_enter() {
+        let mut h = app();
+        let ws = h.workspace.clone().expect("workspace");
+        h.keys("ctrl-j");
+        h.draw();
+        h.type_text("helo").keys("left").type_text("l");
+        assert_eq!(h.cx.update(|cx| ws.read(cx).chat.read(cx).draft(cx)), "hello");
+        h.keys("shift-enter");
+        assert_eq!(h.cx.update(|cx| ws.read(cx).chat.read(cx).draft(cx)), "", "Shift+Enter sends too: the field is one line");
+    }
+
+    #[test]
+    fn the_chat_summary_saves_after_a_pause_and_on_blur() {
+        let mut h = app();
+        let ws = h.workspace.clone().expect("workspace");
+        let id = h.snapshot().notes[0].id.clone();
+        assert!(h.db().edit_chat_summary(&id, "", "We talked about moss.").unwrap());
+        h.cx.update(|cx| Models::cloned(cx).session.update(cx, |s, cx| s.new_note("Other".into(), cx)));
+        h.cx.allow_parking();
+        h.settle();
+        h.cx.update(|cx| Models::cloned(cx).session.update(cx, |s, cx| s.open_note(id.clone(), cx)));
+        h.settle();
+        h.keys("ctrl-j");
+        let chat = h.cx.update(|cx| ws.read(cx).chat.clone());
+        h.cx.update(|cx| chat.update(cx, |c, cx| c.set_summary_open(true, cx)));
+        h.draw();
+        let field = h.cx.update(|cx| chat.read(cx).summary_field());
+        assert_eq!(h.cx.update(|cx| field.read(cx).text().to_string()), "We talked about moss.");
+
+        h.cx.update_window(h.window, |_, w, cx| TextField::focus(&field, w, cx)).unwrap();
+        h.draw();
+        h.keys("ctrl-end").type_text(" Lichens too.");
+        h.advance(Duration::from_millis(350));
+        assert_eq!(h.db().get_chat_summary(&id).unwrap().text, "We talked about moss. Lichens too.", "saved 300ms after typing");
+
+        h.type_text(" Ferns.");
+        let composer = h.cx.update(|cx| chat.read(cx).focus_handle());
+        h.cx.update_window(h.window, |_, w, cx| w.focus(&composer, cx)).unwrap();
+        h.draw();
+        h.settle();
+        assert_eq!(h.db().get_chat_summary(&id).unwrap().text, "We talked about moss. Lichens too. Ferns.", "saved on blur");
+    }
+
+    #[test]
+    fn closing_customize_stores_edits_and_forgets_typed_keys() {
+        let mut h = app();
+        let ws = h.workspace.clone().expect("workspace");
+        open_customize(&mut h, CustomizePage::Providers);
+        let customize = h.cx.update(|cx| ws.read(cx).customize.clone());
+        let key = FieldId::Key(KeyTarget::Provider("openai".into()));
+        h.cx.update_window(h.window, |_, window, cx| {
+            customize.update(cx, |c, cx| {
+                c.providers_ui.pinned_providers.insert("openai".into());
+                c.providers_ui.expanded_providers.insert("openai".into());
+                c.focus_field(key.clone(), window, cx);
+            })
+        })
+        .unwrap();
+        h.draw();
+        h.type_text("sk-half-typed");
+        assert_eq!(h.cx.update(|cx| customize.read(cx).field_text(&key, cx)).as_deref(), Some("sk-half-typed"));
+        close_customize(&mut h);
+        assert_eq!(h.cx.update(|cx| customize.read(cx).field_text(&key, cx)), None, "the typed key is gone once closed");
+        open_customize(&mut h, CustomizePage::Providers);
+        assert_eq!(h.cx.update(|cx| customize.read(cx).field_text(&key, cx)).as_deref(), Some(""), "reopened empty");
+    }
+
+    #[test]
+    fn the_model_picker_takes_arrows_and_enter_from_its_filter() {
+        let mut h = app();
+        let ws = h.workspace.clone().expect("workspace");
+        open_customize(&mut h, CustomizePage::Providers);
+        let customize = h.cx.update(|cx| ws.read(cx).customize.clone());
+        h.cx.update_window(h.window, |_, window, cx| customize.update(cx, |c, cx| c.open_model_picker(JobKind::Chat, window, cx)))
+            .unwrap();
+        h.draw();
+        assert_eq!(h.cx.update(|cx| customize.read(cx).providers_ui.picker_index), None, "starts on the model in use");
+        h.type_text("zz-model");
+        h.draw();
+        h.keys("down");
+        h.draw();
+        let moved = h.cx.update(|cx| customize.read(cx).providers_ui.picker_index);
+        assert!(moved.is_some(), "Down moves the highlight instead of the caret");
+        h.keys("home");
+        h.draw();
+        assert_eq!(h.cx.update(|cx| customize.read(cx).providers_ui.picker_index), Some(0), "Home goes to the first option");
+        assert_eq!(h.cx.update(|cx| customize.read(cx).picker_query(cx).to_string()), "zz-model", "the filter kept its text");
+        h.keys("enter");
+        h.settle();
+        let (open, model) = h.cx.update(|cx| {
+            (customize.read(cx).providers_ui.open_picker, Models::get(cx).settings.read(cx).value().chat_model.clone())
+        });
+        assert_eq!(open, None::<OpenJobPicker>, "Enter picks and closes");
+        assert_eq!(model, "zz-model", "the typed model is used with the first ready provider");
+    }
+
+    #[test]
+    fn the_mind_dialog_fields_take_typing_mid_string_and_tab_between_them() {
+        use duragon_app::state::MindTarget;
+        let mut h = app();
+        h.cx.update_window(h.window, |_, window, cx| {
+            Models::cloned(cx).layers.update(cx, |l, cx| l.open(Layer::Modal(Modal::Mind(MindTarget::New { assign: false })), window, cx));
+        })
+        .unwrap();
+        h.settle();
+        h.draw();
+        h.type_text("Cric").keys("left").type_text("ti");
+        h.keys("tab tab");
+        h.draw();
+        h.type_text("Be blunt.");
+        h.keys("ctrl-enter");
+        h.settle();
+        let names: Vec<String> = h.cx.update(|cx| Models::get(cx).library.read(cx).minds.iter().map(|m| m.name.clone()).collect());
+        assert!(names.iter().any(|n| n == "Critic"), "saved with the mid-string edit: {names:?}");
+    }
+
+    #[test]
+    fn the_tell_card_takes_typing_mid_string_and_saves_on_mod_enter() {
+        let mut h = app();
+        h.cx.update_window(h.window, |_, window, cx| {
+            Models::cloned(cx).layers.update(cx, |l, cx| l.open(Layer::TellCard, window, cx));
+        })
+        .unwrap();
+        h.settle();
+        h.draw();
+        h.type_text("Be tough").keys("home").type_text("Prep. ").keys("ctrl-enter");
+        h.settle();
+        let brief = h.cx.update(|cx| Models::get(cx).session.read(cx).scope().map(|s| s.note.read(cx).note.brief.clone()));
+        assert_eq!(brief.as_deref(), Some("Prep. Be tough"));
+    }
+}

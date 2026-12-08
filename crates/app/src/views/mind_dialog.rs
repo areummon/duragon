@@ -259,30 +259,13 @@ impl MindDialog {
         Models::cloned(cx).library.update(cx, |lib, cx| lib.delete_mind(id, cx));
     }
 
-    /// Mod+Enter saves; Tab and Shift+Tab step between the three text fields.
+    /// Mod+Enter saves. Tab steps between the fields: each is a tab stop.
     fn on_key_down(&mut self, e: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let k = &e.keystroke;
-        let mod_key = k.modifiers.control || k.modifiers.platform;
-        if mod_key && k.key == "enter" {
+        if (k.modifiers.control || k.modifiers.platform) && k.key == "enter" {
             cx.stop_propagation();
             self.save(window, cx);
-            return;
         }
-        if k.key != "tab" || mod_key || k.modifiers.alt {
-            return;
-        }
-        let order = [&self.name, &self.description, &self.how_it_thinks];
-        let at = order.iter().position(|f| f.read(cx).is_focused(window));
-        let next = match (at, k.modifiers.shift) {
-            (Some(i), false) => (i + 1) % 3,
-            (Some(i), true) => (i + 2) % 3,
-            (None, false) => 0,
-            (None, true) => 2,
-        };
-        let target = order[next].clone();
-        TextField::focus(&target, window, cx);
-        cx.stop_propagation();
-        cx.notify();
     }
 }
 
