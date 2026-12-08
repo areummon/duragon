@@ -6,6 +6,7 @@ use duragon_editor::menus::{
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 
+use crate::motion::{presence, Enter, VisualExt};
 use crate::state::Models;
 use crate::theme::Theme;
 use crate::ui::{icon_with_stroke, r, shadows, Icon, Stroke};
@@ -147,7 +148,8 @@ pub fn render_inline_menu(
     viewport_width: f32,
     viewport_height: f32,
     t: &Theme,
-    cx: &App,
+    window: &mut Window,
+    cx: &mut App,
 ) -> Option<AnyElement> {
     let ed = editor.read(cx);
     let m = ed.inline_menu().active.clone()?;
@@ -233,9 +235,6 @@ pub fn render_inline_menu(
 
     let popup = div()
         .id("inline-menu-popup")
-        .absolute()
-        .left(px(x))
-        .top(px(y))
         .w(px(width))
         .max_h(px(max_h))
         .overflow_hidden()
@@ -249,5 +248,9 @@ pub fn render_inline_menu(
         .on_scroll(|_, _, cx| cx.stop_propagation())
         .child(list);
 
-    Some(popup.into_any_element())
+    // Only the note-link menu rises in (`animate` in `InlineMenuPopup.svelte`); the slash menu appears at once.
+    let enter = if m.kind == MenuKind::NoteLink { Enter::Rise { y: 4.0, scale: 1.0, ms: 140 } } else { Enter::Instant };
+    let id = SharedString::from(format!("inline-menu-{:?}-{}", m.kind, m.range.start.get()));
+    let visual = presence(id.clone(), true, enter, window, cx)?;
+    Some(div().absolute().left(px(x)).top(px(y)).child(popup.visual(id, visual)).into_any_element())
 }

@@ -1221,7 +1221,6 @@ fn active_mind_name(cx: &App) -> String {
 struct Draw<'a, 'b> {
     leaves: &'a [Leaf],
     origin: Pos,
-    caret_pos: Pos,
     rc: &'a RenderContext,
     code_scrolls: &'a mut HashMap<u64, ScrollHandle>,
     code_tools: &'a super::code_tools::CodeToolsState,
@@ -1342,8 +1341,6 @@ impl Draw<'_, '_> {
             Container::Code { leaf, language, rel_pos } => {
                 let key = self.leaves[*leaf].key;
                 let raw_code = self.leaves[*leaf].text.clone();
-                let map_shifted = self.leaves[*leaf].map.shifted(self.origin);
-                let caret_inside = map_shifted.contains(self.caret_pos);
                 let block_pos = Pos::new(self.origin.get() + *rel_pos);
                 let handle = self.code_scrolls.entry(key).or_default().clone();
                 let tools_el = super::code_tools::render_code_tools(
@@ -1351,7 +1348,6 @@ impl Draw<'_, '_> {
                     block_pos,
                     language.clone(),
                     raw_code,
-                    caret_inside,
                     self.code_tools,
                     t,
                     self.cx,
@@ -1520,7 +1516,6 @@ impl Render for NoteEditor {
         }
 
         let mind_name = active_mind_name(cx);
-        let caret_pos = sel.head(&self.state.doc);
 
         // Compute pure decorations & sync live widget views (never stored in Doc).
         let decos = super::riddle::compute_decorations(&self.state, &self.find, &self.riddle, self.selection_pin.clone(), cx);
@@ -1595,7 +1590,6 @@ impl Render for NoteEditor {
             let mut d = Draw {
                 leaves: &p.leaves,
                 origin: origins[k],
-                caret_pos,
                 rc: &rc,
                 code_scrolls: &mut self.code_scrolls,
                 code_tools: &self.code_tools,

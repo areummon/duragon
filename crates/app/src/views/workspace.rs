@@ -387,7 +387,7 @@ impl Render for Workspace {
         // 5b. Editor floating surfaces: SelectionToolbar (z 25), FindBar (z 35), InlineMenuPopup (z 40).
         root = root.child(self.selection_toolbar.clone()).child(self.find_bar.clone());
         if let Some(ref ed) = active_editor {
-            if let Some(menu_el) = render_inline_menu(ed, vw, vh, &t, cx) {
+            if let Some(menu_el) = render_inline_menu(ed, vw, vh, &t, window, cx) {
                 root = root.child(menu_el);
             }
         }
