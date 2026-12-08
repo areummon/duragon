@@ -110,14 +110,21 @@ impl HistoryDialog {
         let Some(rev) = self.selected().cloned() else {
             return;
         };
-        let Some(note_id) = Models::get(cx).session.read(cx).open_note_id().map(String::from) else {
-            return;
-        };
         self.restoring = true;
         cx.notify();
-        Models::cloned(cx)
-            .session
-            .update(cx, |s, cx| s.restore_revision(note_id, rev.id, window, cx));
+        let restored = Models::cloned(cx).session.update(cx, |s, cx| s.restore_revision(rev.id, window, cx));
+        cx.spawn(async move |this, cx| {
+            restored.await;
+            let _ = this.update(cx, |h, cx| {
+                h.restoring = false;
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub fn restoring(&self) -> bool {
+        self.restoring
     }
 
     fn close(&self, window: &mut Window, cx: &mut Context<Self>) {

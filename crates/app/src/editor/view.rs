@@ -28,6 +28,7 @@ use super::geometry::FrameGeometry;
 use super::layout::{estimate, gap, Ctx, ITEM_GAP};
 use super::project::{heading_metrics, Container, Leaf, Projected, Projection, Style, TextRole, TITLE_SIZE};
 use crate::motion;
+use crate::services::Failure;
 use crate::state::saves::{SaveDoc, SAVE_DEBOUNCE_MS};
 use crate::state::Models;
 use crate::theme::{theme, Theme};
@@ -109,6 +110,8 @@ pub struct NoteEditor {
     pub(crate) composition_id: i64,
     goal_x: Option<Pixels>,
     dragging: Option<DragMode>,
+    /// The note link a left press landed on; released on the same link, it opens that note.
+    link_press: Option<String>,
     caret_visible: bool,
     blink_task: Option<Task<()>>,
     was_focused: bool,
@@ -182,6 +185,7 @@ impl NoteEditor {
             composition_id: 0,
             goal_x: None,
             dragging: None,
+            link_press: None,
             caret_visible: true,
             blink_task: None,
             was_focused: false,
@@ -295,7 +299,7 @@ impl NoteEditor {
                 let note_id = note_id.clone();
                 let threads = threads.clone();
                 cx.spawn(async move |_, cx| {
-                    flushed.await;
+                    let _ = flushed.await;
                     cx.update(|cx| super::riddle::run_reaction(&note_id, reaction, threads.as_ref(), cx));
                 })
                 .detach();
@@ -529,9 +533,22 @@ impl NoteEditor {
         if cx.try_global::<Models>().is_none() {
             return;
         }
-        self.dirty = false;
         let doc = self.build_save_doc();
-        Models::cloned(cx).saves.update(cx, |saves, cx| saves.put(note_id, doc, cx));
+        if Models::cloned(cx).saves.update(cx, |saves, cx| saves.put(note_id, doc, cx)) {
+            self.dirty = false;
+        } else {
+            // A hold on the note refused the words: they stay dirty and are offered again.
+            self.schedule_save(cx);
+        }
+    }
+
+    /// Hands what was typed to `Saves` one last time, then stops saving: this editor's note is no longer shown,
+    /// and words a hold refuses (a restored draft, a deleted note) are dropped rather than written over it later.
+    pub fn retire(&mut self, cx: &mut Context<Self>) {
+        self.commit_save(cx);
+        self.save_debounce = None;
+        self.dirty = false;
+        self.note_id = None;
     }
 
     /// Synchronous flush for window close so no keystrokes are lost if the process exits immediately.
@@ -549,14 +566,14 @@ impl NoteEditor {
     }
 
     /// Cancels any pending debounce timer, immediately queues any unsaved edit into `Saves`,
-    /// and returns a task that resolves once the write has landed in SQLite.
-    pub fn flush(&mut self, cx: &mut Context<Self>) -> Task<()> {
+    /// and returns a task that resolves once the write has landed in SQLite, or fails when it could not.
+    pub fn flush(&mut self, cx: &mut Context<Self>) -> Task<Result<(), Failure>> {
         self.commit_save(cx);
         let Some(note_id) = self.note_id.clone() else {
-            return Task::ready(());
+            return Task::ready(Ok(()));
         };
         if cx.try_global::<Models>().is_none() {
-            return Task::ready(());
+            return Task::ready(Ok(()));
         }
         Models::cloned(cx).saves.update(cx, |saves, cx| saves.flushed(&note_id, cx))
     }
@@ -787,8 +804,10 @@ impl NoteEditor {
         window.focus(&self.focus, cx);
         self.code_tools.close_picker();
         let Some(pos) = self.geometry.borrow().pos_at(e.position) else { return };
+        self.link_press = None;
         self.marked_range = None;
         if e.click_count <= 1 && !e.modifiers.shift {
+            self.link_press = self.note_link_at(e.position);
             if let Some(target) = self.math_click_target(pos) {
                 self.set_selection(Selection::cursor(target), false, cx);
                 return;
@@ -1083,6 +1102,39 @@ impl NoteEditor {
         }
         None
     }
+
+    /// The target of the note link drawn under `at`, if any.
+    fn note_link_at(&self, at: Point<Pixels>) -> Option<String> {
+        let geometry = self.geometry.borrow();
+        let mut hit = None;
+        let mut origin = 0;
+        for block in self.state.doc.children() {
+            for_each_note_link(block, Pos::new(origin), &mut |range, id| {
+                if hit.is_none() && geometry.line_rects(range).iter().any(|r| r.contains(&at)) {
+                    hit = Some(id.to_string());
+                }
+            });
+            if hit.is_some() {
+                break;
+            }
+            origin += block.size();
+        }
+        hit
+    }
+
+    fn on_mouse_up(&mut self, e: &MouseUpEvent, _: &mut Window, cx: &mut Context<Self>) {
+        self.dragging = None;
+        let Some(id) = self.link_press.take() else { return };
+        if self.note_id.is_none() || self.note_link_at(e.position).as_deref() != Some(id.as_str()) {
+            return;
+        }
+        // Opening flushes this editor, so it runs once this listener has let go of it.
+        cx.defer(move |cx| {
+            if let Some(models) = cx.try_global::<Models>().cloned() {
+                models.session.update(cx, |s, cx| s.follow_link(id, cx));
+            }
+        });
+    }
 }
 
 /// Collects leaf keys of all code blocks in `node` (including nested inside quotes/lists) in document order.
@@ -1096,15 +1148,15 @@ fn collect_code_keys(node: &Node, out: &mut Vec<u64>) {
     }
 }
 
-/// Collects document position ranges of all `NoteLink` inline atoms inside `node`.
-fn collect_note_link_ranges(node: &Node, base: Pos, out: &mut Vec<Range<Pos>>) {
+/// Calls `f` with the document range and target id of each `NoteLink` inline atom inside `node`.
+fn for_each_note_link(node: &Node, base: Pos, f: &mut impl FnMut(Range<Pos>, &str)) {
     let mut pos = base.get() + 1;
     for child in node.children() {
         let sz = child.size();
-        if matches!(child.ty(), duragon_editor::NodeType::NoteLink { .. }) {
-            out.push(Pos::new(pos)..Pos::new(pos + sz));
+        if let duragon_editor::NodeType::NoteLink { id, .. } = child.ty() {
+            f(Pos::new(pos)..Pos::new(pos + sz), id);
         } else if !child.children().is_empty() {
-            collect_note_link_ranges(child, Pos::new(pos), out);
+            for_each_note_link(child, Pos::new(pos), f);
         }
         pos += sz;
     }
@@ -1621,7 +1673,7 @@ impl Render for NoteEditor {
 
         let mut hand_ranges: Vec<Range<Pos>> = Vec::new();
         for (b, &origin) in blocks.iter().zip(&origins) {
-            collect_note_link_ranges(b, origin, &mut hand_ranges);
+            for_each_note_link(b, origin, &mut |range, _| hand_ranges.push(range));
         }
         for &(from, to, _) in &self.math_atoms_frame {
             hand_ranges.push(from..to);
@@ -1666,8 +1718,14 @@ impl Render for NoteEditor {
             .letter_spacing(relative(-0.004))
             .on_mouse_down(MouseButton::Left, cx.listener(Self::on_mouse_down))
             .on_mouse_move(cx.listener(Self::on_mouse_move))
-            .on_mouse_up(MouseButton::Left, cx.listener(|this, _, _, _| this.dragging = None))
-            .on_mouse_up_out(MouseButton::Left, cx.listener(|this, _, _, _| this.dragging = None))
+            .on_mouse_up(MouseButton::Left, cx.listener(Self::on_mouse_up))
+            .on_mouse_up_out(
+                MouseButton::Left,
+                cx.listener(|this, _, _, _| {
+                    this.dragging = None;
+                    this.link_press = None;
+                }),
+            )
             .capture_key_down(cx.listener(Self::on_vim_key_down))
             .on_action(cx.listener(|this, _: &bindings::Enter, _, cx| {
                 if !this.handle_inline_menu_accept(cx) {

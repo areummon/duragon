@@ -200,7 +200,7 @@ impl Chat {
             .map(|m| m.session.update(cx, |s, cx| s.flush_open_editor(cx)));
         cx.spawn(async move |this, cx| {
             if let Some(f) = flushed {
-                f.await;
+                let _ = f.await;
             }
             let task = cx.update(|cx| {
                 Services::run_async(cx, move |s| {

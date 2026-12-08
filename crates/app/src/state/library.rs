@@ -1,6 +1,6 @@
 //! Notes, folders, and minds loaded from the notebook, with DB-backed mutations (spec 5.2, design 3.3).
 use duragon_core::model::{Folder, NoteMeta, NoteMetaPatch, Riddler, BUILTIN_RIDDLER_ID};
-use gpui_kit::Context;
+use gpui_kit::{Context, Task};
 
 use super::Models;
 use crate::services::Services;
@@ -24,13 +24,17 @@ impl Library {
 
     /// Refreshes notes, folders and minds from the database.
     pub fn refresh(&mut self, cx: &mut Context<Self>) {
+        self.reload(cx).detach();
+    }
+
+    /// `refresh`, resolving once the lists are in.
+    pub fn reload(&mut self, cx: &mut Context<Self>) -> Task<()> {
         let task = Services::query(cx, |s| Ok((s.db.list_notes()?, s.db.list_folders()?, s.db.list_riddlers()?)));
         cx.spawn(async move |this, cx| {
             if let Ok((notes, folders, minds)) = task.await {
                 let _ = this.update(cx, |lib, cx| lib.load(notes, folders, minds, cx));
             }
         })
-        .detach();
     }
 
     /// Inserts or updates a note's metadata and keeps `notes` sorted newest first.
