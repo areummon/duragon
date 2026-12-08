@@ -9,6 +9,7 @@ use crate::effects::blot::blot;
 use crate::motion::{presence, tokens, Enter, VisualExt};
 use crate::state::{Layer, LayersEvent, MindTarget, Modal, Models};
 use crate::theme::{theme, with_alpha, TextColor, ThemeState};
+use crate::ui::text_field::{EnterKey, TextField, TextFieldEvent};
 use crate::ui::{self, r};
 use crate::verify::test_id::{TestId, TestIdExt};
 
@@ -73,20 +74,12 @@ const FREQS: &[(Frequency, &str)] = &[
     (Frequency::Often, "Often"),
 ];
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-enum ActiveField {
-    Name,
-    Description,
-    HowItThinks,
-}
-
 pub struct MindDialog {
     focus: FocusHandle,
     target: Option<MindTarget>,
-    active_field: ActiveField,
-    name: String,
-    description: String,
-    how_it_thinks: String,
+    name: Entity<TextField>,
+    description: Entity<TextField>,
+    how_it_thinks: Entity<TextField>,
     tone: Tone,
     frequency: Frequency,
     preset: Option<String>,
@@ -99,6 +92,10 @@ impl MindDialog {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let models = Models::get(cx).clone();
         let focus = cx.focus_handle();
+        let ph = &MIND_PRESETS[0];
+        let name = text_input(cx, |f| f.max_len(40).placeholder(ph.name));
+        let description = text_input(cx, |f| f.max_len(120).placeholder(ph.description));
+        let how_it_thinks = text_input(cx, |f| f.multi_line(EnterKey::Newline).placeholder("Read like a senior engineer reviewing a design doc. Ask about scale and failure. Ignore style."));
 
         cx.observe(&models.layers, |_, _, cx| cx.notify()).detach();
         cx.observe(&models.library, |_, _, cx| cx.notify()).detach();
@@ -118,10 +115,9 @@ impl MindDialog {
         Self {
             focus,
             target: None,
-            active_field: ActiveField::Name,
-            name: String::new(),
-            description: String::new(),
-            how_it_thinks: String::new(),
+            name,
+            description,
+            how_it_thinks,
             tone: Tone::Plain,
             frequency: Frequency::Matters,
             preset: None,
@@ -136,27 +132,24 @@ impl MindDialog {
 
     fn on_open(&mut self, target: MindTarget, window: &mut Window, cx: &mut Context<Self>) {
         self.target = Some(target.clone());
-        self.active_field = ActiveField::Name;
         self.preset = None;
         match &target {
             MindTarget::Edit(id) => {
                 if let Some(r) = Models::get(cx).library.read(cx).minds.iter().find(|m| m.id == *id) {
-                    self.name = r.name.clone();
-                    self.description = r.description.clone();
-                    self.how_it_thinks = r.how_it_thinks.clone();
-                    self.tone = r.tone;
-                    self.frequency = r.frequency;
+                    let (name, description, how, tone, frequency) =
+                        (r.name.clone(), r.description.clone(), r.how_it_thinks.clone(), r.tone, r.frequency);
+                    self.set_texts(&name, &description, &how, cx);
+                    self.tone = tone;
+                    self.frequency = frequency;
                 }
             }
             MindTarget::New { .. } => {
-                self.name.clear();
-                self.description.clear();
-                self.how_it_thinks.clear();
+                self.set_texts("", "", "", cx);
                 self.tone = Tone::Plain;
                 self.frequency = Frequency::Matters;
             }
         }
-        window.focus(&self.focus, cx);
+        TextField::focus(&self.name, window, cx);
         cx.notify();
     }
 
@@ -165,17 +158,13 @@ impl MindDialog {
         match name.and_then(|n| MIND_PRESETS.iter().find(|p| p.name == n)) {
             Some(p) => {
                 self.preset = Some(p.name.to_string());
-                self.name = p.name.to_string();
-                self.description = p.description.to_string();
-                self.how_it_thinks = p.how_it_thinks.to_string();
+                self.set_texts(p.name, p.description, p.how_it_thinks, cx);
                 self.tone = p.tone;
                 self.frequency = p.frequency;
             }
             None => {
                 self.preset = Some("Blank".to_string());
-                self.name.clear();
-                self.description.clear();
-                self.how_it_thinks.clear();
+                self.set_texts("", "", "", cx);
                 self.tone = Tone::Plain;
                 self.frequency = Frequency::Matters;
             }
@@ -192,16 +181,25 @@ impl MindDialog {
         frequency: Frequency,
         cx: &mut Context<Self>,
     ) {
-        self.name = name.into();
-        self.description = description.into();
-        self.how_it_thinks = how_it_thinks.into();
+        let (name, description, how_it_thinks) = (name.into(), description.into(), how_it_thinks.into());
+        self.set_texts(&name, &description, &how_it_thinks, cx);
         self.tone = tone;
         self.frequency = frequency;
         cx.notify();
     }
 
-    pub fn is_valid(&self) -> bool {
-        !self.name.trim().is_empty() && !self.how_it_thinks.trim().is_empty()
+    fn set_texts(&mut self, name: &str, description: &str, how_it_thinks: &str, cx: &mut Context<Self>) {
+        self.name.update(cx, |f, cx| f.set_text(name, cx));
+        self.description.update(cx, |f, cx| f.set_text(description, cx));
+        self.how_it_thinks.update(cx, |f, cx| f.set_text(how_it_thinks, cx));
+    }
+
+    fn text(field: &Entity<TextField>, cx: &App) -> String {
+        field.read(cx).text().trim().to_string()
+    }
+
+    pub fn is_valid(&self, cx: &App) -> bool {
+        !Self::text(&self.name, cx).is_empty() && !Self::text(&self.how_it_thinks, cx).is_empty()
     }
 
     fn close(&self, window: &mut Window, cx: &mut Context<Self>) {
@@ -211,7 +209,7 @@ impl MindDialog {
     }
 
     pub fn save(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.is_valid() || self.saving {
+        if !self.is_valid(cx) || self.saving {
             return;
         }
         let (id, assign) = match &self.target {
@@ -221,9 +219,9 @@ impl MindDialog {
         };
         let riddler = Riddler {
             id,
-            name: self.name.trim().to_string(),
-            description: self.description.trim().to_string(),
-            how_it_thinks: self.how_it_thinks.trim().to_string(),
+            name: Self::text(&self.name, cx),
+            description: Self::text(&self.description, cx),
+            how_it_thinks: Self::text(&self.how_it_thinks, cx),
             tone: self.tone,
             frequency: self.frequency,
             builtin: false,
@@ -261,81 +259,12 @@ impl MindDialog {
         Models::cloned(cx).library.update(cx, |lib, cx| lib.delete_mind(id, cx));
     }
 
+    /// Mod+Enter saves. Tab steps between the fields: each is a tab stop.
     fn on_key_down(&mut self, e: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let k = &e.keystroke;
-        let mod_key = k.modifiers.control || k.modifiers.platform;
-        if mod_key && matches!(k.key.as_str(), "enter" | "return") {
+        if (k.modifiers.control || k.modifiers.platform) && k.key == "enter" {
             cx.stop_propagation();
             self.save(window, cx);
-            return;
-        }
-        if mod_key || k.modifiers.alt {
-            return;
-        }
-        match k.key.as_str() {
-            "tab" => {
-                self.active_field = match (self.active_field, k.modifiers.shift) {
-                    (ActiveField::Name, false) => ActiveField::Description,
-                    (ActiveField::Description, false) => ActiveField::HowItThinks,
-                    (ActiveField::HowItThinks, false) => ActiveField::Name,
-                    (ActiveField::Name, true) => ActiveField::HowItThinks,
-                    (ActiveField::Description, true) => ActiveField::Name,
-                    (ActiveField::HowItThinks, true) => ActiveField::Description,
-                };
-                cx.stop_propagation();
-                cx.notify();
-            }
-            "backspace" => {
-                let buf = self.active_buf_mut();
-                if buf.pop().is_some() {
-                    cx.notify();
-                }
-                cx.stop_propagation();
-            }
-            "enter" | "return" if self.active_field == ActiveField::HowItThinks => {
-                self.how_it_thinks.push('\n');
-                cx.stop_propagation();
-                cx.notify();
-            }
-            "space" => {
-                self.push_text(" ");
-                cx.stop_propagation();
-                cx.notify();
-            }
-            _ => {
-                if let Some(ch) = &k.key_char {
-                    if !ch.is_empty() && !ch.chars().all(|c| c.is_control()) {
-                        self.push_text(ch);
-                        cx.stop_propagation();
-                        cx.notify();
-                    }
-                }
-            }
-        }
-    }
-
-    fn active_buf_mut(&mut self) -> &mut String {
-        match self.active_field {
-            ActiveField::Name => &mut self.name,
-            ActiveField::Description => &mut self.description,
-            ActiveField::HowItThinks => &mut self.how_it_thinks,
-        }
-    }
-
-    fn push_text(&mut self, text: &str) {
-        let limit = match self.active_field {
-            ActiveField::Name => Some(40),
-            ActiveField::Description => Some(120),
-            ActiveField::HowItThinks => None,
-        };
-        let buf = self.active_buf_mut();
-        for c in text.chars() {
-            if let Some(max) = limit {
-                if buf.chars().count() >= max {
-                    break;
-                }
-            }
-            buf.push(c);
         }
     }
 }
@@ -367,8 +296,7 @@ impl Render for MindDialog {
             Some(r) => format!("Edit {}", r.name),
             None => "New Mind".to_string(),
         };
-        let ph = &MIND_PRESETS[0];
-        let valid = self.is_valid();
+        let valid = self.is_valid(cx);
 
         let mut layer = div()
             .id("mind-dialog-layer")
@@ -493,11 +421,10 @@ impl Render for MindDialog {
                 "mind-field-name",
                 "Name",
                 None,
-                &self.name,
-                ph.name,
-                ActiveField::Name,
+                &self.name.clone(),
                 false,
                 &t,
+                window,
                 cx,
             ));
 
@@ -506,11 +433,10 @@ impl Render for MindDialog {
                 "mind-field-desc",
                 "Description",
                 Some("Shown when you pick it"),
-                &self.description,
-                ph.description,
-                ActiveField::Description,
+                &self.description.clone(),
                 false,
                 &t,
+                window,
                 cx,
             ));
 
@@ -519,11 +445,10 @@ impl Render for MindDialog {
                 "mind-field-how",
                 "How it thinks",
                 Some("What it looks for, pushes on, and leaves alone"),
-                &self.how_it_thinks,
-                "Read like a senior engineer reviewing a design doc. Ask about scale and failure. Ignore style.",
-                ActiveField::HowItThinks,
+                &self.how_it_thinks.clone(),
                 true,
                 &t,
+                window,
                 cx,
             ));
 
@@ -677,14 +602,13 @@ impl MindDialog {
         id: &'static str,
         label: &'static str,
         hint: Option<&'static str>,
-        value: &str,
-        placeholder: &'static str,
-        field: ActiveField,
+        field: &Entity<TextField>,
         multiline: bool,
         t: &crate::theme::Theme,
+        window: &Window,
         cx: &mut Context<Self>,
     ) -> Div {
-        let focused = self.active_field == field;
+        let focused = field.read(cx).is_focused(window);
         let border = if focused { t.c.faint } else { t.c.rule };
 
         let mut lab_row = div()
@@ -697,12 +621,6 @@ impl MindDialog {
             lab_row = lab_row.child(div().text_size(r(12.5)).text_color(t.c.faint).child(h));
         }
 
-        let content = if value.is_empty() {
-            div().text_color(with_alpha(t.c.faint, 0.8)).child(placeholder)
-        } else {
-            div().text_color(t.c.ink).child(value.to_string())
-        };
-
         let mut box_el = div()
             .id(id)
             .w_full()
@@ -710,17 +628,16 @@ impl MindDialog {
             .border_color(border)
             .rounded(r(10.))
             .text_size(r(14.5))
+            .text_color(t.c.ink)
             .cursor_text()
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(move |this, _, window, cx| {
-                    this.active_field = field;
-                    window.focus(&this.focus, cx);
+            .on_mouse_down(MouseButton::Left, {
+                let field = field.clone();
+                move |_, window, cx| {
                     cx.stop_propagation();
-                    cx.notify();
-                }),
-            )
-            .child(content);
+                    TextField::focus(&field, window, cx);
+                }
+            })
+            .child(field.clone());
 
         box_el = if multiline {
             box_el.min_h(r(120.)).px(r(14.)).py(r(10.)).line_height(relative(1.5))
@@ -770,4 +687,15 @@ fn render_chip(
         .on_hover(on_hover)
         .on_click(on_click)
         .child(label)
+}
+
+fn text_input(cx: &mut Context<MindDialog>, make: impl FnOnce(TextField) -> TextField) -> Entity<TextField> {
+    let input = cx.new(|cx| make(TextField::new(cx)).placeholder_color(|t| with_alpha(t.c.faint, 0.8).into()));
+    cx.subscribe(&input, |_, _, event, cx| {
+        if *event == TextFieldEvent::Changed {
+            cx.notify();
+        }
+    })
+    .detach();
+    input
 }

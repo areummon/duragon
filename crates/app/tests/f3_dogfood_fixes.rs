@@ -24,7 +24,7 @@ use duragon_core::events::CoreEvent;
 use duragon_core::model::{AiTask, Author, DrawingState, ThreadKind};
 use duragon_editor::{Origin, Pos, Selection};
 use gpui_kit::{
-    div, point, px, size, AnyWindowHandle, AppContext, Context, Focusable, IntoElement, KeyDownEvent, Keystroke,
+    div, point, px, size, AnyWindowHandle, AppContext, Context, Focusable, IntoElement, Keystroke,
     Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, Pixels, PlatformInput, Point,
     Render, Styled, Window,
 };
@@ -425,56 +425,40 @@ fn addressed_line_flushes_before_ai_and_thread_reply_composer_caret_and_submit()
     // Unfocused: caret must not be visible.
     h.cx.update_window(card_handle, |_, w, _| w.refresh()).unwrap();
     let _ = h.cx.capture_screenshot(card_handle).expect("unfocused card");
-    assert!(!card_view.read_with(&h.cx, |c, _| c.caret_visible()), "unfocused reply box must not show caret");
+    assert!(!card_view.read_with(&h.cx, |c, cx| c.caret_visible(cx)), "unfocused reply box must not show caret");
 
     // Focus the reply composer: caret must become visible.
     h.cx.update_window(card_handle, |_, window, cx| {
-        let fh = card_view.read(cx).focus_handle();
+        let fh = card_view.read(cx).focus_handle(cx);
         window.focus(&fh, cx);
         window.refresh();
     })
     .unwrap();
     let _ = h.cx.capture_screenshot(card_handle).expect("focused card");
-    assert!(card_view.read_with(&h.cx, |c, _| c.caret_visible()), "focused reply box must show caret");
+    assert!(card_view.read_with(&h.cx, |c, cx| c.caret_visible(cx)), "focused reply box must show caret");
 
     // Type a reply with spaces and verify draft updates.
     h.cx.update_window(card_handle, |_, window, cx| {
         for key in ["t", "h", "a", "n", "k", "s", "space", "b", "u", "d"] {
             let mut ks = Keystroke::parse(key).expect("parse keystroke");
-            if key != "space" {
-                ks.key_char = Some(key.to_string());
-            }
-            window.dispatch_event(
-                PlatformInput::KeyDown(KeyDownEvent {
-                    keystroke: ks,
-                    is_held: false,
-                    prefer_character_input: false,
-                }),
-                cx,
-            );
+            ks.key_char = Some(if key == "space" { " ".to_string() } else { key.to_string() });
+            window.dispatch_keystroke(ks, cx);
         }
         window.refresh();
     })
     .unwrap();
-    let draft = card_view.read_with(&h.cx, |c, _| c.draft().to_string());
+    let draft = card_view.read_with(&h.cx, |c, cx| c.draft(cx).to_string());
     assert_eq!(draft, "thanks bud", "reply composer must accept typed characters including space");
 
     // Press Enter -> clears draft and dispatches AiJob::Reply -> fake claude delivers Author::Riddled reply.
     h.cx.update_window(card_handle, |_, window, cx| {
         let enter_ks = Keystroke::parse("enter").expect("parse enter");
-        window.dispatch_event(
-            PlatformInput::KeyDown(KeyDownEvent {
-                keystroke: enter_ks,
-                is_held: false,
-                prefer_character_input: false,
-            }),
-            cx,
-        );
+        window.dispatch_keystroke(enter_ks, cx);
         window.refresh();
     })
     .unwrap();
     h.cx.update_window(card_handle, |_, w, _| w.refresh()).unwrap();
-    assert_eq!(card_view.read_with(&h.cx, |c, _| c.draft().to_string()), "", "Enter must clear reply draft");
+    assert_eq!(card_view.read_with(&h.cx, |c, cx| c.draft(cx).to_string()), "", "Enter must clear reply draft");
 
     let mut reply_landed = false;
     for _ in 0..250 {

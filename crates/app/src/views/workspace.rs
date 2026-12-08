@@ -111,7 +111,7 @@ impl Workspace {
         .detach();
 
         let find_bar = cx.new(|cx| FindBar::new(window, cx));
-        let selection_toolbar = cx.new(SelectionToolbar::new);
+        let selection_toolbar = cx.new(|cx| SelectionToolbar::new(window, cx));
         cx.set_global(ActiveFindBar(find_bar.downgrade()));
         cx.set_global(ActiveToolbar(selection_toolbar.downgrade()));
 
@@ -156,7 +156,7 @@ impl Workspace {
     fn layer_focus(&self, layer: &Layer, cx: &App) -> Option<FocusHandle> {
         use crate::state::Modal;
         match layer {
-            Layer::Modal(Modal::Palette) => Some(self.palette.read(cx).focus_handle()),
+            Layer::Modal(Modal::Palette) => Some(self.palette.read(cx).focus_handle(cx)),
             Layer::Modal(Modal::History) => Some(self.history.read(cx).focus_handle()),
             Layer::Modal(Modal::Customize(_)) => Some(self.customize.read(cx).focus_handle()),
             Layer::Modal(Modal::Mind(_)) => Some(self.mind_dialog.read(cx).focus_handle()),

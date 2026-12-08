@@ -9,14 +9,14 @@ use gpui_kit::*;
 use crate::services::Services;
 use crate::state::{Layer, LayersEvent, Modal, Models};
 use crate::theme::{theme, ThemeState};
+use crate::ui::text_field::{TextField, TextFieldEvent};
 use crate::ui::{self, icon_with_stroke, r, Icon, Stroke};
 use crate::verify::test_id::{TestId, TestIdExt};
 
 const MAX_RESULTS: usize = 8;
 
 pub struct CommandPalette {
-    focus: FocusHandle,
-    query: String,
+    input: Entity<TextField>,
     results: Vec<NoteMeta>,
     index: usize,
     seq: u64,
@@ -25,7 +25,7 @@ pub struct CommandPalette {
 impl CommandPalette {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let models = Models::get(cx).clone();
-        let focus = cx.focus_handle();
+        let input = cx.new(|cx| TextField::new(cx).placeholder("Find a note, or name a new one"));
 
         cx.observe(&models.layers, |_, _, cx| cx.notify()).detach();
         cx.observe(&models.library, |_, _, cx| cx.notify()).detach();
@@ -37,16 +37,26 @@ impl CommandPalette {
             }
         })
         .detach();
+        cx.subscribe_in(&input, window, |this, _, event, window, cx| match event {
+            TextFieldEvent::Changed => {
+                this.index = 0;
+                this.run_search(cx);
+                cx.notify();
+            }
+            TextFieldEvent::Submit { .. } => this.pick_selected(window, cx),
+            TextFieldEvent::Focus | TextFieldEvent::Blur => {}
+        })
+        .detach();
 
-        Self { focus, query: String::new(), results: Vec::new(), index: 0, seq: 0 }
+        Self { input, results: Vec::new(), index: 0, seq: 0 }
     }
 
-    pub fn focus_handle(&self) -> FocusHandle {
-        self.focus.clone()
+    pub fn focus_handle(&self, cx: &App) -> FocusHandle {
+        self.input.read(cx).focus_handle()
     }
 
-    pub fn query(&self) -> &str {
-        &self.query
+    pub fn query<'a>(&self, cx: &'a App) -> &'a str {
+        self.input.read(cx).text()
     }
 
     pub fn results(&self) -> &[NoteMeta] {
@@ -58,40 +68,41 @@ impl CommandPalette {
     }
 
     fn on_open(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.query.clear();
+        self.input.update(cx, |f, cx| f.set_text("", cx));
         self.index = 0;
         // Seed immediately from Library so frame 1 has results even before the async DB query finishes.
         self.results = Models::get(cx).library.read(cx).notes.iter().take(MAX_RESULTS).cloned().collect();
-        window.focus(&self.focus, cx);
+        TextField::focus(&self.input, window, cx);
         self.run_search(cx);
         cx.notify();
     }
 
     /// Programmatically sets the query and triggers a search (used by parity states and tests).
     pub fn set_query(&mut self, query: impl Into<String>, cx: &mut Context<Self>) {
-        self.query = query.into();
+        let query = query.into();
+        self.input.update(cx, |f, cx| f.set_text(&query, cx));
         self.index = 0;
         self.run_search(cx);
         cx.notify();
     }
 
-    fn typed(&self) -> &str {
-        self.query.trim()
+    fn typed(&self, cx: &App) -> String {
+        self.query(cx).trim().to_string()
     }
 
-    fn can_create(&self) -> bool {
-        let typed = self.typed();
-        !typed.is_empty() && !self.results.iter().any(|r| r.title.to_lowercase() == typed.to_lowercase())
+    fn can_create(&self, cx: &App) -> bool {
+        let typed = self.typed(cx).to_lowercase();
+        !typed.is_empty() && !self.results.iter().any(|r| r.title.to_lowercase() == typed)
     }
 
-    fn count(&self) -> usize {
-        self.results.len() + usize::from(self.can_create())
+    fn count(&self, cx: &App) -> usize {
+        self.results.len() + usize::from(self.can_create(cx))
     }
 
     fn run_search(&mut self, cx: &mut Context<Self>) {
         self.seq = self.seq.wrapping_add(1);
         let mine = self.seq;
-        let q = self.query.clone();
+        let q = self.query(cx).to_string();
         let task = Services::query(cx, move |s| s.db.search_notes(&q));
         cx.spawn(async move |this, cx| {
             if let Ok(mut found) = task.await {
@@ -117,8 +128,8 @@ impl CommandPalette {
     pub fn pick(&mut self, idx: usize, window: &mut Window, cx: &mut Context<Self>) {
         let action = if let Some(note) = self.results.get(idx) {
             Some(Ok(note.id.clone()))
-        } else if self.can_create() && idx == self.results.len() {
-            Some(Err(self.typed().to_string()))
+        } else if self.can_create(cx) && idx == self.results.len() {
+            Some(Err(self.typed(cx)))
         } else {
             None
         };
@@ -131,55 +142,31 @@ impl CommandPalette {
     }
 
     pub fn pick_selected(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.count() > 0 {
+        if self.count(cx) > 0 {
             self.pick(self.index, window, cx);
         }
     }
 
+    /// Up and Down step through the list before the field sees them (`onkeydown` with `preventDefault`).
+    fn on_capture_key(&mut self, e: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
+        let count = self.count(cx);
+        let m = e.keystroke.modifiers;
+        if count == 0 || m.control || m.platform || m.alt || m.shift {
+            return;
+        }
+        match e.keystroke.key.as_str() {
+            "down" => self.index = (self.index + 1) % count,
+            "up" => self.index = (self.index + count - 1) % count,
+            _ => return,
+        }
+        cx.stop_propagation();
+        cx.notify();
+    }
+
     fn on_key_down(&mut self, e: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
-        let k = &e.keystroke;
-        let count = self.count();
-        match k.key.as_str() {
-            "down" | "arrowdown" if count > 0 => {
-                self.index = (self.index + 1) % count;
-                cx.stop_propagation();
-                cx.notify();
-            }
-            "up" | "arrowup" if count > 0 => {
-                self.index = (self.index + count - 1) % count;
-                cx.stop_propagation();
-                cx.notify();
-            }
-            "enter" | "return" => {
-                cx.stop_propagation();
-                if count > 0 {
-                    self.pick(self.index, window, cx);
-                }
-            }
-            "backspace" => {
-                if self.query.pop().is_some() {
-                    self.index = 0;
-                    self.run_search(cx);
-                    cx.notify();
-                }
-                cx.stop_propagation();
-            }
-            "escape" => {
-                self.close(window, cx);
-                cx.stop_propagation();
-            }
-            _ if !k.modifiers.control && !k.modifiers.platform && !k.modifiers.alt => {
-                if let Some(ref ch) = k.key_char {
-                    if !ch.is_empty() && ch.chars().all(|c| !c.is_control()) {
-                        self.query.push_str(ch);
-                        self.index = 0;
-                        self.run_search(cx);
-                        cx.stop_propagation();
-                        cx.notify();
-                    }
-                }
-            }
-            _ => {}
+        if e.keystroke.key == "escape" {
+            self.close(window, cx);
+            cx.stop_propagation();
         }
     }
 }
@@ -196,11 +183,12 @@ impl Render for CommandPalette {
         let vh = f32::from(viewport.height);
         let box_w = 560.0f32.min(vw - 32.0).max(240.0);
 
-        let typed = self.typed().to_string();
-        let can_create = self.can_create();
-        let count = self.count();
+        let typed = self.typed(cx);
+        let can_create = self.can_create(cx);
+        let count = self.count(cx);
         let active = self.index.min(count.saturating_sub(1));
 
+        let field = self.input.clone();
         let input = div()
             .test_id(TestId::PaletteInput)
             .w_full()
@@ -210,15 +198,14 @@ impl Render for CommandPalette {
             .items_center()
             .text_size(px(16.))
             .line_height(relative(1.3))
-            .child(if self.query.is_empty() {
-                div().text_color(t.c.faint).child("Find a note, or name a new one")
-            } else {
-                div().text_color(t.c.ink).child(self.query.clone())
-            });
+            .text_color(t.c.ink)
+            .cursor_text()
+            .on_mouse_down(MouseButton::Left, move |_, window, cx| TextField::focus(&field, window, cx))
+            .child(self.input.clone());
 
         let mut box_el = div()
             .test_id(TestId::PaletteBox)
-            .track_focus(&self.focus)
+            .capture_key_down(cx.listener(Self::on_capture_key))
             .on_key_down(cx.listener(Self::on_key_down))
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .w(px(box_w))

@@ -15,6 +15,7 @@ use crate::effects;
 use crate::motion::{presence, tokens, transition_visual, Enter, Visual, VisualExt};
 use crate::state::{AppAction, CustomizePage, Layer, Modal, Models, SidebarMode};
 use crate::theme::{theme, with_alpha, TextColor, Theme, ThemeState};
+use crate::ui::text_field::{TextField, TextFieldEvent};
 use crate::ui::{self, icon_with_stroke, r, Icon, Stroke};
 use crate::verify::test_id::{TestId, TestIdExt};
 
@@ -46,12 +47,11 @@ struct FolderMenuState {
     prev_focus: Option<FocusHandle>,
 }
 
-#[derive(Clone, Debug)]
 struct EditingFolder {
     /// `None` when creating a new folder; `Some(id)` when renaming an existing folder.
     id: Option<String>,
-    name: String,
-    focus: FocusHandle,
+    input: Entity<TextField>,
+    _events: Subscription,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -424,9 +424,19 @@ impl Sidebar {
     }
 
     fn start_editing(&mut self, id: Option<String>, name: String, window: &mut Window, cx: &mut Context<Self>) {
-        let focus = cx.focus_handle();
-        window.focus(&focus, cx);
-        self.editing = Some(EditingFolder { id, name, focus });
+        let placeholder = if id.is_none() { "Folder name" } else { "" };
+        let input = cx.new(|cx| {
+            let mut f = TextField::new(cx).placeholder(placeholder);
+            f.set_text(&name, cx);
+            f
+        });
+        let events = cx.subscribe(&input, |this, _, event, cx| match event {
+            TextFieldEvent::Submit { .. } | TextFieldEvent::Blur => this.commit_editing(cx),
+            TextFieldEvent::Changed => cx.notify(),
+            TextFieldEvent::Focus => {}
+        });
+        TextField::focus(&input, window, cx);
+        self.editing = Some(EditingFolder { id, input, _events: events });
         cx.notify();
     }
 
@@ -434,7 +444,7 @@ impl Sidebar {
         let Some(edit) = self.editing.take() else {
             return;
         };
-        let trimmed = edit.name.trim().to_string();
+        let trimmed = edit.input.read(cx).text().trim().to_string();
         match edit.id {
             Some(id) => {
                 if !trimmed.is_empty() {
@@ -450,10 +460,8 @@ impl Sidebar {
     }
 
     fn render_inline_folder_input(&self, edit: &EditingFolder, t: &Theme, cx: &mut Context<Self>) -> Stateful<Div> {
-        let placeholder = edit.id.is_none() && edit.name.is_empty();
         div()
             .id("sidebar-folder-input")
-            .track_focus(&edit.focus)
             .flex_1()
             .min_w_0()
             .h(px(24.))
@@ -465,35 +473,15 @@ impl Sidebar {
             .border_color(t.c.riddle_line)
             .rounded(px(6.))
             .text_size(px(14.))
-            .text_color(if placeholder { t.c.faint } else { t.c.ink })
+            .text_color(t.c.ink)
             .on_key_down(cx.listener(|this, e: &KeyDownEvent, _, cx| {
-                let key = e.keystroke.key.as_str();
-                if key == "enter" {
-                    cx.stop_propagation();
-                    this.commit_editing(cx);
-                } else if key == "escape" {
+                if e.keystroke.key == "escape" {
                     cx.stop_propagation();
                     this.editing = None;
                     cx.notify();
-                } else if key == "backspace" {
-                    cx.stop_propagation();
-                    if let Some(ref mut ed) = this.editing {
-                        ed.name.pop();
-                        cx.notify();
-                    }
-                } else if !e.keystroke.modifiers.control && !e.keystroke.modifiers.platform && !e.keystroke.modifiers.alt {
-                    if let Some(ref ch) = e.keystroke.key_char {
-                        if !ch.chars().any(char::is_control) {
-                            cx.stop_propagation();
-                            if let Some(ref mut ed) = this.editing {
-                                ed.name.push_str(ch);
-                                cx.notify();
-                            }
-                        }
-                    }
                 }
             }))
-            .child(if placeholder { "Folder name".to_string() } else { edit.name.clone() })
+            .child(edit.input.clone())
     }
 
     fn render_action_row(

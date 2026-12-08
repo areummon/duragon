@@ -9,13 +9,15 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use duragon_core::model::{Author, DrawingState, Symbol, ThreadStatus};
+use duragon_core::model::{Author, DrawingState, Symbol, ThreadStatus, SUMMARY_MAX_CHARS};
+use futures::future::{FutureExt, Shared};
 use gpui_kit::*;
 
 use crate::effects;
 use crate::motion::{tokens, transition_visual, Visual};
 use crate::state::{Layer, LayersEvent, Modal, Models};
 use crate::theme::{theme, ThemeState};
+use crate::ui::text_field::{EnterKey, TextField, TextFieldEvent};
 use crate::ui::{icon_with_stroke, r, Icon, Stroke};
 use crate::verify::test_id::{TestId, TestIdExt};
 
@@ -37,9 +39,14 @@ pub struct ChatPanel {
     scroll: ScrollHandle,
     copied_until: Option<Instant>,
     summary_open: bool,
-    summary_focused: bool,
-    summary_draft: String,
+    summary: Entity<TextField>,
+    /// The stored summary the field is an edit of. A fold that lands meanwhile makes the save fail instead of being lost.
     summary_base: String,
+    /// The stored summary the field last showed; the field follows the store only when that changes.
+    summary_seen: String,
+    summary_timer: Option<Task<()>>,
+    /// The last queued save. Saves run one at a time, so each is based on the text the one before it stored.
+    summary_saving: Option<Shared<Task<()>>>,
     last_msg_count: usize,
     last_waiting: bool,
     observed_chat: Option<(EntityId, Subscription)>,
@@ -54,7 +61,27 @@ impl ChatPanel {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let models = Models::get(cx).clone();
         let composer = cx.new(ChatComposer::new);
-        let composer_focus = composer.read(cx).focus.clone();
+        let composer_focus = composer.read(cx).input.read(cx).focus_handle();
+        let summary = cx.new(|cx| TextField::new(cx).multi_line(EnterKey::Newline).max_len(SUMMARY_MAX_CHARS));
+        cx.subscribe_in(&summary, window, |this, _, event, _, cx| match event {
+            TextFieldEvent::Focus => {
+                this.summary_base = Self::stored_summary(cx);
+                cx.notify();
+            }
+            TextFieldEvent::Changed => {
+                this.summary_timer = Some(cx.spawn(async move |this, cx| {
+                    cx.background_executor().timer(Duration::from_millis(300)).await;
+                    let _ = this.update(cx, |p, cx| p.save_summary(cx));
+                }));
+            }
+            TextFieldEvent::Blur => {
+                this.summary_timer = None;
+                this.save_summary(cx);
+                cx.notify();
+            }
+            TextFieldEvent::Submit { .. } => {}
+        })
+        .detach();
         cx.subscribe_in(&composer, window, |this, _, event: &ComposerEvent, window, cx| match event {
             ComposerEvent::Submit => this.submit(None, window, cx),
         })
@@ -79,9 +106,11 @@ impl ChatPanel {
             scroll: ScrollHandle::new(),
             copied_until: None,
             summary_open: false,
-            summary_focused: false,
-            summary_draft: String::new(),
+            summary,
             summary_base: String::new(),
+            summary_seen: String::new(),
+            summary_timer: None,
+            summary_saving: None,
             last_msg_count: 0,
             last_waiting: false,
             observed_chat: None,
@@ -96,11 +125,22 @@ impl ChatPanel {
     }
 
     pub fn draft(&self, cx: &App) -> String {
-        self.composer.read(cx).draft.clone()
+        self.composer.read(cx).input.read(cx).text().to_string()
     }
 
     pub fn set_draft(&mut self, text: impl Into<String>, cx: &mut Context<Self>) {
-        self.composer.update(cx, |c, cx| c.set_draft(text, cx));
+        let text = text.into();
+        self.composer.update(cx, |c, cx| c.input.update(cx, |f, cx| f.set_text(&text, cx)));
+    }
+
+    /// The EarlierInChat field, for tests and parity states.
+    pub fn summary_field(&self) -> Entity<TextField> {
+        self.summary.clone()
+    }
+
+    pub fn set_summary_open(&mut self, open: bool, cx: &mut Context<Self>) {
+        self.summary_open = open;
+        cx.notify();
     }
 
     /// Pins the step shown for drawings rendered inside chat messages (used by parity states).
@@ -149,7 +189,7 @@ impl ChatPanel {
     /// Sends `text`, or the draft when `None`. Either way the draft is spent, so a suggestion chip clears
     /// whatever was half typed.
     pub fn submit(&mut self, text: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
-        let drafted = self.composer.update(cx, |c, cx| c.take_draft(cx));
+        let drafted = self.composer.update(cx, |c, cx| c.input.update(cx, |f, cx| f.take_text(cx)));
         let trimmed = text.unwrap_or(drafted).trim().to_string();
         if trimmed.is_empty() {
             return;
@@ -195,32 +235,42 @@ impl ChatPanel {
         });
     }
 
-    fn commit_summary(&mut self, cx: &mut Context<Self>) {
-        self.summary_focused = false;
-        let text = self.summary_draft.clone();
-        let base = self.summary_base.clone();
-        if text == base {
-            cx.notify();
-            return;
-        }
-        let Some(chat) = Models::get(cx).session.read(cx).scope().map(|s| s.chat.clone()) else {
-            return;
-        };
-        let task = chat.update(cx, |c, cx| c.save_summary(base, text.clone(), cx));
-        cx.spawn(async move |this, cx| {
-            let saved = task.await;
-            let _ = this.update(cx, |panel, cx| {
+    fn active_chat(cx: &App) -> Option<Entity<crate::state::chat::Chat>> {
+        Models::get(cx).session.read(cx).scope().map(|s| s.chat.clone())
+    }
+
+    fn stored_summary(cx: &App) -> String {
+        Self::active_chat(cx).map(|c| c.read(cx).summary().to_string()).unwrap_or_default()
+    }
+
+    /// Queues a save of the field's text behind the one before it (`EarlierInChat.svelte` `save`).
+    /// A save the core refuses because the summary moved on reloads the stored one.
+    fn save_summary(&mut self, cx: &mut Context<Self>) {
+        let Some(chat) = Self::active_chat(cx) else { return };
+        let text = self.summary.read(cx).text().to_string();
+        let before = self.summary_saving.take();
+        let task = cx.spawn(async move |this, cx| {
+            if let Some(before) = before {
+                before.await;
+            }
+            let Ok(Some(save)) = this.update(cx, |p, cx| {
+                (text != p.summary_base).then(|| chat.update(cx, |c, cx| c.save_summary(p.summary_base.clone(), text.clone(), cx)))
+            }) else {
+                return;
+            };
+            let saved = save.await;
+            let _ = this.update(cx, |p, cx| {
                 if saved {
-                    panel.summary_base = text;
-                } else if let Some(c) = Models::get(cx).session.read(cx).scope().map(|s| s.chat.clone()) {
-                    let latest = c.read(cx).summary().to_string();
-                    panel.summary_draft = latest.clone();
-                    panel.summary_base = latest;
+                    p.summary_base = text;
+                } else {
+                    let latest = chat.read(cx).summary().to_string();
+                    p.summary.update(cx, |f, cx| f.set_text(&latest, cx));
+                    p.summary_base = latest;
                 }
                 cx.notify();
             });
-        })
-        .detach();
+        });
+        self.summary_saving = Some(task.shared());
     }
 }
 
@@ -241,7 +291,6 @@ impl Render for ChatPanel {
                 (chat.entity_id(), sub)
             });
             self.summary_open = false;
-            self.summary_focused = false;
         }
         let active_threads = scope.as_ref().map(|s| s.threads.clone());
         let active_threads_id = active_threads.as_ref().map(Entity::entity_id);
@@ -292,9 +341,12 @@ impl Render for ChatPanel {
             None => (Arc::new(Vec::new()), String::new(), false, false),
         };
 
-        if !self.summary_focused && self.summary_draft != summary {
-            self.summary_draft = summary.clone();
-            self.summary_base = summary.clone();
+        let summary_focused = self.summary.read(cx).is_focused(window);
+        if self.summary_seen != summary {
+            self.summary_seen = summary.clone();
+            if !summary_focused {
+                self.summary.update(cx, |f, cx| f.set_text(&summary, cx));
+            }
         }
 
         // Scroll to bottom when a new message lands or waiting toggles.
@@ -440,7 +492,7 @@ impl Render for ChatPanel {
             .gap(px(26.));
 
         // EarlierInChat disclosure when summary exists
-        if !summary.is_empty() || self.summary_focused {
+        if !summary.is_empty() || summary_focused {
             let mut earlier = div().flex().flex_col().gap(px(8.)).mb(px(-6.));
             let chev_rot = if self.summary_open { std::f32::consts::FRAC_PI_2 } else { 0.0 };
             earlier = earlier.child(
@@ -457,8 +509,8 @@ impl Render for ChatPanel {
                     .cursor(crate::cursors::hand())
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.summary_open = !this.summary_open;
-                        if !this.summary_open && this.summary_focused {
-                            this.commit_summary(cx);
+                        if !this.summary_open && this.summary_timer.take().is_some() {
+                            this.save_summary(cx);
                         }
                         cx.notify();
                     }))
@@ -486,11 +538,16 @@ impl Render for ChatPanel {
                             .py(px(12.))
                             .rounded(px(12.))
                             .border_1()
-                            .border_color(if self.summary_focused { t.c.faint } else { t.c.rule })
+                            .border_color(if summary_focused { t.c.faint } else { t.c.rule })
                             .text_size(px(14.))
                             .line_height(relative(1.55))
                             .text_color(t.c.ink)
-                            .child(self.summary_draft.clone()),
+                            .cursor_text()
+                            .on_mouse_down(MouseButton::Left, cx.listener(|this, _, window, cx| {
+                                TextField::focus(&this.summary, window, cx);
+                                this.summary.update(cx, |f, cx| f.move_to_end(cx));
+                            }))
+                            .child(self.summary.clone()),
                     );
             }
             body = body.child(earlier);
@@ -706,93 +763,28 @@ pub enum ComposerEvent {
 
 impl EventEmitter<ComposerEvent> for ChatComposer {}
 
-/// The chat input row. Owns the draft and the caret blink so a blink repaints only this row, not the
-/// message list.
+/// The chat input row: the field and its Send button, which follows whether there is anything to send.
 pub struct ChatComposer {
-    focus: FocusHandle,
-    caret: crate::ui::CaretBlink,
-    draft: String,
+    input: Entity<TextField>,
 }
 
 impl ChatComposer {
     fn new(cx: &mut Context<Self>) -> Self {
-        Self {
-            focus: cx.focus_handle(),
-            caret: crate::ui::CaretBlink::default(),
-            draft: String::new(),
-        }
-    }
-
-    fn set_draft(&mut self, text: impl Into<String>, cx: &mut Context<Self>) {
-        self.draft = text.into();
-        cx.notify();
-    }
-
-    fn take_draft(&mut self, cx: &mut Context<Self>) -> String {
-        cx.notify();
-        std::mem::take(&mut self.draft)
-    }
-
-    fn on_key_down(&mut self, e: &KeyDownEvent, _window: &mut Window, cx: &mut Context<Self>) {
-        let k = &e.keystroke;
-        let mod_key = k.modifiers.control || k.modifiers.platform;
-        if k.key.eq_ignore_ascii_case("escape") {
-            return;
-        }
-        if matches!(k.key.as_str(), "enter" | "return") {
-            cx.stop_propagation();
-            if k.modifiers.shift {
-                self.draft.push('\n');
-                cx.notify();
-            } else {
-                cx.emit(ComposerEvent::Submit);
-            }
-            return;
-        }
-        if k.key == "backspace" {
-            cx.stop_propagation();
-            self.draft.pop();
-            self.caret.reset(cx, |this| &mut this.caret);
-            cx.notify();
-            return;
-        }
-        if mod_key && k.key.eq_ignore_ascii_case("v") {
-            cx.stop_propagation();
-            if let Some(item) = cx.read_from_clipboard() {
-                if let Some(txt) = item.text() {
-                    self.draft.push_str(&txt);
-                    self.caret.reset(cx, |this| &mut this.caret);
-                    cx.notify();
-                }
-            }
-            return;
-        }
-        if !mod_key && !k.modifiers.alt {
-            if let Some(ch) = &k.key_char {
-                if !ch.is_empty() && !ch.chars().all(|c| c.is_control()) {
-                    cx.stop_propagation();
-                    self.draft.push_str(ch);
-                    self.caret.reset(cx, |this| &mut this.caret);
-                    cx.notify();
-                    return;
-                }
-            }
-            if k.key == "space" {
-                cx.stop_propagation();
-                self.draft.push(' ');
-                self.caret.reset(cx, |this| &mut this.caret);
-                cx.notify();
-            }
-        }
+        let input = cx.new(|cx| TextField::new(cx).placeholder("Ask about this note…"));
+        cx.subscribe(&input, |_, _, event, cx| match event {
+            TextFieldEvent::Changed => cx.notify(),
+            TextFieldEvent::Submit { .. } => cx.emit(ComposerEvent::Submit),
+            TextFieldEvent::Focus | TextFieldEvent::Blur => {}
+        })
+        .detach();
+        Self { input }
     }
 }
 
 impl Render for ChatComposer {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = theme(cx);
-        let can_send = !self.draft.trim().is_empty();
-        let focused = self.focus.is_focused(window);
-        self.caret.sync(focused, t.reduced_motion, cx, |this| &mut this.caret);
+        let can_send = !self.input.read(cx).text().trim().is_empty();
         let mut send_btn = div()
             .test_id(TestId::ChatSend)
             .flex_none()
@@ -812,36 +804,22 @@ impl Render for ChatComposer {
             send_btn = send_btn.opacity(0.3);
         }
 
+        let field = self.input.clone();
         let input = div()
             .test_id(TestId::ChatInput)
-            .track_focus(&self.focus)
             .flex_1()
             .min_w_0()
             .py(px(6.))
             .font_family(t.font.sans)
             .text_size(px(15.))
             .line_height(relative(1.3))
+            .text_color(t.c.ink)
             .cursor_text()
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(|this, _, window, cx| {
-                    cx.stop_propagation();
-                    window.focus(&this.focus, cx);
-                    this.caret.reset(cx, |p| &mut p.caret);
-                    cx.notify();
-                }),
-            )
-            .on_key_down(cx.listener(Self::on_key_down))
-            .child(crate::ui::composer_content(
-                &self.draft,
-                "Ask about this note…",
-                focused,
-                self.caret.visible(),
-                18.0,
-                t.c.ink,
-                t.c.ink,
-                Hsla::from(t.c.faint),
-            ));
+            .on_mouse_down(MouseButton::Left, move |_, window, cx| {
+                cx.stop_propagation();
+                TextField::focus(&field, window, cx);
+            })
+            .child(self.input.clone());
 
         div()
             .flex()

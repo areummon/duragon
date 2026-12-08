@@ -349,14 +349,7 @@ fn inline_answer_reply_enter_and_backspace_submit_without_editing_note() {
             if key.len() == 1 {
                 ks.key_char = Some(key.to_string());
             }
-            window.dispatch_event(
-                gpui_kit::PlatformInput::KeyDown(gpui_kit::KeyDownEvent {
-                    keystroke: ks,
-                    is_held: false,
-                    prefer_character_input: false,
-                }),
-                cx,
-            );
+            window.dispatch_keystroke(ks, cx);
         }
         window.refresh();
     })

@@ -3,7 +3,8 @@ use duragon_core::model::Settings;
 use gpui_kit::*;
 
 use crate::state::Models;
-use crate::theme::{with_alpha, Theme};
+use crate::theme::Theme;
+use crate::ui::text_field::TextField;
 use crate::ui::{self, r};
 
 use super::CustomizeDialog;
@@ -12,15 +13,11 @@ pub const ABOUT_LIMIT: usize = 700;
 
 pub fn render(
     s: &Settings,
-    draft: Option<&str>,
-    focused: bool,
+    about: &Entity<TextField>,
     t: &Theme,
     window: &mut Window,
     cx: &mut Context<CustomizeDialog>,
 ) -> AnyElement {
-    let text = draft.unwrap_or(&s.about_you);
-    let len = text.chars().count();
-
     let learn_card = div()
         .mt(r(22.))
         .px(r(16.))
@@ -62,14 +59,9 @@ pub fn render(
             }
         }));
 
-    let body = if text.is_empty() {
-        div()
-            .text_color(with_alpha(t.c.faint, 0.8))
-            .child("Nothing yet. Write what Duragon should know: what you do, what you’re working toward, how you like feedback.")
-    } else {
-        div().text_color(t.c.ink).child(text.to_string())
-    };
-
+    let focused = about.read(cx).is_focused(window);
+    let len = about.read(cx).text().chars().count();
+    let field = about.clone();
     let textarea = div()
         .id("about-textarea")
         .mt(r(12.))
@@ -82,15 +74,13 @@ pub fn render(
         .rounded(r(12.))
         .text_size(r(14.5))
         .line_height(relative(1.6))
+        .text_color(t.c.ink)
         .cursor_text()
-        .on_mouse_down(
-            MouseButton::Left,
-            cx.listener(|this, _, window, cx| {
-                this.focus_about(window, cx);
-                cx.stop_propagation();
-            }),
-        )
-        .child(body);
+        .on_mouse_down(MouseButton::Left, move |_, window, cx| {
+            cx.stop_propagation();
+            TextField::focus(&field, window, cx);
+        })
+        .child(about.clone());
 
     div()
         .flex()

@@ -8,6 +8,7 @@ use gpui_kit::*;
 use crate::motion::{presence, Enter, VisualExt};
 use crate::state::{Layer, LayersEvent, Models};
 use crate::theme::{theme, ThemeState};
+use crate::ui::text_field::{TextField, TextFieldEvent};
 use crate::ui::{icon_with_stroke, r, shadows, Icon, Stroke};
 
 /// Global handle to the active `FindBar` so `Mod+F` while already open refocuses and selects it.
@@ -16,23 +17,21 @@ pub struct ActiveFindBar(pub WeakEntity<FindBar>);
 impl Global for ActiveFindBar {}
 
 pub struct FindBar {
-    focus: FocusHandle,
-    query: String,
-    selected_all: bool,
+    input: Entity<TextField>,
     /// Set by Enter in Vim mode: the close that follows keeps the editor's matches highlighted (`confirmFind`).
     confirmed: bool,
 }
 
 impl Focusable for FindBar {
-    fn focus_handle(&self, _cx: &App) -> FocusHandle {
-        self.focus.clone()
+    fn focus_handle(&self, cx: &App) -> FocusHandle {
+        self.input.read(cx).focus_handle()
     }
 }
 
 impl FindBar {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let models = Models::get(cx).clone();
-        let focus = cx.focus_handle();
+        let input = cx.new(|cx| TextField::new(cx).placeholder("Find in note\u{2026}"));
 
         cx.observe(&models.layers, |_, _, cx| cx.notify()).detach();
         cx.observe(&models.session, |_, _, cx| cx.notify()).detach();
@@ -44,30 +43,40 @@ impl FindBar {
             _ => {}
         })
         .detach();
+        cx.subscribe_in(&input, window, |this, _, event, window, cx| match event {
+            TextFieldEvent::Changed => this.query_changed(cx),
+            TextFieldEvent::Submit { shift } => this.submit(*shift, window, cx),
+            TextFieldEvent::Focus | TextFieldEvent::Blur => cx.notify(),
+        })
+        .detach();
 
-        Self { focus, query: String::new(), selected_all: false, confirmed: false }
+        Self { input, confirmed: false }
     }
 
-    pub fn query(&self) -> &str {
-        &self.query
+    pub fn query<'a>(&self, cx: &'a App) -> &'a str {
+        self.input.read(cx).text()
+    }
+
+    fn query_changed(&mut self, cx: &mut Context<Self>) {
+        let q = self.query(cx).to_string();
+        if let Some(editor) = active_editor(cx) {
+            editor.update(cx, |e, cx| e.set_find_query(&q, cx));
+        }
+        cx.notify();
     }
 
     /// Re-focuses and selects the input (e.g. when `Mod+F` is pressed while already open).
     pub fn refocus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        window.focus(&self.focus, cx);
-        self.selected_all = !self.query.is_empty();
+        TextField::focus(&self.input, window, cx);
+        self.input.update(cx, |f, cx| f.select_all(cx));
         cx.notify();
     }
 
     /// Programmatically sets the find query (used by parity states and integration tests).
     pub fn set_query(&mut self, q: impl Into<String>, cx: &mut Context<Self>) {
-        self.query = q.into();
-        self.selected_all = false;
-        let q_clone = self.query.clone();
-        if let Some(editor) = active_editor(cx) {
-            editor.update(cx, |e, cx| e.set_find_query(&q_clone, cx));
-        }
-        cx.notify();
+        let q = q.into();
+        self.input.update(cx, |f, cx| f.set_text(&q, cx));
+        self.query_changed(cx);
     }
 
     pub fn step(&mut self, forward: bool, cx: &mut Context<Self>) {
@@ -79,7 +88,7 @@ impl FindBar {
 
     /// Vim `/` while the bar is already open: start over with an empty query and the input focused.
     pub fn reset_blank(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.query.clear();
+        self.input.update(cx, |f, cx| f.set_text("", cx));
         self.refocus(window, cx);
     }
 
@@ -112,16 +121,13 @@ impl FindBar {
                 e.open_find(cx);
                 e.find_state().query.clone()
             });
-            self.query = seeded;
+            self.input.update(cx, |f, cx| f.set_text(&seeded, cx));
         }
-        self.selected_all = !self.query.is_empty();
-        window.focus(&self.focus, cx);
-        cx.notify();
+        self.refocus(window, cx);
     }
 
     fn on_close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.query.clear();
-        self.selected_all = false;
+        self.input.update(cx, |f, cx| f.set_text("", cx));
         let keep_highlights = std::mem::take(&mut self.confirmed);
         if let Some(editor) = active_editor(cx) {
             let fh = editor.focus_handle(cx);
@@ -134,74 +140,9 @@ impl FindBar {
     }
 
     fn on_key_down(&mut self, e: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
-        let key = e.keystroke.key.as_str();
-        let mods = e.keystroke.modifiers;
-        let mod_key = mods.control || mods.platform;
-
-        if key.eq_ignore_ascii_case("escape") {
+        if e.keystroke.key == "escape" {
             cx.stop_propagation();
             self.close(window, cx);
-            return;
-        }
-        if key.eq_ignore_ascii_case("enter") || key.eq_ignore_ascii_case("return") {
-            cx.stop_propagation();
-            self.submit(mods.shift, window, cx);
-            return;
-        }
-        if mod_key && key.eq_ignore_ascii_case("a") {
-            cx.stop_propagation();
-            self.selected_all = !self.query.is_empty();
-            cx.notify();
-            return;
-        }
-        if mod_key && key.eq_ignore_ascii_case("v") {
-            cx.stop_propagation();
-            if let Some(text) = cx.read_from_clipboard().and_then(|c| c.text()) {
-                let single = text.lines().next().unwrap_or("");
-                if self.selected_all {
-                    self.query.clear();
-                    self.selected_all = false;
-                }
-                self.query.push_str(single);
-                let q = self.query.clone();
-                if let Some(ed) = active_editor(cx) {
-                    ed.update(cx, |e, cx| e.set_find_query(&q, cx));
-                }
-                cx.notify();
-            }
-            return;
-        }
-        if key.eq_ignore_ascii_case("backspace") {
-            cx.stop_propagation();
-            if self.selected_all {
-                self.query.clear();
-                self.selected_all = false;
-            } else {
-                self.query.pop();
-            }
-            let q = self.query.clone();
-            if let Some(ed) = active_editor(cx) {
-                ed.update(cx, |e, cx| e.set_find_query(&q, cx));
-            }
-            cx.notify();
-            return;
-        }
-        if !mod_key && !mods.alt {
-            if let Some(ch) = &e.keystroke.key_char {
-                if !ch.is_empty() && !ch.chars().all(char::is_control) {
-                    cx.stop_propagation();
-                    if self.selected_all {
-                        self.query.clear();
-                        self.selected_all = false;
-                    }
-                    self.query.push_str(ch);
-                    let q = self.query.clone();
-                    if let Some(ed) = active_editor(cx) {
-                        ed.update(cx, |e, cx| e.set_find_query(&q, cx));
-                    }
-                    cx.notify();
-                }
-            }
         }
     }
 }
@@ -218,14 +159,14 @@ impl Render for FindBar {
         };
 
         let t = theme(cx);
-        let focused = self.focus.is_focused(window);
+        let focused = self.input.read(cx).is_focused(window);
         let (match_count, match_idx) = active_editor(cx)
             .map(|ed| {
                 let f = ed.read(cx).find_state();
                 (f.matches.len(), f.index)
             })
             .unwrap_or((0, None));
-        let has_query = !self.query.is_empty();
+        let has_query = !self.query(cx).is_empty();
         let count_label = if match_count > 0 {
             format!("{} / {}", match_idx.unwrap_or(0) + 1, match_count)
         } else {
@@ -264,27 +205,15 @@ impl Render for FindBar {
             .overflow_hidden()
             .text_size(px(13.5))
             .line_height(relative(1.3))
-            .child(if self.query.is_empty() {
-                div().text_color(t.c.faint).whitespace_nowrap().child("Find in note\u{2026}")
-            } else if self.selected_all {
-                div()
-                    .px(px(1.))
-                    .rounded(px(2.))
-                    .bg(t.mix.selection)
-                    .text_color(t.c.ink)
-                    .whitespace_nowrap()
-                    .child(self.query.clone())
-            } else {
-                div().text_color(t.c.ink).whitespace_nowrap().child(self.query.clone())
-            });
+            .text_color(t.c.ink)
+            .child(self.input.clone());
 
         let mut bar = div()
             .id("find-bar")
-            .track_focus(&self.focus)
             .on_key_down(cx.listener(Self::on_key_down))
             .on_mouse_down(MouseButton::Left, cx.listener(|this, _, window, cx| {
                 cx.stop_propagation();
-                window.focus(&this.focus, cx);
+                TextField::focus(&this.input, window, cx);
             }))
             .on_scroll(|_, _, cx| cx.stop_propagation())
             .flex()

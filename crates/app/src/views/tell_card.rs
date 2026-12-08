@@ -8,20 +8,30 @@ use gpui_kit::*;
 use crate::motion::tokens;
 use crate::state::{Layer, LayersEvent, Models};
 use crate::theme::{theme, with_alpha, Theme, ThemeState};
+use crate::ui::text_field::{EnterKey, TextField, TextFieldEvent};
 use crate::ui::{self, icon_with_stroke, r, Icon, Stroke};
 use crate::verify::test_id::{TestId, TestIdExt};
 
 pub struct TellCard {
-    focus: FocusHandle,
-    caret: ui::CaretBlink,
-    draft: String,
+    brief: Entity<TextField>,
     note_id: Option<String>,
 }
 
 impl TellCard {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let models = Models::get(cx).clone();
-        let focus = cx.focus_handle();
+        let brief = cx.new(|cx| {
+            TextField::new(cx)
+                .multi_line(EnterKey::Newline)
+                .placeholder("Prep for a system design interview. Be tough on hand-waving.")
+                .placeholder_color(|t| with_alpha(t.c.faint, 0.8).into())
+        });
+        cx.subscribe(&brief, |_, _, event, cx| {
+            if *event == TextFieldEvent::Changed {
+                cx.notify();
+            }
+        })
+        .detach();
 
         cx.observe(&models.layers, |_, _, cx| cx.notify()).detach();
         cx.observe(&models.session, |_, _, cx| cx.notify()).detach();
@@ -35,19 +45,20 @@ impl TellCard {
         })
         .detach();
 
-        Self { focus, caret: ui::CaretBlink::default(), draft: String::new(), note_id: None }
+        Self { brief, note_id: None }
     }
 
-    pub fn focus_handle(&self) -> FocusHandle {
-        self.focus.clone()
+    pub fn focus_handle(&self, cx: &App) -> FocusHandle {
+        self.brief.read(cx).focus_handle()
     }
 
-    pub fn draft(&self) -> &str {
-        &self.draft
+    pub fn draft<'a>(&self, cx: &'a App) -> &'a str {
+        self.brief.read(cx).text()
     }
 
     pub fn set_draft(&mut self, text: impl Into<String>, cx: &mut Context<Self>) {
-        self.draft = text.into();
+        let text = text.into();
+        self.brief.update(cx, |f, cx| f.set_text(&text, cx));
         cx.notify();
     }
 
@@ -61,8 +72,8 @@ impl TellCard {
             None => (None, String::new()),
         };
         self.note_id = id;
-        self.draft = brief;
-        window.focus(&self.focus, cx);
+        self.brief.update(cx, |f, cx| f.set_text(&brief, cx));
+        TextField::focus(&self.brief, window, cx);
         cx.notify();
     }
 
@@ -82,7 +93,7 @@ impl TellCard {
     }
 
     pub fn save(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let trimmed = self.draft.trim().to_string();
+        let trimmed = self.draft(cx).trim().to_string();
         let patch = NoteMetaPatch { brief: Some(trimmed), ..Default::default() };
         let models = Models::get(cx).clone();
         models.session.update(cx, |s, cx| s.update_meta(patch, cx));
@@ -93,45 +104,9 @@ impl TellCard {
 
     fn on_key_down(&mut self, e: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let k = &e.keystroke;
-        let mod_key = k.modifiers.control || k.modifiers.platform;
-        if mod_key && matches!(k.key.as_str(), "enter" | "return") {
+        if (k.modifiers.control || k.modifiers.platform) && k.key == "enter" {
             cx.stop_propagation();
             self.save(window, cx);
-            return;
-        }
-        if mod_key || k.modifiers.alt {
-            return;
-        }
-        match k.key.as_str() {
-            "backspace" => {
-                if self.draft.pop().is_some() {
-                    self.caret.reset(cx, |this| &mut this.caret);
-                    cx.notify();
-                }
-                cx.stop_propagation();
-            }
-            "enter" | "return" => {
-                self.draft.push('\n');
-                self.caret.reset(cx, |this| &mut this.caret);
-                cx.notify();
-                cx.stop_propagation();
-            }
-            "space" => {
-                self.draft.push(' ');
-                self.caret.reset(cx, |this| &mut this.caret);
-                cx.notify();
-                cx.stop_propagation();
-            }
-            _ => {
-                if let Some(ch) = &k.key_char {
-                    if !ch.is_empty() && !ch.chars().all(|c| c.is_control()) {
-                        self.draft.push_str(ch);
-                        self.caret.reset(cx, |this| &mut this.caret);
-                        cx.notify();
-                        cx.stop_propagation();
-                    }
-                }
-            }
         }
     }
 }
@@ -148,7 +123,7 @@ impl Render for TellCard {
         let note = scope.note.read(cx).note.clone();
         if self.note_id.as_deref() != Some(scope.id.as_str()) {
             self.note_id = Some(scope.id.clone());
-            self.draft = note.brief.clone();
+            self.brief.update(cx, |f, cx| f.set_text(&note.brief, cx));
         }
         let mind_name = models
             .library
@@ -160,7 +135,7 @@ impl Render for TellCard {
             .unwrap_or_else(|| "Duragon".to_string());
 
         let t = theme(cx);
-        let changed = self.draft.trim() != self.saved_brief(cx);
+        let changed = self.draft(cx).trim() != self.saved_brief(cx);
 
         let cancel_id = TestId::TellCancel.element_id();
         let (cancel_hov, on_cancel_hov) = ui::hover(&cancel_id, window, cx);
@@ -208,27 +183,13 @@ impl Render for TellCard {
             save_btn = save_btn.opacity(0.3);
         }
 
-        let focused = self.focus.is_focused(window);
-        self.caret.sync(focused, t.reduced_motion, cx, |this| &mut this.caret);
-        let input_text = ui::composer_content(
-            &self.draft,
-            "Prep for a system design interview. Be tough on hand-waving.",
-            focused,
-            self.caret.visible(),
-            20.0,
-            t.c.ink,
-            t.c.ink,
-            Hsla::from(with_alpha(t.c.faint, 0.8)),
-        );
-
         let card = div()
             .test_id(TestId::TellCard)
-            .track_focus(&self.focus)
             .on_key_down(cx.listener(Self::on_key_down))
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|this, _, window, cx| {
-                    window.focus(&this.focus, cx);
+                    TextField::focus(&this.brief, window, cx);
                     cx.stop_propagation();
                 }),
             )
@@ -259,8 +220,9 @@ impl Render for TellCard {
                     .font_family(t.font.voice)
                     .text_size(px(17.))
                     .line_height(relative(1.5))
+                    .text_color(t.c.ink)
                     .cursor_text()
-                    .child(input_text),
+                    .child(self.brief.clone()),
             )
             .child(
                 div()

@@ -7,11 +7,12 @@ use gpui_kit::*;
 use crate::motion::tokens;
 use crate::state::{Models, Voice};
 use crate::theme::{with_alpha, TextColor, Theme};
+use crate::ui::text_field::TextField;
 use crate::ui::{self, icon_with_stroke, r, Icon, Stroke};
 
 use super::controls::switch_row;
-use super::providers::OpenJobPicker;
-use super::CustomizeDialog;
+use super::providers::{search_line, OpenJobPicker};
+use super::{CustomizeDialog, Pick};
 
 /// What the Voice page shows of the voice store, read once per render.
 pub struct VoiceView {
@@ -74,11 +75,14 @@ fn text_button(id: SharedString, label: impl Into<SharedString>, enabled: bool, 
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 pub fn render(
     s: &Settings,
     voice: &VoiceView,
     picker: Option<OpenJobPicker>,
-    query: &str,
+    query: &Entity<TextField>,
+    picked: Option<usize>,
+    scroll: &ScrollHandle,
     t: &Theme,
     window: &mut Window,
     cx: &mut Context<CustomizeDialog>,
@@ -122,6 +126,8 @@ pub fn render(
             spoken.map(|v| v.id.as_str()),
             picker,
             query,
+            picked,
+            scroll,
             t,
             window,
             cx,
@@ -137,6 +143,8 @@ pub fn render(
             heard.map(|m| m.id.as_str()),
             picker,
             query,
+            picked,
+            scroll,
             t,
             window,
             cx,
@@ -548,7 +556,9 @@ fn render_voice_row(
     options: &[VoiceOption],
     current: Option<&str>,
     picker: Option<OpenJobPicker>,
-    query: &str,
+    query: &Entity<TextField>,
+    picked: Option<usize>,
+    scroll: &ScrollHandle,
     t: &Theme,
     window: &mut Window,
     cx: &mut Context<CustomizeDialog>,
@@ -563,7 +573,7 @@ fn render_voice_row(
     );
     let mut control = div().relative().flex_none().child(trigger);
     if open {
-        control = control.child(render_voice_picker(which, options, current, query, t, window, cx));
+        control = control.child(render_voice_picker(which, options, current, query, picked, scroll, t, window, cx));
     }
     let mut row = div().flex().items_center().justify_between().gap(r(12.)).min_h(r(60.)).px(r(16.)).py(r(10.));
     if which == OpenJobPicker::Listen {
@@ -589,30 +599,52 @@ fn render_voice_row(
         .child(control)
 }
 
+/// The picker's options grouped by "engine · source" in first-seen order, filtered by `query` (`VoicePicker.svelte`).
+pub fn voice_groups<'a>(options: &'a [VoiceOption], query: &str) -> Vec<(String, Vec<&'a VoiceOption>)> {
+    let q = query.trim().to_lowercase();
+    let mut out: Vec<(String, Vec<&VoiceOption>)> = Vec::new();
+    for o in options {
+        if !q.is_empty() && !format!("{} {} {}", o.name, o.description, o.engine).to_lowercase().contains(&q) {
+            continue;
+        }
+        let name = format!("{} · {}", o.engine, o.source);
+        match out.iter_mut().find(|(label, _)| *label == name) {
+            Some((_, group)) => group.push(o),
+            None => out.push((name, vec![o])),
+        }
+    }
+    out
+}
+
+#[allow(clippy::too_many_arguments)]
 fn render_voice_picker(
     which: OpenJobPicker,
     options: &[VoiceOption],
     current: Option<&str>,
-    query: &str,
+    query: &Entity<TextField>,
+    picked: Option<usize>,
+    scroll: &ScrollHandle,
     t: &Theme,
     window: &mut Window,
     cx: &mut Context<CustomizeDialog>,
 ) -> AnyElement {
-    let q = query.trim().to_ascii_lowercase();
     let is_voice = which == OpenJobPicker::Voice;
+    query.update(cx, |f, cx| f.set_placeholder(if is_voice { "Find a voice" } else { "Find a model" }, cx));
+    let typed = query.read(cx).text().trim().to_string();
+    let groups = voice_groups(options, &typed);
+    let shown: Vec<&VoiceOption> = groups.iter().flat_map(|(_, g)| g.iter().copied()).collect();
+    let start = if typed.is_empty() { shown.iter().position(|o| Some(o.id.as_str()) == current).unwrap_or(0) } else { 0 };
+    let active = picked.unwrap_or(start).min(shown.len().saturating_sub(1));
     let mut list = div()
         .id("voice-picker-list")
         .max_h(r(260.))
         .overflow_y_scroll()
+        .track_scroll(scroll)
         .on_scroll(|_, _, cx| cx.stop_propagation())
         .flex()
         .flex_col()
         .p(r(4.));
-    let matches: Vec<&VoiceOption> = options
-        .iter()
-        .filter(|o| q.is_empty() || o.name.to_ascii_lowercase().contains(&q) || o.engine.to_ascii_lowercase().contains(&q))
-        .collect();
-    if matches.is_empty() {
+    if shown.is_empty() {
         let text = if options.is_empty() {
             if is_voice { "No voices are installed on this computer." } else { "No speech-to-text models are installed on this computer." }
         } else {
@@ -620,95 +652,85 @@ fn render_voice_picker(
         };
         list = list.child(div().px(r(10.)).py(r(8.)).text_size(r(12.5)).text_color(t.c.faint).child(text));
     }
-    let mut last_group = String::new();
-    for o in matches {
-        let group = format!("{} · {}", o.engine, o.source);
-        if group != last_group {
-            list = list.child(div().px(r(10.)).pt(r(8.)).pb(r(4.)).text_size(r(12.)).text_color(t.c.faint).child(group.clone()));
-            last_group = group;
-        }
-        let is_cur = current == Some(o.id.as_str());
-        let opt_id = ElementId::Name(format!("vp-{}-{}", if is_voice { "tts" } else { "stt" }, o.id).into());
-        let (hov, on_hov) = ui::hover(&opt_id, window, cx);
-        let bg = ui::color(
-            (opt_id.clone(), "bg"),
-            if hov || is_cur { t.c.riddle_wash } else { with_alpha(t.c.riddle_wash, 0.0) },
-            tokens::UI_FAST,
-            window,
-            cx,
-        );
-        let pick_id = o.id.clone();
-        let mut row = div()
-            .id(opt_id)
-            .flex()
-            .items_center()
-            .justify_between()
-            .gap(r(8.))
-            .min_h(r(30.))
-            .px(r(10.))
-            .rounded(r(7.))
-            .bg(bg)
-            .text_size(r(13.))
-            .text_color(t.c.ink)
-            .cursor(crate::cursors::hand())
-            .on_hover(on_hov)
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(move |this, _, _, cx| {
-                    cx.stop_propagation();
-                    this.providers_ui.open_picker = None;
-                    let id = pick_id.clone();
-                    Models::cloned(cx).settings.update(cx, |st, cx| {
-                        st.update(
-                            move |s| {
-                                if is_voice {
-                                    s.voice_name = id;
-                                } else {
-                                    s.listen_model = id;
-                                }
-                            },
-                            cx,
-                        )
-                    });
-                    cx.notify();
-                }),
-            )
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .overflow_hidden()
-                    .whitespace_nowrap()
-                    .text_ellipsis()
-                    .child(o.name.clone())
-                    .child(div().text_size(r(11.5)).text_color(t.c.faint).child(o.description.clone())),
+    let mut picks = Vec::with_capacity(shown.len());
+    let mut rows = Vec::with_capacity(shown.len());
+    let mut child = 0;
+    for (label, group) in groups {
+        list = list.child(div().px(r(10.)).pt(r(8.)).pb(r(4.)).text_size(r(12.)).text_color(t.c.faint).child(label));
+        child += 1;
+        for o in group {
+            let i = picks.len();
+            let is_cur = current == Some(o.id.as_str());
+            let pick = if is_voice {
+                Pick::Voice { id: o.id.clone(), current: is_cur }
+            } else {
+                Pick::Listen { id: o.id.clone(), current: is_cur }
+            };
+            let opt_id = ElementId::Name(format!("vp-{}-{}", if is_voice { "tts" } else { "stt" }, o.id).into());
+            let bg = ui::color(
+                (opt_id.clone(), "bg"),
+                if i == active { t.c.riddle_wash } else { with_alpha(t.c.riddle_wash, 0.0) },
+                tokens::UI_FAST,
+                window,
+                cx,
             );
-        if is_voice {
-            let sample_id = o.id.clone();
-            row = row.child(
-                div()
-                    .id(SharedString::from(format!("vp-sample-{}", o.id)))
-                    .text_size(r(12.))
-                    .text_color(t.c.faint)
-                    .child("Play")
-                    .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+            let on_pick = pick.clone();
+            let mut row = div()
+                .id(opt_id)
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap(r(8.))
+                .min_h(r(30.))
+                .px(r(10.))
+                .rounded(r(7.))
+                .bg(bg)
+                .text_size(r(13.))
+                .text_color(t.c.ink)
+                .cursor(crate::cursors::hand())
+                .on_mouse_move(cx.listener(move |this, _, _, cx| this.highlight_option(i, cx)))
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |this, _, _, cx| {
                         cx.stop_propagation();
-                        let id = sample_id.clone();
-                        Models::cloned(cx).voice.update(cx, |v, cx| v.toggle_sample(&id, cx));
+                        this.pick(&on_pick, cx);
                     }),
-            );
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .overflow_hidden()
+                        .whitespace_nowrap()
+                        .text_ellipsis()
+                        .child(o.name.clone())
+                        .child(div().text_size(r(11.5)).text_color(t.c.faint).child(o.description.clone())),
+                );
+            if is_voice {
+                let sample_id = o.id.clone();
+                row = row.child(
+                    div()
+                        .id(SharedString::from(format!("vp-sample-{}", o.id)))
+                        .text_size(r(12.))
+                        .text_color(t.c.faint)
+                        .child("Play")
+                        .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                            cx.stop_propagation();
+                            let id = sample_id.clone();
+                            Models::cloned(cx).voice.update(cx, |v, cx| v.toggle_sample(&id, cx));
+                        }),
+                );
+            }
+            if is_cur {
+                row = row.child(icon_with_stroke(Icon::Check, r(14.), Stroke::W16).text_color(t.c.graphite));
+            }
+            list = list.child(row);
+            picks.push(pick);
+            rows.push(child);
+            child += 1;
         }
-        if is_cur {
-            row = row.child(icon_with_stroke(Icon::Check, r(14.), Stroke::W16).text_color(t.c.graphite));
-        }
-        list = list.child(row);
     }
 
-    let search_text = if query.is_empty() {
-        div().text_color(with_alpha(t.c.faint, 0.8)).child(if is_voice { "Find a voice" } else { "Find a model" })
-    } else {
-        div().text_color(t.c.ink).child(query.to_string())
-    };
     let card = div()
         .id("voice-picker-card")
         .w(r(300.))
@@ -720,21 +742,10 @@ fn render_voice_picker(
         .shadow(ui::shadows(&t.shadow.lift))
         .flex()
         .flex_col()
+        .capture_key_down(cx.listener(move |this, e, _, cx| this.picker_key(e, &picks, &rows, active, cx)))
         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
         .on_scroll(|_, _, cx| cx.stop_propagation())
-        .child(
-            div()
-                .flex()
-                .items_center()
-                .gap(r(8.))
-                .h(r(38.))
-                .px(r(12.))
-                .border_b_1()
-                .border_color(t.c.rule)
-                .text_size(r(13.))
-                .child(icon_with_stroke(Icon::Search, r(14.), Stroke::W15).text_color(t.c.faint))
-                .child(search_text),
-        )
+        .child(search_line(query, t))
         .child(list)
         .child(
             div()

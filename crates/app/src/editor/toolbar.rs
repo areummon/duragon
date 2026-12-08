@@ -15,6 +15,7 @@ use crate::state::keymap::AppAction;
 use crate::state::Models;
 use crate::theme::{theme, ThemeState};
 use crate::state::keymap::Chord;
+use crate::ui::text_field::{TextField, TextFieldEvent};
 use crate::ui::{icon_with_stroke, r, shadows, title_tip, Icon, Stroke};
 
 use super::project::text_color_of;
@@ -94,9 +95,8 @@ type EditorAction = Box<dyn Fn(&mut NoteEditor, &mut Context<NoteEditor>) + 'sta
 type ToolbarAction = Box<dyn Fn(&mut SelectionToolbar, &mut Window, &mut Context<SelectionToolbar>) + 'static>;
 
 pub struct SelectionToolbar {
-    ask_focus: FocusHandle,
+    ask: Entity<TextField>,
     asking: bool,
-    question: String,
     dismissed_sel: Option<(Pos, Pos)>,
     pinned_range: Option<Range<Pos>>,
     last_layout_key: (i32, i32, bool, bool),
@@ -105,17 +105,23 @@ pub struct SelectionToolbar {
 }
 
 impl SelectionToolbar {
-    pub fn new(cx: &mut Context<Self>) -> Self {
+    pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let models = Models::get(cx).clone();
+        let ask = cx.new(TextField::new);
+        cx.subscribe_in(&ask, window, |this, _, event, window, cx| {
+            if let TextFieldEvent::Submit { .. } = event {
+                this.fire("ask", window, cx);
+            }
+        })
+        .detach();
         cx.observe(&models.session, |_, _, cx| cx.notify()).detach();
         cx.observe(&models.layout, |_, _, cx| cx.notify()).detach();
         cx.observe(&models.settings, |_, _, cx| cx.notify()).detach();
         cx.observe(&models.layers, |_, _, cx| cx.notify()).detach();
         cx.observe_global::<ThemeState>(|_, cx| cx.notify()).detach();
         Self {
-            ask_focus: cx.focus_handle(),
+            ask,
             asking: false,
-            question: String::new(),
             dismissed_sel: None,
             pinned_range: None,
             last_layout_key: (0, 0, false, false),
@@ -145,18 +151,18 @@ impl SelectionToolbar {
     pub fn start_ask(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some((from, to, _)) = self.visible_selection(cx) else { return };
         self.asking = true;
-        self.question.clear();
+        self.ask.update(cx, |f, cx| f.set_text("", cx));
         self.pinned_range = Some(from..to);
         if let Some(ed) = active_editor(cx) {
             ed.update(cx, |e, cx| e.set_selection_pin(Some(from..to), cx));
         }
-        window.focus(&self.ask_focus, cx);
+        TextField::focus(&self.ask, window, cx);
         cx.notify();
     }
 
     pub fn set_question(&mut self, q: impl Into<String>, cx: &mut Context<Self>) {
-        self.question = q.into();
-        cx.notify();
+        let q = q.into();
+        self.ask.update(cx, |f, cx| f.set_text(&q, cx));
     }
 
     /// Hides the toolbar and clears any Ask pin. Returns `true` if it was open.
@@ -175,7 +181,7 @@ impl SelectionToolbar {
             }
         }
         self.asking = false;
-        self.question.clear();
+        self.ask.update(cx, |f, cx| f.set_text("", cx));
         self.pinned_range = None;
         cx.notify();
         was_open
@@ -191,7 +197,7 @@ impl SelectionToolbar {
     /// Fires Riddle, Ask, or Visualize on the current selection. Returns `true` if fired.
     pub fn fire(&mut self, kind: &str, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let Some((from, to, text)) = self.visible_selection(cx) else { return false };
-        let q = self.question.trim().to_string();
+        let q = self.ask.read(cx).text().trim().to_string();
         let action = match kind {
             "visualize" => SelectionAction::Visualize { text: text.clone() },
             "ask" => SelectionAction::Ask { text: text.clone(), question: q.clone() },
@@ -199,7 +205,7 @@ impl SelectionToolbar {
         };
         self.last_action = Some(action.clone());
         self.asking = false;
-        self.question.clear();
+        self.ask.update(cx, |f, cx| f.set_text("", cx));
         self.pinned_range = None;
         self.dismissed_sel = None;
         let scope = Models::get(cx).session.read(cx).scope().cloned();
@@ -279,33 +285,9 @@ impl SelectionToolbar {
     }
 
     fn on_ask_key_down(&mut self, e: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
-        let key = e.keystroke.key.as_str();
-        let mods = e.keystroke.modifiers;
-        let mod_key = mods.control || mods.platform;
-        if key.eq_ignore_ascii_case("escape") {
+        if e.keystroke.key == "escape" {
             cx.stop_propagation();
             self.hide(window, cx);
-            return;
-        }
-        if key.eq_ignore_ascii_case("enter") || key.eq_ignore_ascii_case("return") {
-            cx.stop_propagation();
-            self.fire("ask", window, cx);
-            return;
-        }
-        if key.eq_ignore_ascii_case("backspace") {
-            cx.stop_propagation();
-            self.question.pop();
-            cx.notify();
-            return;
-        }
-        if !mod_key && !mods.alt {
-            if let Some(ch) = &e.keystroke.key_char {
-                if !ch.is_empty() && !ch.chars().all(char::is_control) {
-                    cx.stop_propagation();
-                    self.question.push_str(ch);
-                    cx.notify();
-                }
-            }
         }
     }
 }
@@ -538,24 +520,21 @@ impl Render for SelectionToolbar {
 
         let bottom: AnyElement = if self.asking {
             let placeholder = format!("Ask {mind} about this\u{2026}");
+            self.ask.update(cx, |f, cx| f.set_placeholder(placeholder, cx));
             div()
                 .id("sel-ask-input")
-                .track_focus(&self.ask_focus)
                 .on_key_down(cx.listener(Self::on_ask_key_down))
                 .on_mouse_down(MouseButton::Left, cx.listener(|this, _, window, cx| {
                     cx.stop_propagation();
-                    window.focus(&this.ask_focus, cx);
+                    TextField::focus(&this.ask, window, cx);
                 }))
                 .w_full()
                 .p(px(8.))
                 .font_family(t.font.voice)
                 .text_size(px(16.))
                 .line_height(relative(1.3))
-                .child(if self.question.is_empty() {
-                    div().text_color(t.c.faint).child(placeholder)
-                } else {
-                    div().text_color(t.c.riddle).child(self.question.clone())
-                })
+                .text_color(t.c.riddle)
+                .child(self.ask.clone())
                 .into_any_element()
         } else {
             let action_row = |id: &'static str, label: String, sub: String, handler: ToolbarAction| {
