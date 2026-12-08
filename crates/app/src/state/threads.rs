@@ -422,7 +422,7 @@ impl Threads {
             .map(|m| m.session.update(cx, |s, cx| s.flush_open_editor(cx)));
         if let Some(f) = flushed {
             cx.spawn(async move |_, cx| {
-                f.await;
+                let _ = f.await;
                 cx.update(|cx| Services::start_ai(cx, AiJob::Reply { thread_id: id, text: trimmed }));
             })
             .detach();

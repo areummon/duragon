@@ -197,7 +197,7 @@ impl SelectionToolbar {
             let threads = scope.threads.clone();
             cx.spawn(async move |_, cx| {
                 if let Some(f) = flushed {
-                    f.await;
+                    let _ = f.await;
                 }
                 cx.update(|cx| {
                     threads.update(cx, |th, cx| match action {

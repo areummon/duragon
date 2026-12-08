@@ -22,7 +22,7 @@ pub use layers::{CustomizePage, Layer, Layers, LayersEvent, MindTarget, Modal, S
 pub use layout::{DragSide, Layout};
 pub use library::{Cycle, Library};
 pub use saves::{SaveDoc, Saves};
-pub use session::{NoteScope, OpenNote, Session};
+pub use session::{NoteScope, OpenNote, Session, SessionEvent};
 pub use settings::{ConsentPrompt, ServerState, SettingsStore};
 pub use threads::{QuietEntry, ThinkingEntry, Threads, ThreadsEvent};
 pub use toasts::{ToastAction, Toasts};

@@ -7,7 +7,7 @@ use gpui_kit::*;
 
 use crate::motion::{presence, tokens, Enter, VisualExt};
 use crate::services::Services;
-use crate::state::{Layer, LayersEvent, Modal, Models};
+use crate::state::{Layer, LayersEvent, Modal, Models, SessionEvent};
 use crate::theme::{theme, TextColor, Theme, ThemeState};
 use crate::ui::{self, icon_with_stroke, r, Icon, Stroke};
 use crate::verify::test_id::{TestId, TestIdExt};
@@ -48,6 +48,14 @@ impl TrashDialog {
                 this.asking = None;
             }
             _ => {}
+        })
+        .detach();
+        cx.subscribe(&models.session, |this, _, event: &SessionEvent, cx| match event {
+            SessionEvent::NoteRestored => {
+                if Models::get(cx).layers.read(cx).is_open(&Layer::Modal(Modal::Trash)) {
+                    this.load_trash(cx);
+                }
+            }
         })
         .detach();
 

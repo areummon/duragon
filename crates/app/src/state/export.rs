@@ -36,6 +36,128 @@ pub fn export_note_docx(doc: &Value, path: &Path) -> Result<()> {
     duragon_core::export::to_docx(doc, path)
 }
 
+/// Markdown-flavoured plain text for the clipboard, as `markdownish` in master's `src/lib/editor/plain.ts`:
+/// marks are dropped, a heading takes one `#` per level, a note link reads as its title.
+pub fn markdownish(doc: &Value) -> String {
+    let mut out = Vec::new();
+    for b in content(doc) {
+        md(b, "", &mut out, None);
+    }
+    let mut text = String::new();
+    let mut newlines = 0;
+    for ch in out.join("\n").chars() {
+        newlines = if ch == '\n' { newlines + 1 } else { 0 };
+        if newlines <= 2 {
+            text.push(ch);
+        }
+    }
+    format!("{}\n", text.trim_matches(js_space))
+}
+
+/// What JavaScript's `trim` removes.
+fn js_space(c: char) -> bool {
+    c.is_whitespace() || c == '\u{feff}'
+}
+
+fn content(n: &Value) -> &[Value] {
+    n.get("content").and_then(Value::as_array).map_or(&[], Vec::as_slice)
+}
+
+fn attr<'a>(n: &'a Value, key: &str) -> Option<&'a Value> {
+    n.get("attrs").and_then(|a| a.get(key)).filter(|v| !v.is_null())
+}
+
+/// JavaScript's `Number(attr ?? 1)`.
+fn number_attr(n: &Value, key: &str) -> f64 {
+    match attr(n, key) {
+        None => 1.0,
+        Some(Value::Number(v)) => v.as_f64().unwrap_or(f64::NAN),
+        Some(Value::String(s)) if s.trim().is_empty() => 0.0,
+        Some(Value::String(s)) => s.trim().parse().unwrap_or(f64::NAN),
+        Some(Value::Bool(b)) => f64::from(u8::from(*b)),
+        Some(_) => f64::NAN,
+    }
+}
+
+fn js_number(n: f64) -> String {
+    if n.fract() == 0.0 && n.abs() < 1e21 {
+        format!("{}", n as i64)
+    } else {
+        format!("{n}")
+    }
+}
+
+fn inline_text(n: &Value) -> String {
+    match n.get("type").and_then(Value::as_str) {
+        Some("text") => n.get("text").and_then(Value::as_str).unwrap_or_default().to_string(),
+        Some("hardBreak") => "\n".to_string(),
+        Some("noteLink") => attr(n, "title").and_then(Value::as_str).unwrap_or_default().to_string(),
+        _ => content(n).iter().map(inline_text).collect(),
+    }
+}
+
+fn md(n: &Value, indent: &str, out: &mut Vec<String>, counter: Option<&mut f64>) {
+    match n.get("type").and_then(Value::as_str).unwrap_or_default() {
+        "title" => out.extend([format!("# {}", inline_text(n)), String::new()]),
+        "heading" => {
+            let level = number_attr(n, "level");
+            let hashes = if level.is_finite() && level >= 0.0 { "#".repeat(level as usize) } else { String::new() };
+            out.extend([format!("{hashes} {}", inline_text(n)), String::new()]);
+        }
+        "paragraph" => out.extend([format!("{indent}{}", inline_text(n)), String::new()]),
+        "codeBlock" => {
+            let lang = attr(n, "language").and_then(Value::as_str).unwrap_or_default();
+            out.extend([format!("```{lang}"), inline_text(n), "```".into(), String::new()]);
+        }
+        "horizontalRule" => out.extend(["---".into(), String::new()]),
+        "blockquote" => {
+            let mut inner = Vec::new();
+            for c in content(n) {
+                md(c, "", &mut inner, None);
+            }
+            if inner.last().is_some_and(String::is_empty) {
+                inner.pop();
+            }
+            out.extend(inner.iter().map(|l| format!("> {l}").trim_end_matches(js_space).to_string()));
+            out.push(String::new());
+        }
+        ty @ ("bulletList" | "orderedList") => {
+            let mut c = number_attr(n, "start");
+            for li in content(n) {
+                md(li, indent, out, (ty == "orderedList").then_some(&mut c));
+            }
+            out.push(String::new());
+        }
+        "listItem" => {
+            let bullet = match counter {
+                Some(c) => {
+                    let b = format!("{}. ", js_number(*c));
+                    *c += 1.0;
+                    b
+                }
+                None => "- ".into(),
+            };
+            let (first, rest) = content(n).split_first().map_or((None, &[][..]), |(f, r)| (Some(f), r));
+            out.push(format!("{indent}{bullet}{}", first.map(inline_text).unwrap_or_default()));
+            for c in rest {
+                let ty = c.get("type").and_then(Value::as_str);
+                if matches!(ty, Some("bulletList" | "orderedList")) {
+                    let mut nested = Vec::new();
+                    md(c, &format!("{indent}  "), &mut nested, None);
+                    out.extend(nested.into_iter().filter(|l| !l.is_empty()));
+                } else {
+                    out.push(format!("{indent}  {}", inline_text(c)));
+                }
+            }
+        }
+        _ => {
+            for c in content(n) {
+                md(c, indent, out, None);
+            }
+        }
+    }
+}
+
 /// Renders a self-contained styled HTML document matching Duragon's typography and colors
 /// for browser print-to-PDF (synthesis amendment 8).
 pub fn render_pdf_html(title: &str, doc: &Value, theme: &Theme) -> String {
@@ -347,4 +469,20 @@ fn escape_html(s: &str) -> String {
         }
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    /// Expected strings come from master's `markdownish` under node: `tests/fixtures/markdownish_oracle.sh`.
+    #[test]
+    fn markdownish_matches_master_byte_for_byte() {
+        let docs: Vec<serde_json::Value> =
+            serde_json::from_str(include_str!("../../tests/fixtures/markdownish_docs.json")).expect("docs");
+        let expected: Vec<String> =
+            serde_json::from_str(include_str!("../../tests/fixtures/markdownish_expected.json")).expect("expected");
+        assert_eq!(docs.len(), expected.len());
+        for (doc, want) in docs.iter().zip(&expected) {
+            assert_eq!(&super::markdownish(doc), want);
+        }
+    }
 }

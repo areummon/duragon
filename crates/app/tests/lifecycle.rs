@@ -269,12 +269,14 @@ fn header_meta_updates_copy_note_and_import_markdown_work() {
     assert!(persisted.voice_on);
     assert!(persisted.web_on);
 
-    // Copy note writes Markdown to clipboard and shows toast.
+    // Copy note writes the stored note as Markdown-flavoured text, without a toast.
     h.cx.update(|cx| {
         Models::cloned(cx).session.update(cx, |s, cx| s.copy_note(cx));
     });
     h.settle();
-    assert_eq!(h.snapshot().toast.as_deref(), Some("Copied note"));
+    let clip = h.cx.update(|cx| cx.read_from_clipboard().and_then(|c| c.text()));
+    assert_eq!(clip.as_deref(), Some("# Seed\n\nBody text here.\n"));
+    assert_eq!(h.snapshot().toast, None);
 
     // Import Markdown file creates & opens a new note.
     let tmp = tempfile::tempdir().expect("temp dir");
