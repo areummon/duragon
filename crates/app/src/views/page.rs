@@ -78,7 +78,6 @@ impl Page {
         (-f32::from(self.scroll.offset().y)).max(0.0)
     }
 
-    #[cfg(feature = "test-support")]
     pub fn editor_bounds(&self) -> Option<Bounds<Pixels>> {
         self.editor_bounds.get()
     }
