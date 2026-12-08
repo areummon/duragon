@@ -621,7 +621,7 @@ pub fn render_ink_blocks(props: InkTextProps<'_>, blocks: &[Block], window: &mut
                 let block_el = render_code_block(
                     (props.id.clone(), SharedString::from(format!("code-{bi}"))),
                     &lang,
-                    &src,
+                    src,
                     props.copyable,
                     &t,
                     window,
@@ -647,7 +647,7 @@ pub fn render_ink_blocks(props: InkTextProps<'_>, blocks: &[Block], window: &mut
                 let bot_m = props.font_size * 0.5;
                 let math_el = render_math_element(
                     (props.id.clone(), SharedString::from(format!("math-{bi}"))),
-                    &tex,
+                    tex,
                     true,
                     props.font_size * 1.06,
                     props.color,
