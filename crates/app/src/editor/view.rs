@@ -855,10 +855,9 @@ impl NoteEditor {
         window.focus(&self.focus, cx);
         self.code_tools.close_picker();
         let Some(pos) = self.geometry.borrow().pos_at(e.position) else { return };
-        self.link_press = None;
+        self.link_press = self.note_link_at(e.position);
         self.marked_range = None;
         if e.click_count <= 1 && !e.modifiers.shift {
-            self.link_press = self.note_link_at(e.position);
             if let Some(target) = self.math_click_target(pos) {
                 self.set_selection(Selection::cursor(target), false, cx);
                 return;

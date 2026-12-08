@@ -104,12 +104,18 @@ fn deleting_the_open_note_keeps_every_last_word_in_the_trash_and_writes_nothing_
 fn deleting_a_note_twice_deletes_it_once() {
     let mut h = two_notes();
     let alpha = id_of(&mut h, "Alpha");
+    open(&mut h, &alpha);
+    h.keys("ctrl-end").type_text(" typed");
+    let before = h.cx.update(|cx| Models::get(cx).toasts.read(cx).seq());
     delete(&mut h, &alpha);
     delete(&mut h, &alpha);
-    h.settle();
+    let seen = toasts_over(&mut h, Duration::from_millis(7000), Duration::from_millis(250));
 
+    assert!(seen.iter().any(|t| t == "Moved to Trash"), "{seen:?}");
+    assert!(!seen.iter().any(|t| t == "That note couldn’t be deleted."), "the second delete is dropped, not run: {seen:?}");
+    let shown = h.cx.update(|cx| Models::get(cx).toasts.read(cx).seq()) - before;
+    assert_eq!(shown, 1, "one delete, one toast");
     let snap = h.snapshot();
-    assert_eq!(snap.toast.as_deref(), Some("Moved to Trash"));
     assert_eq!(snap.notes.len(), 1);
     assert_eq!(trash(&h).list().expect("trash").notes.len(), 1);
 }
@@ -368,4 +374,35 @@ fn the_palette_offers_no_new_note_when_one_has_that_title_in_any_case() {
 
     assert_eq!(h.db().list_notes().expect("notes").len(), 1);
     assert_eq!(h.snapshot().open_note_title.as_deref(), Some("ÉCOLE"));
+}
+
+#[test]
+fn shift_clicking_a_note_link_opens_it_too() {
+    let mut h = two_notes();
+    let alpha = id_of(&mut h, "Alpha");
+    let linking = json!({
+        "type": "doc",
+        "content": [
+            { "type": "title", "content": [{ "type": "text", "text": "Links" }] },
+            { "type": "paragraph", "content": [
+                { "type": "text", "text": "See " },
+                { "type": "noteLink", "attrs": { "id": alpha, "title": "Alpha" } }
+            ] }
+        ]
+    });
+    let links = h.db().create_note_with_doc("Links", linking).expect("note").meta.id;
+    h.cx.update(|cx| Models::cloned(cx).library.update(cx, |l, cx| l.refresh(cx)));
+    open(&mut h, &links);
+
+    let at = link_center(&mut h, &alpha);
+    h.cx.update_window(h.window, |_, window, cx| {
+        let modifiers = Modifiers::shift();
+        let down = MouseDownEvent { button: MouseButton::Left, position: at, modifiers, click_count: 1, first_mouse: false };
+        window.dispatch_event(PlatformInput::MouseDown(down), cx);
+        let up = MouseUpEvent { button: MouseButton::Left, position: at, modifiers, click_count: 1 };
+        window.dispatch_event(PlatformInput::MouseUp(up), cx);
+    })
+    .expect("shift click");
+    h.settle();
+    assert_eq!(h.snapshot().open_note_id.as_deref(), Some(alpha.as_str()));
 }
