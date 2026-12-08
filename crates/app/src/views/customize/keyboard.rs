@@ -221,6 +221,9 @@ pub fn render(
             if i > 0 {
                 row_wrap = row_wrap.border_t_1().border_color(t.c.rule);
             }
+            if capturing {
+                row_wrap = row_wrap.on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation());
+            }
             row_wrap = row_wrap.child(
                 div()
                     .flex()

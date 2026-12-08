@@ -1,6 +1,6 @@
 //! Notes, folders, and minds loaded from the notebook, with DB-backed mutations (spec 5.2, design 3.3).
 use duragon_core::model::{Folder, NoteMeta, NoteMetaPatch, Riddler, BUILTIN_RIDDLER_ID};
-use gpui_kit::{Context, Task};
+use gpui_kit::{App, Context, Task};
 
 use super::Models;
 use crate::services::Services;
@@ -159,7 +159,13 @@ impl Library {
 
     /// Creates or updates a custom Mind in SQLite, updates `Library::minds`, optionally assigns
     /// it to the currently open note, and shows the `"<name> is ready."` toast (spec 4.22).
-    pub fn save_mind(&mut self, riddler: Riddler, assign_to_open_note: bool, cx: &mut Context<Self>) {
+    pub fn save_mind(
+        &mut self,
+        riddler: Riddler,
+        assign_to_open_note: bool,
+        done: impl FnOnce(bool, &mut App) + 'static,
+        cx: &mut Context<Self>,
+    ) {
         let task = Services::query(cx, move |s| s.db.save_riddler(&riddler));
         cx.spawn(async move |this, cx| {
             match task.await {
@@ -172,6 +178,7 @@ impl Library {
                         sort_minds(&mut lib.minds);
                         cx.notify();
                     });
+                    cx.update(|cx| done(true, cx));
                     cx.update(|cx| {
                         let models = Models::get(cx).clone();
                         if assign_to_open_note {
@@ -182,6 +189,7 @@ impl Library {
                     });
                 }
                 Err(_) => {
+                    cx.update(|cx| done(false, cx));
                     cx.update(|cx| {
                         Models::cloned(cx)
                             .toasts

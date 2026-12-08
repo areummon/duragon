@@ -112,21 +112,54 @@ fn track(id: ElementId, on: bool, [w, h, knob, inset, travel]: [f32; 5], small: 
 }
 
 /// The speaking-speed slider: a 4px track, an `ink` fill and a 16px knob. `value` is 0..=1 along the track.
-/// `on_change` receives the new fraction for a press or drag at x within the track.
-pub fn slider(id: impl Into<ElementId>, value: f32, width: f32, on_change: impl Fn(f32, &mut Window, &mut App) + 'static, cx: &App) -> Stateful<Div> {
+/// `on_change` receives the new fraction for a press or a drag, which keeps following the pointer outside the track.
+/// A double press calls `on_reset`.
+#[allow(clippy::too_many_arguments)]
+pub fn slider(
+    id: impl Into<ElementId>,
+    value: f32,
+    width: f32,
+    on_change: impl Fn(f32, &mut Window, &mut App) + 'static,
+    on_reset: impl Fn(&mut Window, &mut App) + 'static,
+    window: &mut Window,
+    cx: &mut App,
+) -> Stateful<Div> {
+    let id: ElementId = id.into();
     let t = theme_of(cx);
     let value = value.clamp(0.0, 1.0);
     let on_change = std::rc::Rc::new(on_change);
     let (down, mv) = (on_change.clone(), on_change);
     let origin = std::rc::Rc::new(std::cell::Cell::new(px(0.)));
-    let (o1, o2) = (origin.clone(), origin.clone());
+    let (o1, o2) = (origin.clone(), origin);
+    let dragging = window.use_keyed_state((id.clone(), "drag"), cx, |_, _| false);
+    let (d_down, d_move) = (dragging.clone(), dragging);
+    let o_canvas = o1.clone();
     div()
         .id(id)
         .relative()
         .w(px(width))
         .h(px(20.))
         .cursor(cursors::hand())
-        .child(canvas(move |bounds, _, _| o1.set(bounds.origin.x), |_, _, _, _| {}).absolute().size_full())
+        .child(
+            canvas(
+                move |bounds, _, _| o1.set(bounds.origin.x),
+                move |_, _, window, _| {
+                    let (origin, dragging, mv) = (o_canvas.clone(), d_move.clone(), mv.clone());
+                    window.on_mouse_event(move |e: &MouseMoveEvent, phase, window, cx| {
+                        if !phase.bubble() || !*dragging.read(cx) {
+                            return;
+                        }
+                        if e.dragging() {
+                            mv(((e.position.x - origin.get()) / px(width)).clamp(0.0, 1.0), window, cx);
+                        } else {
+                            dragging.update(cx, |d, _| *d = false);
+                        }
+                    });
+                },
+            )
+            .absolute()
+            .size_full(),
+        )
         .child(div().absolute().left_0().top(px(8.)).w_full().h(px(4.)).rounded_full().bg(t.c.rule))
         .child(div().absolute().left_0().top(px(8.)).w(px(width * value)).h(px(4.)).rounded_full().bg(t.c.ink))
         .child(
@@ -140,11 +173,13 @@ pub fn slider(id: impl Into<ElementId>, value: f32, width: f32, on_change: impl 
                 .border_1()
                 .border_color(t.c.ink),
         )
-        .on_mouse_down(MouseButton::Left, move |e, window, cx| down(((e.position.x - o2.get()) / px(width)).clamp(0.0, 1.0), window, cx))
-        .on_mouse_move(move |e, window, cx| {
-            if e.dragging() {
-                mv(((e.position.x - origin.get()) / px(width)).clamp(0.0, 1.0), window, cx)
+        .on_mouse_down(MouseButton::Left, move |e, window, cx| {
+            if e.click_count >= 2 {
+                on_reset(window, cx);
+                return;
             }
+            d_down.update(cx, |d, _| *d = true);
+            down(((e.position.x - o2.get()) / px(width)).clamp(0.0, 1.0), window, cx)
         })
 }
 

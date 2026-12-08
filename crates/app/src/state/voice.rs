@@ -1,11 +1,12 @@
 //! Voice state, pure push-to-talk (`Ptt`) state machine, and core `VoiceClient` wiring
 //! (`src/lib/state/voice.svelte.ts`, spec 5.7, design 3.3).
-use std::collections::HashSet;
+use std::collections::{HashSet, VecDeque};
 use std::time::{Duration, Instant};
 
 use duragon_core::events::VoiceEvent;
 use duragon_core::model::Author;
-use duragon_core::voice::{ModelState, VoiceOption, VoiceStatus};
+use duragon_core::voice::listen_models::LocalWhisperState;
+use duragon_core::voice::{ModelKind, ModelState, VoiceOption, VoiceStatus};
 use duragon_editor::{NodeType, Origin, Pos, Selection};
 use gpui_kit::{App, Context, Entity, Subscription, Window};
 
@@ -214,16 +215,47 @@ impl Ptt {
     }
 }
 
+/// Microphone levels while listening, ~20 a second. Apart from [`Voice`] so only the listening pill redraws for them.
+#[derive(Default)]
+pub struct MicLevels {
+    /// Rolling 5-bar levels, newest last.
+    pub levels: [f32; LEVEL_BARS],
+    /// Latest level (0..=1).
+    pub level: f32,
+}
+
+impl MicLevels {
+    pub fn set(&mut self, levels: [f32; LEVEL_BARS], cx: &mut Context<Self>) {
+        self.levels = levels;
+        self.level = levels[LEVEL_BARS - 1];
+        cx.notify();
+    }
+
+    fn push(&mut self, level: f32, cx: &mut Context<Self>) {
+        self.levels.rotate_left(1);
+        self.levels[LEVEL_BARS - 1] = level;
+        self.level = level;
+        cx.notify();
+    }
+}
+
+enum ListenJob {
+    Start { hands_free: bool, chosen: String },
+    Stop { insert_words: bool, seq: u64 },
+}
+
 /// App-wide voice store: helper status, mic levels, push-to-talk, TTS playback, and auto-read.
 #[derive(Default)]
 pub struct Voice {
     pub status: Option<VoiceStatus>,
     pub voices: Vec<VoiceOption>,
     pub listen_models: Vec<VoiceOption>,
-    /// Rolling 5-bar microphone levels, newest last.
-    pub levels: [f32; LEVEL_BARS],
-    /// Latest microphone level (0..=1).
-    pub level: f32,
+    /// The model being removed from disk.
+    pub removing: Option<ModelKind>,
+    /// Why the last install or removal failed.
+    pub install_error: Option<String>,
+    pub local_whisper: Option<LocalWhisperState>,
+    pub local_error: Option<String>,
     pub mode: VoiceMode,
     /// The message currently being read aloud, if any.
     pub speaking_message_id: Option<String>,
@@ -236,6 +268,8 @@ pub struct Voice {
     starting_speech: bool,
     initialized: bool,
     listen_seq: u64,
+    listen_lane: VecDeque<ListenJob>,
+    listen_running: bool,
     /// Per-note subscriptions (editor typing → interrupt speech, chat arrival → auto-read).
     scope_subs: Vec<Subscription>,
 }
@@ -354,9 +388,8 @@ impl Voice {
             }
             VoiceEvent::Level(l) => {
                 let clamped = l.clamp(0.0, 1.0);
-                self.level = clamped;
-                self.levels.rotate_left(1);
-                self.levels[LEVEL_BARS - 1] = clamped;
+                Models::cloned(cx).mic.update(cx, |m, cx| m.push(clamped, cx));
+                return;
             }
             VoiceEvent::Transcript { text, is_final } => {
                 let hands_free_final = self.mode == VoiceMode::Hands && is_final;
@@ -531,8 +564,7 @@ impl Voice {
     /// Seeds listening state directly (for parity screenshots and headless tests).
     pub fn seed_listening(&mut self, mode: VoiceMode, levels: [f32; LEVEL_BARS], cx: &mut Context<Self>) {
         self.mode = mode;
-        self.levels = levels;
-        self.level = levels[LEVEL_BARS - 1];
+        Models::cloned(cx).mic.update(cx, |m, cx| m.set(levels, cx));
         self.ptt.mode = mode;
         cx.notify();
     }
@@ -551,8 +583,7 @@ impl Voice {
         for effect in effects {
             match effect {
                 PttEffect::StartListening { hands_free } => {
-                    self.levels = [0.0; LEVEL_BARS];
-                    self.level = 0.0;
+                    Models::cloned(cx).mic.update(cx, |m, cx| m.set([0.0; LEVEL_BARS], cx));
                     self.start_listening_backend(hands_free, cx);
                 }
                 PttEffect::StopAndInsert => {
@@ -578,17 +609,8 @@ impl Voice {
         }
         self.listen_seq += 1;
         let chosen = Models::get(cx).settings.read(cx).value().listen_model.clone();
-        Services::run_async(cx, move |s| {
-            Box::pin(async move {
-                let whisper = tokio::task::spawn_blocking({
-                    let db = s.db.clone();
-                    move || db.get_local_whisper()
-                })
-                .await??;
-                s.voice.listen_start(hands_free, &chosen, &whisper).await
-            })
-        })
-        .detach();
+        self.listen_lane.push_back(ListenJob::Start { hands_free, chosen });
+        self.pump_listen(cx);
     }
 
     fn stop_listening_backend(&mut self, insert_words: bool, cx: &mut Context<Self>) {
@@ -597,17 +619,50 @@ impl Voice {
         }
         self.listen_seq += 1;
         let seq = self.listen_seq;
-        let task = Services::run_async(cx, |s| Box::pin(async move { s.voice.listen_stop().await }));
+        self.listen_lane.push_back(ListenJob::Stop { insert_words, seq });
+        self.pump_listen(cx);
+    }
+
+    /// Starts and stops reach the core one at a time, in the order they were asked (`serial` in `voice.svelte.ts`).
+    fn pump_listen(&mut self, cx: &mut Context<Self>) {
+        if self.listen_running {
+            return;
+        }
+        let Some(job) = self.listen_lane.pop_front() else {
+            return;
+        };
+        self.listen_running = true;
+        let (task, insert_at) = match job {
+            ListenJob::Start { hands_free, chosen } => (
+                Services::run_async(cx, move |s| {
+                    Box::pin(async move {
+                        let whisper = tokio::task::spawn_blocking({
+                            let db = s.db.clone();
+                            move || db.get_local_whisper()
+                        })
+                        .await??;
+                        s.voice.listen_start(hands_free, &chosen, &whisper).await?;
+                        Ok(String::new())
+                    })
+                }),
+                None,
+            ),
+            ListenJob::Stop { insert_words, seq } => (
+                Services::run_async(cx, |s| Box::pin(async move { s.voice.listen_stop().await })),
+                insert_words.then_some(seq),
+            ),
+        };
         cx.spawn(async move |this, cx| {
-            if let Ok(text) = task.await {
-                if insert_words && !text.trim().is_empty() {
-                    let _ = this.update(cx, |v, cx| {
-                        if v.listen_seq == seq {
-                            insert_transcript_into_target(&text, false, cx);
-                        }
-                    });
+            let text = task.await.unwrap_or_default();
+            let _ = this.update(cx, |v, cx| {
+                v.listen_running = false;
+                if let Some(seq) = insert_at {
+                    if v.listen_seq == seq && !text.trim().is_empty() {
+                        insert_transcript_into_target(&text, false, cx);
+                    }
                 }
-            }
+                v.pump_listen(cx);
+            });
         })
         .detach();
     }

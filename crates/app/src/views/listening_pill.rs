@@ -7,8 +7,8 @@ use gpui_kit::base::motion::Keyframes;
 use gpui_kit::*;
 
 use crate::motion::{frames, keyframes, presence, transition_visual, Ease, Enter, Motion, Reduced, Visual, VisualExt};
-use crate::state::{VoiceMode, LEVEL_BARS};
-use crate::theme::Theme;
+use crate::state::{Models, VoiceMode, LEVEL_BARS};
+use crate::theme::{theme, Theme, ThemeState};
 use crate::verify::test_id::{TestId, TestIdExt};
 
 fn voice_bar_frames() -> Keyframes<f32> {
@@ -93,4 +93,39 @@ pub fn render_listening_pill(
             .child(pill.visual("listening-pill-vis", vis))
             .into_any_element(),
     )
+}
+
+/// The pill as its own view, so the ~20 mic-level events a second redraw only this and not the workspace.
+pub struct ListeningPillView {
+    last_mode: VoiceMode,
+    mounted: bool,
+}
+
+impl ListeningPillView {
+    pub fn new(cx: &mut Context<Self>) -> Self {
+        let models = Models::get(cx).clone();
+        cx.observe(&models.voice, |_, _, cx| cx.notify()).detach();
+        cx.observe(&models.mic, |_, _, cx| cx.notify()).detach();
+        cx.observe_global::<ThemeState>(|_, cx| cx.notify()).detach();
+        Self { last_mode: VoiceMode::Hold, mounted: false }
+    }
+
+    pub fn mounted(&self) -> bool {
+        self.mounted
+    }
+}
+
+impl Render for ListeningPillView {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let models = Models::get(cx).clone();
+        let mode = models.voice.read(cx).mode;
+        let levels = models.mic.read(cx).levels;
+        if mode != VoiceMode::Off {
+            self.last_mode = mode;
+        }
+        let t = theme(cx);
+        let pill = render_listening_pill(mode, self.last_mode, levels, &t, window, cx);
+        self.mounted = pill.is_some();
+        pill.unwrap_or_else(|| div().absolute().into_any_element())
+    }
 }
