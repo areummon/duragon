@@ -409,3 +409,15 @@ mod surfaces {
         assert_eq!(brief.as_deref(), Some("Prep. Be tough"));
     }
 }
+
+#[test]
+fn row_ends_of_a_wrapped_cjk_line_stay_on_character_boundaries() {
+    let line = "漢字".repeat(40);
+    let mut r = rig(|f| f.multi_line(EnterKey::Newline));
+    r.set(&line);
+    r.keys("ctrl-home end").type_text("x");
+    assert_eq!(r.text().chars().filter(|c| *c == 'x').count(), 1, "End on a wrapped row lands between characters");
+    r.set(&line);
+    r.keys("ctrl-home cmd-delete");
+    assert!(r.text().len() < line.len(), "deleting to the row end removes whole characters");
+}

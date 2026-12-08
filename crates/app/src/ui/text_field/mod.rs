@@ -300,7 +300,7 @@ impl TextField {
             let n = display / MASK.len_utf8();
             self.buf.text().char_indices().nth(n).map_or(self.buf.text().len(), |(i, _)| i)
         } else {
-            display.min(self.buf.text().len())
+            self.buf.text().floor_char_boundary(display)
         }
     }
 
@@ -366,7 +366,7 @@ impl Render for TextField {
         self.listen_for_focus(window, cx);
         let focused = self.is_focused(window);
         let reduced = theme(cx).reduced_motion;
-        self.caret.sync(focused && self.buf.selection().is_empty(), reduced, cx, |f| &mut f.caret);
+        self.caret.sync(focused && window.is_window_active() && self.buf.selection().is_empty(), reduced, cx, |f| &mut f.caret);
         div()
             .w_full()
             .min_w_0()

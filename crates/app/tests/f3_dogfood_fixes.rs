@@ -428,6 +428,8 @@ fn addressed_line_flushes_before_ai_and_thread_reply_composer_caret_and_submit()
     assert!(!card_view.read_with(&h.cx, |c, cx| c.caret_visible(cx)), "unfocused reply box must not show caret");
 
     // Focus the reply composer: caret must become visible.
+    h.cx.update_window(card_handle, |_, window, _| window.activate_window()).unwrap();
+    h.cx.run_until_parked();
     h.cx.update_window(card_handle, |_, window, cx| {
         let fh = card_view.read(cx).focus_handle(cx);
         window.focus(&fh, cx);
