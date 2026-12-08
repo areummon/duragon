@@ -77,6 +77,8 @@ pub struct Workspace {
     listening_pill: Entity<ListeningPillView>,
     /// Number of times `Workspace::render` has run (used by idle-frame tests).
     render_count: u64,
+    /// What the latest close owes back, with the render count it was owed at.
+    owed: Option<(u64, Option<FocusHandle>)>,
     /// Keeps `Workspace` subscribed to the active `NoteEditor` so `SelectionToolbar`, `FindBar`, and `VimPill` update.
     observed_editor: Option<(EntityId, Subscription)>,
 }
@@ -91,8 +93,8 @@ impl Workspace {
         cx.observe(&models.settings, |_, _, cx| cx.notify()).detach();
         cx.observe(&models.layers, |_, _, cx| cx.notify()).detach();
         cx.subscribe_in(&models.layers, window, |this, _, event, window, cx| {
-            if matches!(event, LayersEvent::Closed(_)) {
-                this.restore_focus_if_unusable(window, cx);
+            if let LayersEvent::Closed(layer) = event {
+                this.layer_closed(layer, window, cx);
             }
         })
         .detach();
@@ -133,6 +135,7 @@ impl Workspace {
             last_toast_seq: 0,
             listening_pill: cx.new(ListeningPillView::new),
             render_count: 0,
+            owed: None,
             observed_editor: None,
         }
     }
@@ -149,22 +152,50 @@ impl Workspace {
         self.focus.clone()
     }
 
-    /// Where focus goes once closing a layer leaves it nowhere: what had it before the layer opened, else the
-    /// note, else the workspace root (`escape.ts` `giveBack`). Unrendered handles are skipped.
-    fn restore_lost_focus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(pending) = Models::cloned(cx).layers.update(cx, |l, _| l.take_pending_focus()) else {
-            return;
-        };
-        let editor = Models::get(cx).session.read(cx).scope().and_then(|s| s.editor.clone()).map(|e| e.focus_handle(cx));
-        let target = [pending, editor, Some(self.focus.clone())].into_iter().flatten().find(|h| window.is_focusable_now(h));
-        if let Some(target) = target {
-            window.focus(&target, cx);
+    /// The handle a layer's own surface tracks, for the layers that have one.
+    fn layer_focus(&self, layer: &Layer, cx: &App) -> Option<FocusHandle> {
+        use crate::state::Modal;
+        match layer {
+            Layer::Modal(Modal::Palette) => Some(self.palette.read(cx).focus_handle()),
+            Layer::Modal(Modal::History) => Some(self.history.read(cx).focus_handle()),
+            Layer::Modal(Modal::Customize(_)) => Some(self.customize.read(cx).focus_handle()),
+            Layer::Modal(Modal::Mind(_)) => Some(self.mind_dialog.read(cx).focus_handle()),
+            Layer::Chat => Some(self.chat.read(cx).focus_handle()),
+            Layer::FindBar => Some(self.find_bar.read(cx).focus_handle(cx)),
+            _ => None,
         }
     }
 
-    fn restore_focus_if_unusable(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if window.focused(cx).is_none_or(|h| !window.is_focusable_now(&h)) {
-            self.restore_lost_focus(window, cx);
+    /// A layer left. Focus it held goes back at once, since a layer on its way out takes no keys, and a layer that
+    /// unmounts takes its focus with it on the next draw, which `restore_lost_focus` then answers.
+    fn layer_closed(&mut self, layer: &Layer, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(saved) = Models::cloned(cx).layers.update(cx, |l, _| l.take_owed_focus()) {
+            self.owed = Some((self.render_count, saved));
+        }
+        let held = self.layer_focus(layer, cx).is_some_and(|h| h.contains_focused(window, cx));
+        if held || window.focused(cx).is_none_or(|h| !window.is_focusable_now(&h)) {
+            self.give_focus_back(window, cx);
+        }
+    }
+
+    fn restore_lost_focus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.owed.as_ref().is_some_and(|(at, _)| self.render_count <= at + 1) {
+            self.give_focus_back(window, cx);
+        }
+        self.owed = None;
+    }
+
+    /// To what had focus before the layer opened, else the top dialog, else the note, else the workspace root
+    /// (`escape.ts` `giveBack`). Handles that are not drawn are skipped.
+    fn give_focus_back(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some((_, saved)) = self.owed.take() else {
+            return;
+        };
+        let top_dialog = Models::get(cx).layers.read(cx).top_modal().map(|m| Layer::Modal(m.clone())).and_then(|l| self.layer_focus(&l, cx));
+        let editor = Models::get(cx).session.read(cx).scope().and_then(|s| s.editor.clone()).map(|e| e.focus_handle(cx));
+        let target = [saved, top_dialog, editor, Some(self.focus.clone())].into_iter().flatten().find(|h| window.is_focusable_now(h));
+        if let Some(target) = target {
+            window.focus(&target, cx);
         }
     }
 

@@ -401,3 +401,28 @@ fn escape_and_outside_press_close_a_marks_card_menu() {
     click_at(&mut h, gpui_kit::point(px(1250.), px(500.)));
     assert!(!h.cx.update(|cx| cards[0].read(cx).menu_open()), "an outside press closes the menu");
 }
+
+#[test]
+fn resolving_a_full_screen_thread_gives_focus_back_to_the_note() {
+    let mut h = launch_wide(note_with_quote());
+    h.draw().advance(Duration::from_millis(500));
+    let tid = first_thread_id(&mut h);
+    let th = threads_of(&mut h);
+    let ed = h.cx.update(|cx| Models::get(cx).session.read(cx).scope().and_then(|s| s.editor.clone()).expect("editor"));
+    h.cx.update_window(h.window, |_, window, cx| {
+        let fh = ed.read(cx).focus_handle(cx);
+        window.focus(&fh, cx);
+    })
+    .expect("focus editor");
+    h.draw();
+    open_full(&mut h, &tid);
+    let inside = h.cx.update(|cx| cx.focus_handle());
+    h.cx.update_window(h.window, |_, window, cx| window.focus(&inside, cx)).expect("focus inside");
+    h.draw();
+
+    h.cx.update(|cx| th.update(cx, |t, cx| t.set_status(tid.clone(), ThreadStatus::Resolved, cx)));
+    h.draw();
+    h.settle();
+    let focused = h.cx.update_window(h.window, |_, window, cx| ed.read(cx).focus_handle(cx).is_focused(window)).expect("window");
+    assert!(focused, "typing after Resolve reaches the note");
+}

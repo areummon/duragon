@@ -26,6 +26,10 @@ pub struct HistoryDialog {
 }
 
 impl HistoryDialog {
+    pub fn focus_handle(&self) -> FocusHandle {
+        self.focus.clone()
+    }
+
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let models = Models::get(cx).clone();
         let focus = cx.focus_handle();
