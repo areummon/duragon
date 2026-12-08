@@ -22,6 +22,8 @@ pub const ANCHOR_FRESH_MS: u64 = 900;
 pub const JUST_ARRIVED_MS: u64 = 4000;
 /// A thread that just arrived gets the full tether for 2400ms (`Margin.svelte:65`).
 pub const TETHER_NEW_MS: u64 = 2400;
+/// A quiet mark lives for 2400ms; older entries are dropped on the next push.
+pub const QUIET_MS: u64 = 2400;
 
 const ASKING_TASKS: &[AiTask] = &[AiTask::Read, AiTask::Answer, AiTask::Ask, AiTask::Visualize];
 
@@ -49,6 +51,8 @@ struct FreshWindow {
 pub enum ThreadsEvent {
     Arrived(String),
     MessageArrived(String),
+    /// A read of `target` finished with nothing to say.
+    Quiet(String),
     /// Emitted when a new `Author::Riddled` message arrives so `Voice::auto_speak` can read it aloud.
     RiddledMessage {
         note_id: String,
@@ -194,25 +198,18 @@ impl Threads {
 
     /// Formats a thread's conversation as plain text for Copy (`threads.svelte.ts:threadText`).
     pub fn thread_text(thread: &Thread, mind_name: &str) -> String {
-        let mut out = String::new();
-        if !thread.quote.trim().is_empty() {
-            out.push_str("> ");
-            out.push_str(thread.quote.trim());
-            out.push_str("\n\n");
-        }
-        for (i, m) in thread.messages.iter().enumerate() {
-            if i > 0 {
-                out.push_str("\n\n");
-            }
-            let who = match m.author {
-                Author::You => "You",
-                Author::Riddled => mind_name,
-            };
-            out.push_str(who);
-            out.push_str(": ");
-            out.push_str(m.text.trim());
-        }
-        out
+        thread
+            .messages
+            .iter()
+            .map(|m| {
+                let who = match m.author {
+                    Author::You => "You",
+                    Author::Riddled => mind_name,
+                };
+                format!("{who}: {}", m.text)
+            })
+            .collect::<Vec<_>>()
+            .join("\n\n")
     }
 
     /// Turns a thread into a new note in SQLite, upserts it into `Library`, and opens it (`threads.svelte.ts:makeNote`).
@@ -333,7 +330,9 @@ impl Threads {
             .and_then(|id| self.find(id))
             .is_some_and(|t| !t.pinned);
         if should_close {
-            self.open = None;
+            if let Some(id) = self.open.take() {
+                Self::drop_layers(cx, |l| matches!(l, super::Layer::ThreadFold(f) if *f == id));
+            }
             cx.emit(ThreadsEvent::Changed);
             cx.notify();
         }
@@ -347,6 +346,7 @@ impl Threads {
         if self.open.as_deref() == Some(id.as_str()) {
             self.open = None;
         }
+        Self::drop_layers(cx, |l| is_layer_of(l, Some(&id)));
         self.refresh_open_flag(cx);
         cx.emit(ThreadsEvent::Changed);
         cx.notify();
@@ -373,6 +373,7 @@ impl Threads {
         if self.open.as_deref() == Some(id.as_str()) {
             self.open = None;
         }
+        Self::drop_layers(cx, |l| is_layer_of(l, Some(&id)));
         cx.emit(ThreadsEvent::Changed);
         cx.notify();
 
@@ -450,6 +451,15 @@ impl Threads {
             cx.notify();
         }
         Services::start_ai(cx, AiJob::CancelRead { note_id: self.note_id.clone() });
+    }
+
+    /// Closes thread layers without a window; focus is left to the surface that replaces them.
+    pub fn drop_layers(cx: &mut Context<Self>, pred: impl Fn(&super::Layer) -> bool) {
+        if cx.try_global::<Models>().is_some() {
+            Models::cloned(cx).layers.update(cx, |l, cx| {
+                l.drop_where(pred, cx);
+            });
+        }
     }
 
     /// Applies a `CoreEvent` routed to this note's `Threads` entity.
@@ -540,6 +550,8 @@ impl Threads {
                 }
                 self.drop_thinking(|t| t.target == target);
                 self.seq += 1;
+                cx.emit(ThreadsEvent::Quiet(target.clone()));
+                self.quiet.retain(|q| now.saturating_duration_since(q.at) < Duration::from_millis(QUIET_MS));
                 self.quiet.push(QuietEntry { id: self.seq, target, at: now });
                 cx.emit(ThreadsEvent::Changed);
                 cx.notify();
@@ -588,6 +600,15 @@ impl Threads {
         Models::cloned(cx).library.update(cx, |lib, cx| {
             lib.note_activity(&note_id, has_open, cx);
         });
+    }
+}
+
+/// A fold or full-screen layer of `id`, or of any thread when `id` is `None`.
+pub fn is_layer_of(layer: &super::Layer, id: Option<&str>) -> bool {
+    use super::{Layer, Modal};
+    match layer {
+        Layer::ThreadFold(t) | Layer::Modal(Modal::ThreadFull(t)) => id.is_none_or(|id| id == t),
+        _ => false,
     }
 }
 

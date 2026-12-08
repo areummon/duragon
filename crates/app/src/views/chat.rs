@@ -4,10 +4,12 @@
 //! Right-hand slide-in drawer (`min(480, vw)`, 380ms `tokens::DRAWER`) bound to the open note's
 //! `NoteScope::chat` entity. Renders header, scrollable message list (`InkText` + `Drawing`),
 //! `EarlierInChat` summary editor, empty-state chips, thinking blot, and composer input.
+use std::collections::HashMap;
+use std::rc::Rc;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use duragon_core::model::{Author, DrawingState, Symbol};
+use duragon_core::model::{Author, DrawingState, Symbol, ThreadStatus};
 use gpui_kit::*;
 
 use crate::effects;
@@ -18,7 +20,10 @@ use crate::ui::{icon_with_stroke, r, Icon, Stroke};
 use crate::verify::test_id::{TestId, TestIdExt};
 
 use super::drawing::{render_drawing_card, DrawingSize, OnLarger};
-use super::ink_text::{ask_about_symbol, render_ink_text, InkTextProps};
+use super::ink_text::{ask_about_symbol, parse_reply, render_ink_blocks, Block, InkTextProps};
+
+/// The own-message bubble rises in over 240ms (`ink-in`).
+const USER_IN_MS: f32 = 240.0;
 
 const CHIPS: [&str; 3] = [
     "What am I still misunderstanding?",
@@ -27,10 +32,9 @@ const CHIPS: [&str; 3] = [
 ];
 
 pub struct ChatPanel {
-    focus: FocusHandle,
-    caret: crate::ui::CaretBlink,
+    composer: Entity<ChatComposer>,
+    composer_focus: FocusHandle,
     scroll: ScrollHandle,
-    draft: String,
     copied_until: Option<Instant>,
     summary_open: bool,
     summary_focused: bool,
@@ -39,6 +43,9 @@ pub struct ChatPanel {
     last_msg_count: usize,
     last_waiting: bool,
     observed_chat: Option<(EntityId, Subscription)>,
+    observed_threads: Option<(EntityId, Subscription)>,
+    /// Parsed blocks per message id, keyed by the text they were parsed from.
+    parsed: HashMap<String, (String, Rc<Vec<Block>>)>,
     /// Optional forced step for drawings inside chat (used by parity states).
     forced_drawing_step: Option<usize>,
 }
@@ -46,7 +53,12 @@ pub struct ChatPanel {
 impl ChatPanel {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let models = Models::get(cx).clone();
-        let focus = cx.focus_handle();
+        let composer = cx.new(ChatComposer::new);
+        let composer_focus = composer.read(cx).focus.clone();
+        cx.subscribe_in(&composer, window, |this, _, event: &ComposerEvent, window, cx| match event {
+            ComposerEvent::Submit => this.submit(None, window, cx),
+        })
+        .detach();
 
         cx.observe(&models.session, |_, _, cx| cx.notify()).detach();
         cx.observe(&models.library, |_, _, cx| cx.notify()).detach();
@@ -55,17 +67,16 @@ impl ChatPanel {
 
         cx.subscribe_in(&models.layers, window, |this, _, event, window, cx| {
             if let LayersEvent::Opened(Layer::Chat) = event {
-                window.focus(&this.focus, cx);
+                window.focus(&this.composer_focus, cx);
                 cx.notify();
             }
         })
         .detach();
 
         Self {
-            focus,
-            caret: crate::ui::CaretBlink::default(),
+            composer,
+            composer_focus,
             scroll: ScrollHandle::new(),
-            draft: String::new(),
             copied_until: None,
             summary_open: false,
             summary_focused: false,
@@ -74,27 +85,47 @@ impl ChatPanel {
             last_msg_count: 0,
             last_waiting: false,
             observed_chat: None,
+            observed_threads: None,
+            parsed: HashMap::new(),
             forced_drawing_step: None,
         }
     }
 
     pub fn focus_handle(&self) -> FocusHandle {
-        self.focus.clone()
+        self.composer_focus.clone()
     }
 
-    pub fn draft(&self) -> &str {
-        &self.draft
+    pub fn draft(&self, cx: &App) -> String {
+        self.composer.read(cx).draft.clone()
     }
 
     pub fn set_draft(&mut self, text: impl Into<String>, cx: &mut Context<Self>) {
-        self.draft = text.into();
-        cx.notify();
+        self.composer.update(cx, |c, cx| c.set_draft(text, cx));
     }
 
     /// Pins the step shown for drawings rendered inside chat messages (used by parity states).
     pub fn set_forced_drawing_step(&mut self, step: Option<usize>, cx: &mut Context<Self>) {
         self.forced_drawing_step = step;
         cx.notify();
+    }
+
+    /// The header's "N threads (M open)", read live from the note's `Threads`.
+    pub fn thread_counts(cx: &App) -> (usize, usize) {
+        Models::get(cx).session.read(cx).scope().map_or((0, 0), |s| {
+            let list = &s.threads.read(cx).list;
+            (list.len(), list.iter().filter(|t| t.status == ThreadStatus::Open).count())
+        })
+    }
+
+    fn blocks_for(&mut self, id: &str, text: &str) -> Rc<Vec<Block>> {
+        if let Some((cached_text, blocks)) = self.parsed.get(id) {
+            if cached_text == text {
+                return blocks.clone();
+            }
+        }
+        let blocks = Rc::new(parse_reply(text));
+        self.parsed.insert(id.to_string(), (text.to_string(), blocks.clone()));
+        blocks
     }
 
     fn caret_paragraph(cx: &App) -> String {
@@ -115,12 +146,11 @@ impl ChatPanel {
             .unwrap_or_default()
     }
 
+    /// Sends `text`, or the draft when `None`. Either way the draft is spent, so a suggestion chip clears
+    /// whatever was half typed.
     pub fn submit(&mut self, text: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
-        let to_send = match text {
-            Some(explicit) => explicit,
-            None => std::mem::take(&mut self.draft),
-        };
-        let trimmed = to_send.trim().to_string();
+        let drafted = self.composer.update(cx, |c, cx| c.take_draft(cx));
+        let trimmed = text.unwrap_or(drafted).trim().to_string();
         if trimmed.is_empty() {
             return;
         }
@@ -128,7 +158,7 @@ impl ChatPanel {
         if let Some(chat) = Models::get(cx).session.read(cx).scope().map(|s| s.chat.clone()) {
             chat.update(cx, |c, cx| c.send(trimmed, near, cx));
         }
-        window.focus(&self.focus, cx);
+        window.focus(&self.composer_focus, cx);
         cx.notify();
     }
 
@@ -136,7 +166,7 @@ impl ChatPanel {
         if let Some(chat) = Models::get(cx).session.read(cx).scope().map(|s| s.chat.clone()) {
             chat.update(cx, |c, cx| c.clear(cx));
         }
-        window.focus(&self.focus, cx);
+        window.focus(&self.composer_focus, cx);
         cx.notify();
     }
 
@@ -163,59 +193,6 @@ impl ChatPanel {
         Models::cloned(cx).layers.update(cx, |l, cx| {
             l.close(|layer| matches!(layer, Layer::Chat), window, cx);
         });
-    }
-
-    fn on_composer_key_down(&mut self, e: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
-        let k = &e.keystroke;
-        let mod_key = k.modifiers.control || k.modifiers.platform;
-        if k.key.eq_ignore_ascii_case("escape") {
-            return;
-        }
-        if matches!(k.key.as_str(), "enter" | "return") {
-            cx.stop_propagation();
-            if k.modifiers.shift {
-                self.draft.push('\n');
-                cx.notify();
-            } else {
-                self.submit(None, window, cx);
-            }
-            return;
-        }
-        if k.key == "backspace" {
-            cx.stop_propagation();
-            self.draft.pop();
-            self.caret.reset(cx, |this| &mut this.caret);
-            cx.notify();
-            return;
-        }
-        if mod_key && k.key.eq_ignore_ascii_case("v") {
-            cx.stop_propagation();
-            if let Some(item) = cx.read_from_clipboard() {
-                if let Some(txt) = item.text() {
-                    self.draft.push_str(&txt);
-                    self.caret.reset(cx, |this| &mut this.caret);
-                    cx.notify();
-                }
-            }
-            return;
-        }
-        if !mod_key && !k.modifiers.alt {
-            if let Some(ch) = &k.key_char {
-                if !ch.is_empty() && !ch.chars().all(|c| c.is_control()) {
-                    cx.stop_propagation();
-                    self.draft.push_str(ch);
-                    self.caret.reset(cx, |this| &mut this.caret);
-                    cx.notify();
-                    return;
-                }
-            }
-            if k.key == "space" {
-                cx.stop_propagation();
-                self.draft.push(' ');
-                self.caret.reset(cx, |this| &mut this.caret);
-                cx.notify();
-            }
-        }
     }
 
     fn commit_summary(&mut self, cx: &mut Context<Self>) {
@@ -266,6 +243,14 @@ impl Render for ChatPanel {
             self.summary_open = false;
             self.summary_focused = false;
         }
+        let active_threads = scope.as_ref().map(|s| s.threads.clone());
+        let active_threads_id = active_threads.as_ref().map(Entity::entity_id);
+        if self.observed_threads.as_ref().map(|(id, _)| *id) != active_threads_id {
+            self.observed_threads = active_threads.as_ref().map(|th| {
+                let sub = cx.observe(th, |_, _, cx| cx.notify());
+                (th.entity_id(), sub)
+            });
+        }
 
         let target = if open {
             Visual::SHOWN
@@ -298,18 +283,13 @@ impl Render for ChatPanel {
             None => ("Untitled".to_string(), "Duragon".to_string()),
         };
 
-        let (messages, summary, waiting, pinned, (n_threads, n_open)) = match active_chat.as_ref() {
+        let (n_threads, n_open) = Self::thread_counts(cx);
+        let (messages, summary, waiting, pinned) = match active_chat.as_ref() {
             Some(c) => {
                 let r = c.read(cx);
-                (
-                    r.messages().to_vec(),
-                    r.summary().to_string(),
-                    r.waiting(),
-                    r.pinned(),
-                    r.thread_counts(),
-                )
+                (r.messages_arc(), r.summary().to_string(), r.waiting(), r.pinned())
             }
-            None => (Vec::new(), String::new(), false, false, (0, 0)),
+            None => (Arc::new(Vec::new()), String::new(), false, false),
         };
 
         if !self.summary_focused && self.summary_draft != summary {
@@ -550,16 +530,32 @@ impl Render for ChatPanel {
             body = body.child(chips_col);
         } else {
             let chat_for_ask = active_chat.clone();
+            if self.parsed.len() > messages.len() {
+                let live: std::collections::HashSet<&str> = messages.iter().map(|m| m.id.as_str()).collect();
+                self.parsed.retain(|k, _| live.contains(k.as_str()));
+            }
             for (mi, m) in messages.iter().enumerate() {
                 if m.author == Author::You {
+                    let blocks = self.blocks_for(&m.id, &m.text);
+                    let in_p = active_chat
+                        .as_ref()
+                        .and_then(|c| c.read(cx).fresh_elapsed_ms(&m.id, cx))
+                        .map_or(1.0, |ms| (ms / USER_IN_MS).clamp(0.0, 1.0));
+                    if in_p < 1.0 {
+                        window.request_animation_frame();
+                    }
+                    let rise = if t.reduced_motion { 0.0 } else { 2.0 * (1.0 - in_p) };
                     let bubble = div()
                         .self_end()
+                        .relative()
+                        .top(px(rise))
+                        .opacity(in_p)
                         .max_w(relative(0.85))
                         .px(px(14.))
                         .py(px(8.))
                         .rounded(px(16.))
                         .bg(t.c.shelf)
-                        .child(render_ink_text(
+                        .child(render_ink_blocks(
                             InkTextProps {
                                 id: ("chat-msg-you", mi).into(),
                                 text: &m.text,
@@ -573,6 +569,7 @@ impl Render for ChatPanel {
                                 symbols: &[],
                                 on_ask: None,
                             },
+                            &blocks,
                             window,
                             cx,
                         ));
@@ -589,7 +586,8 @@ impl Render for ChatPanel {
                         }) as super::ink_text::OnAskSymbol
                     });
 
-                    let mut reply = div().flex().flex_col().w_full().child(render_ink_text(
+                    let blocks = self.blocks_for(&m.id, &m.text);
+                    let mut reply = div().flex().flex_col().w_full().child(render_ink_blocks(
                         InkTextProps {
                             id: ("chat-msg-mind", mi).into(),
                             text: &m.text,
@@ -603,6 +601,7 @@ impl Render for ChatPanel {
                             symbols: &m.symbols,
                             on_ask,
                         },
+                        &blocks,
                         window,
                         cx,
                     ));
@@ -664,35 +663,156 @@ impl Render for ChatPanel {
             }
         }
 
-        // Compose footer
-        let can_send = !self.draft.trim().is_empty();
-        let composer_focused = self.focus.is_focused(window);
-        self.caret.sync(composer_focused, t.reduced_motion, cx, |this| &mut this.caret);
-        let send_btn = {
-            let mut btn = div()
-                .test_id(TestId::ChatSend)
-                .flex_none()
-                .size(px(30.))
-                .rounded_full()
-                .bg(t.c.ink)
-                .text_color(t.c.paper)
-                .flex()
-                .items_center()
-                .justify_center()
-                .child(icon_with_stroke(Icon::ArrowUp, r(16.), Stroke::W18).text_color(t.c.paper));
-            if can_send {
-                btn = btn
-                    .cursor(crate::cursors::hand())
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        this.submit(None, window, cx);
-                    }));
-            } else {
-                btn = btn.opacity(0.3);
-            }
-            btn
-        };
+        let panel = div()
+            .test_id(TestId::ChatPanel)
+            .absolute()
+            .top_0()
+            .bottom_0()
+            .right(-drawer_v.offset.x)
+            .w(px(panel_w))
+            .bg(t.c.paper)
+            .border_l_1()
+            .border_color(t.c.rule)
+            .opacity(drawer_v.opacity)
+            .flex()
+            .flex_col()
+            .on_scroll(|_, _, cx| cx.stop_propagation())
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .child(header)
+            .child(body)
+            .child(self.composer.clone());
 
-        let composer_input = div()
+        let mut layer = div().absolute().inset_0();
+        if open && !pinned {
+            layer = layer.child(
+                div()
+                    .id("chat-scrim")
+                    .absolute()
+                    .inset_0()
+                    .on_scroll(|_, _, cx| cx.stop_propagation())
+                    .on_mouse_down(MouseButton::Left, |_, window, cx| {
+                        cx.stop_propagation();
+                        Self::close(window, cx);
+                    }),
+            );
+        }
+        layer.child(panel).into_any_element()
+    }
+}
+
+pub enum ComposerEvent {
+    Submit,
+}
+
+impl EventEmitter<ComposerEvent> for ChatComposer {}
+
+/// The chat input row. Owns the draft and the caret blink so a blink repaints only this row, not the
+/// message list.
+pub struct ChatComposer {
+    focus: FocusHandle,
+    caret: crate::ui::CaretBlink,
+    draft: String,
+}
+
+impl ChatComposer {
+    fn new(cx: &mut Context<Self>) -> Self {
+        Self {
+            focus: cx.focus_handle(),
+            caret: crate::ui::CaretBlink::default(),
+            draft: String::new(),
+        }
+    }
+
+    fn set_draft(&mut self, text: impl Into<String>, cx: &mut Context<Self>) {
+        self.draft = text.into();
+        cx.notify();
+    }
+
+    fn take_draft(&mut self, cx: &mut Context<Self>) -> String {
+        cx.notify();
+        std::mem::take(&mut self.draft)
+    }
+
+    fn on_key_down(&mut self, e: &KeyDownEvent, _window: &mut Window, cx: &mut Context<Self>) {
+        let k = &e.keystroke;
+        let mod_key = k.modifiers.control || k.modifiers.platform;
+        if k.key.eq_ignore_ascii_case("escape") {
+            return;
+        }
+        if matches!(k.key.as_str(), "enter" | "return") {
+            cx.stop_propagation();
+            if k.modifiers.shift {
+                self.draft.push('\n');
+                cx.notify();
+            } else {
+                cx.emit(ComposerEvent::Submit);
+            }
+            return;
+        }
+        if k.key == "backspace" {
+            cx.stop_propagation();
+            self.draft.pop();
+            self.caret.reset(cx, |this| &mut this.caret);
+            cx.notify();
+            return;
+        }
+        if mod_key && k.key.eq_ignore_ascii_case("v") {
+            cx.stop_propagation();
+            if let Some(item) = cx.read_from_clipboard() {
+                if let Some(txt) = item.text() {
+                    self.draft.push_str(&txt);
+                    self.caret.reset(cx, |this| &mut this.caret);
+                    cx.notify();
+                }
+            }
+            return;
+        }
+        if !mod_key && !k.modifiers.alt {
+            if let Some(ch) = &k.key_char {
+                if !ch.is_empty() && !ch.chars().all(|c| c.is_control()) {
+                    cx.stop_propagation();
+                    self.draft.push_str(ch);
+                    self.caret.reset(cx, |this| &mut this.caret);
+                    cx.notify();
+                    return;
+                }
+            }
+            if k.key == "space" {
+                cx.stop_propagation();
+                self.draft.push(' ');
+                self.caret.reset(cx, |this| &mut this.caret);
+                cx.notify();
+            }
+        }
+    }
+}
+
+impl Render for ChatComposer {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let t = theme(cx);
+        let can_send = !self.draft.trim().is_empty();
+        let focused = self.focus.is_focused(window);
+        self.caret.sync(focused, t.reduced_motion, cx, |this| &mut this.caret);
+        let mut send_btn = div()
+            .test_id(TestId::ChatSend)
+            .flex_none()
+            .size(px(30.))
+            .rounded_full()
+            .bg(t.c.ink)
+            .text_color(t.c.paper)
+            .flex()
+            .items_center()
+            .justify_center()
+            .child(icon_with_stroke(Icon::ArrowUp, r(16.), Stroke::W18).text_color(t.c.paper));
+        if can_send {
+            send_btn = send_btn
+                .cursor(crate::cursors::hand())
+                .on_click(cx.listener(|_, _, _, cx| cx.emit(ComposerEvent::Submit)));
+        } else {
+            send_btn = send_btn.opacity(0.3);
+        }
+
+        let input = div()
             .test_id(TestId::ChatInput)
             .track_focus(&self.focus)
             .flex_1()
@@ -711,11 +831,11 @@ impl Render for ChatPanel {
                     cx.notify();
                 }),
             )
-            .on_key_down(cx.listener(Self::on_composer_key_down))
+            .on_key_down(cx.listener(Self::on_key_down))
             .child(crate::ui::composer_content(
                 &self.draft,
                 "Ask about this note…",
-                composer_focused,
+                focused,
                 self.caret.visible(),
                 18.0,
                 t.c.ink,
@@ -723,7 +843,7 @@ impl Render for ChatPanel {
                 Hsla::from(t.c.faint),
             ));
 
-        let compose = div()
+        div()
             .flex()
             .items_center()
             .gap(px(12.))
@@ -733,42 +853,7 @@ impl Render for ChatPanel {
             .pr(px(20.))
             .pb(px(18.))
             .pl(px(24.))
-            .child(composer_input)
-            .child(send_btn);
-
-        let panel = div()
-            .test_id(TestId::ChatPanel)
-            .absolute()
-            .top_0()
-            .bottom_0()
-            .right(-drawer_v.offset.x)
-            .w(px(panel_w))
-            .bg(t.c.paper)
-            .border_l_1()
-            .border_color(t.c.rule)
-            .opacity(drawer_v.opacity)
-            .flex()
-            .flex_col()
-            .on_scroll(|_, _, cx| cx.stop_propagation())
-            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .child(header)
-            .child(body)
-            .child(compose);
-
-        let mut layer = div().absolute().inset_0();
-        if open && !pinned {
-            layer = layer.child(
-                div()
-                    .id("chat-scrim")
-                    .absolute()
-                    .inset_0()
-                    .on_scroll(|_, _, cx| cx.stop_propagation())
-                    .on_mouse_down(MouseButton::Left, |_, window, cx| {
-                        cx.stop_propagation();
-                        Self::close(window, cx);
-                    }),
-            );
-        }
-        layer.child(panel).into_any_element()
+            .child(input)
+            .child(send_btn)
     }
 }

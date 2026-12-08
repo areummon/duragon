@@ -193,6 +193,27 @@ impl Layers {
         true
     }
 
+    /// Removes every layer matching `pred` without touching focus, for state changes that happen with no
+    /// window in hand (a thread resolving, a note switch). Returns whether anything closed.
+    pub fn drop_where(&mut self, pred: impl Fn(&Layer) -> bool, cx: &mut Context<Self>) -> bool {
+        let mut closed = Vec::new();
+        self.stack.retain(|(layer, _)| {
+            let hit = pred(layer);
+            if hit {
+                closed.push(layer.clone());
+            }
+            !hit
+        });
+        if closed.is_empty() {
+            return false;
+        }
+        for layer in closed.into_iter().rev() {
+            cx.emit(LayersEvent::Closed(layer));
+        }
+        cx.notify();
+        true
+    }
+
     /// Spec 8.1 dispatch rule: a modal toggle does nothing while another modal is on top,
     /// except closing its own modal. Returns whether the toggle acted.
     pub fn toggle_modal(&mut self, modal: Modal, window: &mut Window, cx: &mut Context<Self>) -> bool {

@@ -84,8 +84,12 @@ impl Page {
         self.header.update(cx, |h, cx| h.close_menu(cx))
     }
 
+    /// Closes every open thread options menu: margin cards, inline answers and marks-mode cards.
     pub fn close_margin_menus(&mut self, cx: &mut Context<Self>) -> bool {
-        self.margin.update(cx, |m, cx| m.close_menus(cx))
+        let in_margin = self.margin.update(cx, |m, cx| m.close_menus(cx));
+        let editor = Models::get(cx).session.read(cx).scope().and_then(|s| s.editor.clone());
+        let in_note = editor.is_some_and(|e| e.update(cx, |e, cx| e.close_widget_menus(cx)));
+        in_margin || in_note
     }
 
     /// Programmatically scrolls the page (used by parity states such as `app-scrolled`).

@@ -220,7 +220,7 @@ fn fresh_drawing_auto_advances_layers_and_settles_to_zero_idle_frames() {
     let pending_settled = vcx.update(|w, cx| w.simulate_next_frame(cx));
     assert_eq!(pending_settled, 0, "settled Drawing must request 0 idle animation frames");
 
-    // Under reduced_motion, a fresh drawing snaps immediately with 0 animation frames.
+    // Under reduced_motion a fresh drawing still plays its timed step reveal (`Drawing.svelte` only skips the stroke wipe).
     let mut cx_rm = TestAppContext::single();
     init_test_app(&mut cx_rm, true);
     let (_view_rm, vcx_rm) = cx_rm.add_window_view(|_, _| DrawingHarness {
@@ -230,7 +230,7 @@ fn fresh_drawing_auto_advances_layers_and_settles_to_zero_idle_frames() {
     });
     vcx_rm.run_until_parked();
     let pending_rm = vcx_rm.update(|w, cx| w.simulate_next_frame(cx));
-    assert_eq!(pending_rm, 0, "reduced_motion Drawing must snap immediately with 0 animation frames");
+    assert!(pending_rm > 0, "reduced_motion Drawing keeps the timed step reveal");
 }
 
 #[test]

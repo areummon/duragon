@@ -134,6 +134,9 @@ impl Session {
 
     fn show(&mut self, note: Note, cx: &mut Context<Self>) {
         self.open_seq += 1;
+        Models::cloned(cx).layers.update(cx, |l, cx| {
+            l.drop_where(|layer| super::threads::is_layer_of(layer, None), cx);
+        });
         let prev_pinned = self.scope.as_ref().is_some_and(|s| s.chat.read(cx).pinned());
         if let Some(prev) = self.scope.as_ref().and_then(|s| s.editor.as_ref()) {
             prev.update(cx, |e, cx| e.retire(cx));

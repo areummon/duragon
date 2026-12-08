@@ -63,6 +63,28 @@ impl WidgetHost {
     pub fn clear(&mut self) {
         self.views.clear();
     }
+
+    /// The thread cards mounted in the note: marks-mode cards and the open card of each inline answer.
+    pub fn cards(&self, cx: &App) -> Vec<Entity<ThreadCard>> {
+        self.views
+            .values()
+            .filter_map(|v| v.clone().downcast::<InlineThreadCardView>().ok().map(|c| c.read(cx).card.clone()))
+            .collect()
+    }
+
+    /// Closes the options menu of every live inline answer and marks-mode card; true if one was open.
+    pub fn close_menus(&self, cx: &mut App) -> bool {
+        let mut closed = false;
+        for view in self.views.values() {
+            if let Ok(answer) = view.clone().downcast::<InlineAnswerView>() {
+                closed |= answer.update(cx, |a, cx| a.close_menu(cx));
+            } else if let Ok(card) = view.clone().downcast::<InlineThreadCardView>() {
+                let inner = card.read(cx).card.clone();
+                closed |= inner.update(cx, |c, cx| c.close_menu(cx));
+            }
+        }
+        closed
+    }
 }
 
 /// Inline answer block widget (`src/lib/components/InlineAnswer.svelte`, spec 4.13 & 7.11).
@@ -83,6 +105,14 @@ impl InlineAnswerView {
             open_card: None,
             menu_open: false,
         }
+    }
+
+    fn close_menu(&mut self, cx: &mut Context<Self>) -> bool {
+        let was_open = std::mem::take(&mut self.menu_open);
+        if was_open {
+            cx.notify();
+        }
+        was_open
     }
 }
 
@@ -136,7 +166,13 @@ impl Render for InlineAnswerView {
             .my(px(18.))
             .pl(px(22.))
             .on_hover(on_hover)
-            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _, _, cx| {
+                    cx.stop_propagation();
+                    this.close_menu(cx);
+                }),
+            )
             .on_key_down(|_, _, cx| cx.stop_propagation())
             .child(div().absolute().left(px(-2.)).top(px(blot_top)).child(blot_el));
 

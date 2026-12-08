@@ -643,7 +643,7 @@ pub fn render_drawing_card(
             let total = captions.len();
             let svg_h = hash_svg(svg_str);
             let now = cx.background_executor().now();
-            let should_play = fresh && !t.reduced_motion && forced_step.is_none();
+            let should_play = fresh && forced_step.is_none();
 
             let state = window.use_keyed_state((id.clone(), "playback"), cx, |_, _| PlaybackState {
                 svg_hash: svg_h,
@@ -674,19 +674,6 @@ pub fn render_drawing_card(
                     if st.shown != clamped || st.playing || st.transitions.iter().any(Option::is_some) {
                         st.shown = clamped;
                         st.playing = false;
-                        st.transitions.fill(None);
-                        mutated = true;
-                    }
-                    for op in opacities.iter_mut().take(st.shown) {
-                        *op = 1.0;
-                    }
-                } else if t.reduced_motion {
-                    if st.playing {
-                        st.shown = total;
-                        st.playing = false;
-                        mutated = true;
-                    }
-                    if st.transitions.iter().any(Option::is_some) {
                         st.transitions.fill(None);
                         mutated = true;
                     }
@@ -910,7 +897,6 @@ pub fn render_drawing_card(
                 let st_next = state.clone();
                 let st_replay = state.clone();
 
-                let reduced = t.reduced_motion;
                 let controls = div()
                     .flex()
                     .flex_none()
@@ -932,7 +918,7 @@ pub fn render_drawing_card(
                                 let prev = s.shown;
                                 s.playing = false;
                                 s.shown = s.shown.saturating_sub(1).max(1);
-                                if !reduced && s.shown < prev {
+                                if s.shown < prev {
                                     if let Some(slot) = s.transitions.get_mut(s.shown) {
                                         *slot = Some(StepTransition::Hide(now));
                                     }
@@ -960,7 +946,7 @@ pub fn render_drawing_card(
                                 let prev = s.shown;
                                 s.playing = false;
                                 s.shown = (s.shown + 1).min(total);
-                                if !reduced && s.shown > prev {
+                                if s.shown > prev {
                                     if let Some(slot) = s.transitions.get_mut(prev) {
                                         *slot = Some(StepTransition::Reveal(now));
                                     }
@@ -980,15 +966,10 @@ pub fn render_drawing_card(
                             let now = cx.background_executor().now();
                             st_replay.update(cx, |s, cx| {
                                 s.transitions.fill(None);
-                                if reduced {
-                                    s.shown = total;
-                                    s.playing = false;
-                                } else {
-                                    s.shown = 0;
-                                    s.playing = true;
-                                    s.started_at = now;
-                                    window.request_animation_frame();
-                                }
+                                s.shown = 0;
+                                s.playing = true;
+                                s.started_at = now;
+                                window.request_animation_frame();
                                 cx.notify();
                             });
                         },
