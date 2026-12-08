@@ -241,7 +241,7 @@ impl MicLevels {
 
 enum ListenJob {
     Start { hands_free: bool, chosen: String },
-    Stop { insert_words: bool, seq: u64 },
+    Stop { insert_words: bool },
 }
 
 /// App-wide voice store: helper status, mic levels, push-to-talk, TTS playback, and auto-read.
@@ -267,7 +267,6 @@ pub struct Voice {
     spoken: HashSet<String>,
     starting_speech: bool,
     initialized: bool,
-    listen_seq: u64,
     listen_lane: VecDeque<ListenJob>,
     listen_running: bool,
     /// Per-note subscriptions (editor typing → interrupt speech, chat arrival → auto-read).
@@ -607,7 +606,6 @@ impl Voice {
         if cx.try_global::<Services>().is_none() {
             return;
         }
-        self.listen_seq += 1;
         let chosen = Models::get(cx).settings.read(cx).value().listen_model.clone();
         self.listen_lane.push_back(ListenJob::Start { hands_free, chosen });
         self.pump_listen(cx);
@@ -617,9 +615,7 @@ impl Voice {
         if cx.try_global::<Services>().is_none() {
             return;
         }
-        self.listen_seq += 1;
-        let seq = self.listen_seq;
-        self.listen_lane.push_back(ListenJob::Stop { insert_words, seq });
+        self.listen_lane.push_back(ListenJob::Stop { insert_words });
         self.pump_listen(cx);
     }
 
@@ -632,7 +628,7 @@ impl Voice {
             return;
         };
         self.listen_running = true;
-        let (task, insert_at) = match job {
+        let (task, insert) = match job {
             ListenJob::Start { hands_free, chosen } => (
                 Services::run_async(cx, move |s| {
                     Box::pin(async move {
@@ -645,21 +641,19 @@ impl Voice {
                         Ok(String::new())
                     })
                 }),
-                None,
+                false,
             ),
-            ListenJob::Stop { insert_words, seq } => (
+            ListenJob::Stop { insert_words } => (
                 Services::run_async(cx, |s| Box::pin(async move { s.voice.listen_stop().await })),
-                insert_words.then_some(seq),
+                insert_words,
             ),
         };
         cx.spawn(async move |this, cx| {
             let text = task.await.unwrap_or_default();
             let _ = this.update(cx, |v, cx| {
                 v.listen_running = false;
-                if let Some(seq) = insert_at {
-                    if v.listen_seq == seq && !text.trim().is_empty() {
-                        insert_transcript_into_target(&text, false, cx);
-                    }
+                if insert && !text.trim().is_empty() {
+                    insert_transcript_into_target(&text, false, cx);
                 }
                 v.pump_listen(cx);
             });

@@ -540,7 +540,7 @@ impl Render for ChatPanel {
                     let in_p = active_chat
                         .as_ref()
                         .and_then(|c| c.read(cx).fresh_elapsed_ms(&m.id, cx))
-                        .map_or(1.0, |ms| (ms / USER_IN_MS).clamp(0.0, 1.0));
+                        .map_or(1.0, |ms| crate::motion::Ease::Step.sample((ms / USER_IN_MS).clamp(0.0, 1.0)));
                     if in_p < 1.0 {
                         window.request_animation_frame();
                     }

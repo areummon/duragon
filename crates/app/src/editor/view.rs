@@ -228,7 +228,6 @@ impl NoteEditor {
         }
     }
 
-    /// The line a read-along is in flight for, until it is answered, cancelled, or its line is deleted.
     /// Where `target` sits in the current document, indexed once per document version.
     pub fn quote_range(&self, target: &str) -> Option<std::ops::Range<Pos>> {
         self.riddle.quotes.borrow_mut().find(&self.state.doc, target)
@@ -242,6 +241,7 @@ impl NoteEditor {
         self.widgets.close_menus(cx)
     }
 
+    /// The line a read-along is in flight for, until it is answered, cancelled, or its line is deleted.
     pub fn read_target(&self) -> Option<&str> {
         self.riddle.changes.read_target()
     }
