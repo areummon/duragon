@@ -81,7 +81,7 @@ impl CommandPalette {
 
     fn can_create(&self) -> bool {
         let typed = self.typed();
-        !typed.is_empty() && !self.results.iter().any(|r| r.title.eq_ignore_ascii_case(typed))
+        !typed.is_empty() && !self.results.iter().any(|r| r.title.to_lowercase() == typed.to_lowercase())
     }
 
     fn count(&self) -> usize {
