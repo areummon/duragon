@@ -49,6 +49,13 @@ pub type KeyDone = Box<dyn FnOnce(Result<(), String>, &mut App)>;
  /// Called once the save that carried an edit has settled; `true` when it was stored.
 pub type SaveDone = Box<dyn FnOnce(bool, &mut App)>;
 
+/// What waits for the lane, in the order it was asked. Saves queued back to back coalesce into one.
+enum Job {
+    Save(PendingSave),
+    Key(KeyOp, KeyDone),
+    Probe(Option<String>),
+}
+
 struct PendingSave {
     done: Vec<SaveDone>,
     seq: u64,
@@ -69,10 +76,9 @@ pub struct SettingsStore {
     server_checks: HashMap<String, u64>,
     edit_seq: u64,
     in_flight: bool,
-    pending: Option<PendingSave>,
+    lane: VecDeque<Job>,
     about_edits_in_flight: usize,
     consent_prompt: Option<ConsentPrompt>,
-    key_queue: VecDeque<(KeyOp, KeyDone)>,
     key_running: bool,
 }
 
@@ -144,7 +150,14 @@ impl SettingsStore {
             self.about_edits_in_flight += 1;
         }
 
-        let next = match self.pending.take() {
+        let prev = match self.lane.back() {
+            Some(Job::Save(_)) => match self.lane.pop_back() {
+                Some(Job::Save(prev)) => Some(prev),
+                _ => None,
+            },
+            _ => None,
+        };
+        let next = match prev {
             Some(mut prev) => PendingSave {
                 done: {
                     prev.done.extend(done);
@@ -165,108 +178,94 @@ impl SettingsStore {
                 about_edits: usize::from(about_changed),
             },
         };
-        self.pending = Some(next);
+        self.lane.push_back(Job::Save(next));
 
         self.pump(cx);
     }
 
-    fn drain_save_lane(&mut self, cx: &mut Context<Self>) {
-        let Some(job) = self.pending.take() else {
-            self.in_flight = false;
-            return;
-        };
+    fn drain_save_lane(&mut self, mut job: PendingSave, cx: &mut Context<Self>) {
         self.in_flight = true;
 
         cx.spawn(async move |this, cx| {
-            let mut current = Some(job);
-            while let Some(mut job) = current {
-                let snap = job.snapshot.clone();
-                let plan_task = cx.update(|cx| Services::query(cx, move |s| credentials::plan_save(&s.db, snap)));
-                let plan_res = plan_task.await;
+            let snap = job.snapshot.clone();
+            let plan_task = cx.update(|cx| Services::query(cx, move |s| credentials::plan_save(&s.db, snap)));
+            let plan_res = plan_task.await;
 
-                let outcome: Result<(), SaveError> = match plan_res {
-                    Err(e) => Err(SaveError::Failed(anyhow::anyhow!("{e}"))),
-                    Ok(plan) => {
-                        let allowed = if plan.asks().is_empty() {
-                            true
-                        } else {
-                            let ask_task = cx.update(|cx| {
-                                let hook = this.read_with(cx, |s, _| s.consent_prompt.clone()).ok().flatten();
-                                match hook {
-                                    Some(f) => f(plan.asks(), cx),
-                                    None => default_consent_prompt(plan.asks(), cx),
-                                }
-                            });
-                            ask_task.await
-                        };
-                        let commit_task = cx.update(|cx| {
-                            Services::query(cx, move |s| Ok(plan.commit(&s.db, &s.credentials, allowed)))
-                        });
-                        match commit_task.await {
-                            Ok(inner) => inner,
-                            Err(e) => Err(SaveError::Failed(anyhow::anyhow!("{e}"))),
-                        }
-                    }
-                };
-
-                let stored = outcome.is_ok();
-                match outcome {
-                    Ok(()) => {
-                        let _ = this.update(cx, |store, cx| {
-                            if job.about_edits > 0 {
-                                store.about_edits_in_flight = store.about_edits_in_flight.saturating_sub(job.about_edits);
-                            }
-                            if job.providers_changed {
-                                store.refresh_credentials(cx);
-                                store.check_servers(None, cx);
-                            }
-                            if job.search_changed {
-                                store.refresh_search_status(cx);
+            let outcome: Result<(), SaveError> = match plan_res {
+                Err(e) => Err(SaveError::Failed(anyhow::anyhow!("{e}"))),
+                Ok(plan) => {
+                    let allowed = if plan.asks().is_empty() {
+                        true
+                    } else {
+                        let ask_task = cx.update(|cx| {
+                            let hook = this.read_with(cx, |s, _| s.consent_prompt.clone()).ok().flatten();
+                            match hook {
+                                Some(f) => f(plan.asks(), cx),
+                                None => default_consent_prompt(plan.asks(), cx),
                             }
                         });
-                    }
-                    Err(err) => {
-                        let toast_msg = match err {
-                            SaveError::NotAllowed => "That wasn’t allowed, so it wasn’t saved.",
-                            SaveError::Changed | SaveError::Failed(_) => "That change couldn’t be saved.",
-                        };
-                        let reload_task = cx.update(|cx| Services::query(cx, |s| s.db.get_settings()));
-                        let reloaded = reload_task.await.ok();
-                        let _ = this.update(cx, |store, cx| {
-                            if job.about_edits > 0 {
-                                store.about_edits_in_flight = store.about_edits_in_flight.saturating_sub(job.about_edits);
-                            }
-                            // Only revert & toast when no newer edit has superseded this one.
-                            if store.edit_seq == job.seq {
-                                if let Some(stored) = reloaded {
-                                    store.value = stored;
-                                    store.changed(cx);
-                                }
-                                Models::cloned(cx).toasts.update(cx, |t, cx| t.show(toast_msg, None, cx));
-                            }
-                        });
+                        ask_task.await
+                    };
+                    let commit_task = cx.update(|cx| {
+                        Services::query(cx, move |s| Ok(plan.commit(&s.db, &s.credentials, allowed)))
+                    });
+                    match commit_task.await {
+                        Ok(inner) => inner,
+                        Err(e) => Err(SaveError::Failed(anyhow::anyhow!("{e}"))),
                     }
                 }
+            };
 
-                let done = std::mem::take(&mut job.done);
-                cx.update(|cx| {
-                    for d in done {
-                        d(stored, cx);
-                    }
-                });
-
-                current = this
-                    .update(cx, |store, cx| {
-                        let next = store.pending.take();
-                        if next.is_none() {
-                            store.in_flight = false;
-                            store.pump(cx);
+            let stored = outcome.is_ok();
+            match outcome {
+                Ok(()) => {
+                    let _ = this.update(cx, |store, cx| {
+                        if job.about_edits > 0 {
+                            store.about_edits_in_flight = store.about_edits_in_flight.saturating_sub(job.about_edits);
                         }
-                        next
-                    })
-                    .ok()
-                    .flatten();
+                        if job.providers_changed {
+                            store.refresh_credentials(cx);
+                            store.check_servers(None, cx);
+                        }
+                        if job.search_changed {
+                            store.refresh_search_status(cx);
+                        }
+                    });
+                }
+                Err(err) => {
+                    let toast_msg = match err {
+                        SaveError::NotAllowed => "That wasn’t allowed, so it wasn’t saved.",
+                        SaveError::Changed | SaveError::Failed(_) => "That change couldn’t be saved.",
+                    };
+                    let reload_task = cx.update(|cx| Services::query(cx, |s| s.db.get_settings()));
+                    let reloaded = reload_task.await.ok();
+                    let _ = this.update(cx, |store, cx| {
+                        if job.about_edits > 0 {
+                            store.about_edits_in_flight = store.about_edits_in_flight.saturating_sub(job.about_edits);
+                        }
+                        // Only revert & toast when no newer edit has superseded this one.
+                        if store.edit_seq == job.seq {
+                            if let Some(stored) = reloaded {
+                                store.value = stored;
+                                store.changed(cx);
+                            }
+                            Models::cloned(cx).toasts.update(cx, |t, cx| t.show(toast_msg, None, cx));
+                        }
+                    });
+                }
             }
+
+            let done = std::mem::take(&mut job.done);
+            cx.update(|cx| {
+                for d in done {
+                    d(stored, cx);
+                }
+            });
+
+            let _ = this.update(cx, |store, cx| {
+                store.in_flight = false;
+                store.pump(cx);
+            });
         })
         .detach();
     }
@@ -325,7 +324,7 @@ impl SettingsStore {
     /// Runs one key change on the same serial lane as settings saves, so a key and a save never interleave.
     /// `done` hears the outcome with the core's reason on failure.
     pub fn run_key_op(&mut self, op: KeyOp, done: KeyDone, cx: &mut Context<Self>) {
-        self.key_queue.push_back((op, done));
+        self.lane.push_back(Job::Key(op, done));
         self.pump(cx);
     }
 
@@ -333,16 +332,31 @@ impl SettingsStore {
         !self.in_flight && !self.key_running
     }
 
+    /// Probes local servers once every save and key change asked before it has landed, so the probe sees the
+    /// stored address (`checkServers` awaits `last`).
+    pub fn check_servers(&mut self, only: Option<String>, cx: &mut Context<Self>) {
+        if self.lane_free() && self.lane.is_empty() {
+            self.probe_servers(only, cx);
+        } else {
+            self.lane.push_back(Job::Probe(only));
+            self.pump(cx);
+        }
+    }
+
     fn pump(&mut self, cx: &mut Context<Self>) {
         if !self.lane_free() {
             return;
         }
-        if self.pending.is_some() {
-            self.drain_save_lane(cx);
+        let Some(job) = self.lane.pop_front() else {
             return;
-        }
-        let Some((op, done)) = self.key_queue.pop_front() else {
-            return;
+        };
+        let (op, done) = match job {
+            Job::Save(save) => return self.drain_save_lane(save, cx),
+            Job::Probe(only) => {
+                self.probe_servers(only, cx);
+                return self.pump(cx);
+            }
+            Job::Key(op, done) => (op, done),
         };
         self.key_running = true;
         let provider = op.provider_id().map(String::from);
@@ -406,7 +420,7 @@ impl SettingsStore {
     }
 
     /// Probes local model servers for available models. Latest check per server wins.
-    pub fn check_servers(&mut self, only: Option<String>, cx: &mut Context<Self>) {
+    fn probe_servers(&mut self, only: Option<String>, cx: &mut Context<Self>) {
         let targets: Vec<String> = self
             .value
             .resolved_providers()
