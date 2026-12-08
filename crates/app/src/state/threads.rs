@@ -51,6 +51,8 @@ struct FreshWindow {
 pub enum ThreadsEvent {
     Arrived(String),
     MessageArrived(String),
+    /// A read of `target` finished with nothing to say.
+    Quiet(String),
     /// Emitted when a new `Author::Riddled` message arrives so `Voice::auto_speak` can read it aloud.
     RiddledMessage {
         note_id: String,
@@ -548,6 +550,7 @@ impl Threads {
                 }
                 self.drop_thinking(|t| t.target == target);
                 self.seq += 1;
+                cx.emit(ThreadsEvent::Quiet(target.clone()));
                 self.quiet.retain(|q| now.saturating_duration_since(q.at) < Duration::from_millis(QUIET_MS));
                 self.quiet.push(QuietEntry { id: self.seq, target, at: now });
                 cx.emit(ThreadsEvent::Changed);

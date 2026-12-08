@@ -10,7 +10,6 @@ use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use duragon_core::model::{AiTask, QuestionPlacement, ThreadKind, ThreadStatus};
-use duragon_editor::anchors::find_quote;
 use gpui_kit::*;
 
 use crate::editor::geometry::FrameGeometry;
@@ -20,7 +19,7 @@ use crate::effects::pencil::{
     GUTTER_FROM,
 };
 use crate::effects::tether::{paint_tether, tether_progress, TetherSpec};
-use crate::motion::{tokens, transition_visual, Visual};
+use crate::motion::{tokens, transition_visual, Ease, Visual};
 use crate::state::layout::MARGIN_GAP;
 use crate::state::threads::QUIET_MS;
 use crate::state::Models;
@@ -34,6 +33,17 @@ pub const DEFAULT_CARD_HEIGHT: f32 = 60.0;
 const BLOT_C: f32 = -0.5;
 const BLOT_Y: f32 = 12.5;
 const QUOTE_GAP: f32 = 9.0;
+/// A finished reading pencil fades out over 500ms instead of vanishing (`ReadingPencil.svelte` `FADE_MS`).
+const PENCIL_FADE_MS: u64 = 500;
+
+/// One reading pencil to paint: its range, how long it has been drawing, and its fade-out opacity.
+#[derive(Clone)]
+struct ReadingRange {
+    range: std::ops::Range<duragon_editor::Pos>,
+    elapsed_s: f32,
+    opacity: f32,
+    reading: bool,
+}
 
 /// Pure input to [`layout_margin_slots`] for one open question thread.
 #[derive(Clone, Debug, PartialEq)]
@@ -198,6 +208,8 @@ pub struct MarginLayer {
     page_origin: Rc<Cell<Option<Point<Pixels>>>>,
     /// Tracks when each reading target started drawing so `ReadingPencil` animates linearly.
     pencil_started: HashMap<String, Instant>,
+    /// Targets whose read ended, with when they started and when they began fading.
+    pencil_fading: HashMap<String, (Instant, Instant)>,
     /// Whether the previous frame had empty editor geometry while threads existed (triggers one follow-up frame).
     pending_geo_sync: bool,
     /// Tracks `(page_width, viewport_width, question_count)` so pane/window resizes and
@@ -226,6 +238,7 @@ impl MarginLayer {
             last_top: HashMap::new(),
             page_origin: Rc::new(Cell::new(None)),
             pencil_started: HashMap::new(),
+            pencil_fading: HashMap::new(),
             pending_geo_sync: false,
             last_layout_key: (0, 0, 0),
             #[cfg(feature = "test-support")]
@@ -291,6 +304,7 @@ impl Render for MarginLayer {
             self.heights.borrow_mut().clear();
             self.last_top.clear();
             self.pencil_started.clear();
+            self.pencil_fading.clear();
             self.update_margin_bottom(0.0, cx);
         }
 
@@ -364,21 +378,39 @@ impl Render for MarginLayer {
 
         // Sync pencil start timestamps (only active while reading targets exist).
         let active_set: HashSet<&str> = thinking_targets.iter().map(String::as_str).collect();
-        self.pencil_started.retain(|k, _| active_set.contains(k.as_str()));
+        let ended: Vec<String> = self.pencil_started.keys().filter(|k| !active_set.contains(k.as_str())).cloned().collect();
+        for target in ended {
+            if let Some(started) = self.pencil_started.remove(&target) {
+                if !t.reduced_motion {
+                    self.pencil_fading.insert(target, (started, now));
+                }
+            }
+        }
+        let fade = Duration::from_millis(PENCIL_FADE_MS);
+        self.pencil_fading.retain(|k, (_, since)| !active_set.contains(k.as_str()) && now.saturating_duration_since(*since) < fade);
         for target in &thinking_targets {
             self.pencil_started.entry(target.clone()).or_insert(now);
         }
 
         // Compute reading-target document ranges right now.
-        let doc = editor.read(cx).state().doc.clone();
-        let reading_ranges: Vec<(String, std::ops::Range<duragon_editor::Pos>, f32)> = thinking_targets
+        let reading_ranges: Vec<ReadingRange> = thinking_targets
             .iter()
             .filter_map(|target| {
-                let range = find_quote(&doc, target)?;
+                let range = editor.read(cx).quote_range(target)?;
                 let started = self.pencil_started.get(target).copied().unwrap_or(now);
                 let elapsed_s = now.saturating_duration_since(started).as_secs_f32();
-                Some((target.clone(), range, elapsed_s))
+                Some(ReadingRange { range, elapsed_s, opacity: 1.0, reading: true })
             })
+            .chain(self.pencil_fading.iter().filter_map(|(target, (started, since))| {
+                let range = editor.read(cx).quote_range(target)?;
+                let p = now.saturating_duration_since(*since).as_secs_f32() / (PENCIL_FADE_MS as f32 / 1000.0);
+                Some(ReadingRange {
+                    range,
+                    elapsed_s: now.saturating_duration_since(*started).as_secs_f32(),
+                    opacity: 1.0 - Ease::Settle.sample(p.clamp(0.0, 1.0)),
+                    reading: false,
+                })
+            }))
             .collect();
 
         let layout_key = (page_width.round() as i32, vw.round() as i32, question_threads.len());
@@ -489,7 +521,7 @@ impl Render for MarginLayer {
         // Request frames while reading pencil is actively drawing.
         let reduced = t.reduced_motion;
         if !reading_ranges.is_empty() && !reduced {
-            let still_drawing = reading_ranges.iter().any(|(_, _, elapsed)| *elapsed < 2.5);
+            let still_drawing = reading_ranges.iter().any(|r| r.elapsed_s < 2.5 || !r.reading);
             if still_drawing {
                 window.request_animation_frame();
             }
@@ -518,7 +550,7 @@ impl Render for MarginLayer {
                     let geo = geo_for_paint.borrow();
 
                     // Paint ReadingPencil strokes (same-frame geometry).
-                    for (_, range, elapsed_s) in &reading_ranges_paint {
+                    for ReadingRange { range, elapsed_s, opacity, .. } in &reading_ranges_paint {
                         let rects = geo.line_rects(range.clone());
                         let lines = measure_pencil_lines(&rects, page_origin);
                         if lines.is_empty() {
@@ -532,7 +564,7 @@ impl Render for MarginLayer {
                                     main_width: 1.4,
                                     grain_offset: (0.7, 0.4),
                                     color: riddle_color,
-                                    opacity_scale: 1.0,
+                                    opacity_scale: *opacity,
                                 };
                                 paint_pencil_stroke(start, &segs, style, page_origin, window);
                             }
@@ -550,7 +582,7 @@ impl Render for MarginLayer {
                                     main_width: 1.3,
                                     grain_offset: (0.4, 0.7),
                                     color: riddle_color,
-                                    opacity_scale: 1.0,
+                                    opacity_scale: *opacity,
                                 };
                                 paint_pencil_stroke(start, &segs, style, page_origin, window);
                             }
@@ -582,7 +614,7 @@ impl Render for MarginLayer {
         // 2. Breathing 11px `reading` blot past the last line of each active reading target.
         if let Some(page_origin) = origin_rc.get() {
             let geo = geo_rc.borrow();
-            for (idx, (_, range, _)) in reading_ranges.iter().enumerate() {
+            for (idx, ReadingRange { range, .. }) in reading_ranges.iter().filter(|r| r.reading).enumerate() {
                 let rects = geo.line_rects(range.clone());
                 let lines = measure_pencil_lines(&rects, page_origin);
                 if let Some(last) = lines.last() {
@@ -605,7 +637,7 @@ impl Render for MarginLayer {
 
             // Quiet marks ("Nothing to add.") fading over 2400ms.
             for (_qid, target, at) in &quiet_marks {
-                if let Some(range) = find_quote(&doc, target) {
+                if let Some(range) = editor.read(cx).quote_range(target) {
                     let rects = geo.line_rects(range);
                     let lines = measure_pencil_lines(&rects, page_origin);
                     if let Some(last) = lines.last() {

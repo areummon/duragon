@@ -2,7 +2,8 @@
 //!
 //! Coordinates `Anchors`, `ChangeWatch`, `Decorations`, quiet line-after-answer insertion, and
 //! reading-along settle timers for `NoteEditor`.
-use std::collections::HashSet;
+use std::cell::RefCell;
+use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 
 use duragon_core::model::{AiTask, ReadingMode, ReadingPace};
@@ -16,10 +17,29 @@ use gpui_kit::{App, Entity, Subscription, Task};
 use crate::services::{AiJob, Services};
 use crate::state::{Models, Threads};
 
+/// Where each reading target sits in one document version. Targets are looked up every frame while the mind
+/// is thinking, and each lookup indexes the whole note, so the answer is kept until the document changes.
+#[derive(Default)]
+pub struct QuoteRanges {
+    doc: Option<Node>,
+    found: HashMap<String, Option<Range<Pos>>>,
+}
+
+impl QuoteRanges {
+    pub fn find(&mut self, doc: &Node, target: &str) -> Option<Range<Pos>> {
+        if !self.doc.as_ref().is_some_and(|d| d.ptr_eq(doc)) {
+            self.doc = Some(doc.clone());
+            self.found.clear();
+        }
+        self.found.entry(target.to_string()).or_insert_with(|| find_quote(doc, target)).clone()
+    }
+}
+
 /// Per-editor Riddle runtime state owned by `NoteEditor`.
 pub struct RiddleState {
     pub threads: Option<Entity<Threads>>,
     pub anchors: Anchors,
+    pub quotes: RefCell<QuoteRanges>,
     pub changes: ChangeWatch,
     pub settle_debounce: Option<Task<()>>,
     /// Reply thread ids that have already had their quiet trailing line inserted (once per thread).
@@ -34,6 +54,7 @@ impl RiddleState {
         Self {
             threads: None,
             anchors: Anchors::new(),
+            quotes: RefCell::default(),
             changes: ChangeWatch::new(state),
             settle_debounce: None,
             placed_line_after: HashSet::new(),
@@ -137,7 +158,12 @@ pub fn line_after_answer_tx(state: &EditorState, quote_end: Pos, quote: &str, ti
 }
 
 /// Computes document ranges of active reading-along thinking targets so they can be underlined.
-pub fn reading_target_ranges(doc: &Node, threads: Option<&Entity<Threads>>, cx: &App) -> Vec<Range<Pos>> {
+pub fn reading_target_ranges(
+    doc: &Node,
+    threads: Option<&Entity<Threads>>,
+    quotes: &RefCell<QuoteRanges>,
+    cx: &App,
+) -> Vec<Range<Pos>> {
     let Some(threads) = threads else {
         return Vec::new();
     };
@@ -146,7 +172,7 @@ pub fn reading_target_ranges(doc: &Node, threads: Option<&Entity<Threads>>, cx: 
         .thinking
         .iter()
         .filter(|e| matches!(e.task, AiTask::Read | AiTask::Answer | AiTask::Ask | AiTask::Visualize))
-        .filter_map(|e| find_quote(doc, &e.target))
+        .filter_map(|e| quotes.borrow_mut().find(doc, &e.target))
         .collect()
 }
 
@@ -170,7 +196,7 @@ pub fn compute_decorations(
         }
         None => (Vec::new(), None, None, Vec::new()),
     };
-    let reading_targets = reading_target_ranges(&state.doc, riddle.threads.as_ref(), cx);
+    let reading_targets = reading_target_ranges(&state.doc, riddle.threads.as_ref(), &riddle.quotes, cx);
     Decorations::compute(&DecoInputs {
         state,
         find,

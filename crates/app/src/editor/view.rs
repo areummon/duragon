@@ -202,6 +202,24 @@ impl NoteEditor {
         }
     }
 
+    /// The line a read-along is in flight for, until it is answered, cancelled, or its line is deleted.
+    /// Where `target` sits in the current document, indexed once per document version.
+    pub fn quote_range(&self, target: &str) -> Option<std::ops::Range<Pos>> {
+        self.riddle.quotes.borrow_mut().find(&self.state.doc, target)
+    }
+
+    pub fn widget_cards(&self, cx: &App) -> Vec<Entity<crate::views::thread_card::ThreadCard>> {
+        self.widgets.cards(cx)
+    }
+
+    pub fn close_widget_menus(&mut self, cx: &mut Context<Self>) -> bool {
+        self.widgets.close_menus(cx)
+    }
+
+    pub fn read_target(&self) -> Option<&str> {
+        self.riddle.changes.read_target()
+    }
+
     /// Wires this editor to the open note's `Threads` entity (`design.md` §3.3 & §4).
     /// Subscribes `NoteEditor` to `ThreadsEvent` (anchors + quiet line-after-answer) and
     /// subscribes `Threads` to `EditorEvent::Typed` (`collapse_on_type`).
@@ -213,10 +231,20 @@ impl NoteEditor {
         let sub_threads = cx.subscribe(&threads, |editor, threads, event, cx| {
             use crate::state::ThreadsEvent;
             match event {
-                ThreadsEvent::Arrived(_) | ThreadsEvent::Changed => {
-                    editor.riddle.changes.clear_read_target();
+                ThreadsEvent::Arrived(id) => {
+                    let answered_target = threads.read(cx).find(id).map(|t| t.quote.trim().to_string());
+                    if answered_target.as_deref() == editor.riddle.changes.read_target() {
+                        editor.riddle.changes.clear_read_target();
+                    }
                     editor.sync_anchors_and_line_after(&threads, cx);
                 }
+                ThreadsEvent::Quiet(target) => {
+                    if editor.riddle.changes.read_target() == Some(target.trim()) {
+                        editor.riddle.changes.clear_read_target();
+                    }
+                    editor.sync_anchors_and_line_after(&threads, cx);
+                }
+                ThreadsEvent::Changed => editor.sync_anchors_and_line_after(&threads, cx),
                 ThreadsEvent::MessageArrived(_) | ThreadsEvent::RiddledMessage { .. } => {
                     cx.notify();
                 }
@@ -797,8 +825,8 @@ impl NoteEditor {
                 if let Some(threads) = self.riddle.threads.clone() {
                     if let Some(tid) = self.question_anchor_at(pos, &threads, cx) {
                         cx.stop_propagation();
-                        threads.update(cx, |th, cx| th.open_thread_in(Some(tid), window, cx));
-                        return;
+                        let closing = super::riddle::is_marks_mode(cx) && threads.read(cx).open.as_deref() == Some(tid.as_str());
+                        threads.update(cx, |th, cx| th.open_thread_in((!closing).then_some(tid), window, cx));
                     }
                 }
             }

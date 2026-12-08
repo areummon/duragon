@@ -299,6 +299,9 @@ pub struct ThreadCard {
     leaving: bool,
     autofocused_inline: bool,
     mounted_at: Instant,
+    /// Message, drawing and waiting count the scroll last followed; `None` while folded.
+    seen: Option<usize>,
+    overflows: bool,
 }
 
 impl ThreadCard {
@@ -321,6 +324,8 @@ impl ThreadCard {
             leaving: false,
             autofocused_inline: false,
             mounted_at: cx.background_executor().now(),
+            seen: None,
+            overflows: false,
         }
     }
 
@@ -337,6 +342,11 @@ impl ThreadCard {
             self.variant = variant;
             cx.notify();
         }
+    }
+
+    /// How far the message list is scrolled down and how far it can scroll, in pixels.
+    pub fn scroll_extent(&self) -> (f32, f32) {
+        (-f32::from(self.scroll.offset().y), f32::from(self.scroll.max_offset().y))
     }
 
     pub fn menu_open(&self) -> bool {
@@ -690,22 +700,26 @@ impl Render for ThreadCard {
                 threads_open.update(cx, |th, cx| th.open_thread_in(Some(tid_open.clone()), window, cx));
             });
         } else {
-            root = root.on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation());
+            root = root.on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _, _, cx| {
+                    cx.stop_propagation();
+                    this.close_menu(cx);
+                }),
+            );
         }
 
-        // Hover tracking for margin tether.
-        if matches!(self.variant, ThreadVariant::Margin(_)) {
-            let tid_hover = self.thread_id.clone();
-            let threads_hover = self.threads.clone();
-            root = root.on_hover(move |hovered, _, cx| {
-                let next = if *hovered { Some(tid_hover.clone()) } else { None };
-                threads_hover.update(cx, |th, cx| {
-                    if *hovered || th.hover.as_deref() == Some(tid_hover.as_str()) {
-                        th.set_hover(next, cx);
-                    }
-                });
+        // Hovering any variant lights its anchor and tether.
+        let tid_hover = self.thread_id.clone();
+        let threads_hover = self.threads.clone();
+        root = root.on_hover(move |hovered, _, cx| {
+            let next = if *hovered { Some(tid_hover.clone()) } else { None };
+            threads_hover.update(cx, |th, cx| {
+                if *hovered || th.hover.as_deref() == Some(tid_hover.as_str()) {
+                    th.set_hover(next, cx);
+                }
             });
-        }
+        });
 
         if self.leaving {
             root = root.opacity(0.0).top(px(4.));
@@ -795,6 +809,7 @@ impl Render for ThreadCard {
         }
 
         if !is_open {
+            self.seen = None;
             // Collapsed margin thread card.
             let is_left = matches!(self.variant, ThreadVariant::Margin(MarginSide::Left));
             let tid_open = self.thread_id.clone();
@@ -879,6 +894,19 @@ impl Render for ThreadCard {
 
         // Open body: scrollable messages + reply form + controls row.
         let vh = f32::from(window.viewport_size().height);
+        let scrolls = matches!(self.variant, ThreadVariant::Margin(_) | ThreadVariant::Inline);
+        let followed = thread.messages.len()
+            + thread.messages.iter().filter(|m| m.drawing == DrawingState::Done).count()
+            + usize::from(waiting);
+        if scrolls && self.seen != Some(followed) {
+            self.seen = Some(followed);
+            self.scroll.scroll_to_bottom();
+        }
+        let overflows = scrolls && self.scroll.max_offset().y > px(1.);
+        if overflows != self.overflows {
+            self.overflows = overflows;
+            cx.notify();
+        }
         let scroll_y = (-f32::from(self.scroll.offset().y)).max(0.0);
         let above = scroll_y > 8.0;
 
@@ -929,30 +957,34 @@ impl Render for ThreadCard {
 
         let mut body = div().w_full().flex().flex_col();
 
-        // "↑ Earlier" pill when scrolled.
-        if above {
+        // The "↑ Earlier" row is reserved as soon as the thread overflows, so it never shifts the text; the
+        // pill itself only shows once scrolled.
+        if self.overflows {
             let scroll_handle = self.scroll.clone();
+            let mut pill = div()
+                .id(SharedString::from(format!("thread-earlier-{}", self.thread_id)))
+                .px(px(10.))
+                .py(px(2.))
+                .rounded_full()
+                .border_1()
+                .border_color(t.c.rule)
+                .font_family(t.font.sans)
+                .text_size(px(12.))
+                .line_height(relative(1.3))
+                .text_color(t.c.faint);
+            pill = if above {
+                pill.cursor(crate::cursors::hand()).hover(|s| s.text_color(t.c.ink)).on_mouse_down(
+                    MouseButton::Left,
+                    move |_, _, cx| {
+                        cx.stop_propagation();
+                        scroll_handle.set_offset(point(px(0.), px(0.)));
+                    },
+                )
+            } else {
+                pill.opacity(0.0)
+            };
             body = body.child(
-                div().w_full().h(px(24.)).mb(px(6.)).flex().justify_center().items_center().child(
-                    div()
-                        .id(SharedString::from(format!("thread-earlier-{}", self.thread_id)))
-                        .px(px(10.))
-                        .py(px(2.))
-                        .rounded_full()
-                        .border_1()
-                        .border_color(t.c.rule)
-                        .font_family(t.font.sans)
-                        .text_size(px(12.))
-                        .line_height(relative(1.3))
-                        .text_color(t.c.faint)
-                        .cursor(crate::cursors::hand())
-                        .hover(|s| s.text_color(t.c.ink))
-                        .on_mouse_down(MouseButton::Left, move |_, _, cx| {
-                            cx.stop_propagation();
-                            scroll_handle.set_offset(point(px(0.), px(0.)));
-                        })
-                        .child("↑ Earlier"),
-                ),
+                div().w_full().h(px(24.)).mb(px(6.)).flex().justify_center().items_center().child(pill.child("↑ Earlier")),
             );
         }
 
