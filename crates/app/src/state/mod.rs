@@ -11,6 +11,7 @@ pub mod settings;
 pub mod threads;
 pub mod toasts;
 mod voice;
+mod voice_models;
 
 use duragon_core::model::{Folder, Note, NoteMeta, Riddler, Settings};
 use gpui_kit::{App, AppContext, Entity, Global};

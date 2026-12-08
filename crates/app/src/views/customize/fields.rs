@@ -16,8 +16,19 @@ pub enum KeyTarget {
     Search(SearchEngine),
 }
 
+/// A field of the New provider form.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub enum NewField {
+    Name,
+    Address,
+    Command,
+    Options,
+    Models,
+}
+
 #[derive(Clone, PartialEq, Eq, Hash, Debug)]
 pub enum FieldId {
+    New(NewField),
     Key(KeyTarget),
     Address(String),
     Command(String),

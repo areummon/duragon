@@ -24,7 +24,8 @@ use crate::ui::{self, icon_with_stroke, r, Icon, Stroke};
 use crate::verify::test_id::{TestId, TestIdExt};
 
 use duragon_core::model::{default_providers, ProviderConfig};
-use fields::{FieldId, KeyTarget};
+use duragon_core::model::ProviderKind;
+use fields::{FieldId, KeyTarget, NewField};
 use providers::{OpenJobPicker, ProvidersUiState};
 
 struct NavItem {
@@ -89,6 +90,12 @@ impl CustomizeDialog {
                         s.check_servers(None, cx);
                     });
                 }
+                if *page == CustomizePage::Voice {
+                    Models::cloned(cx).voice.update(cx, |v, cx| {
+                        v.refresh_voices(true, cx);
+                        v.load_local_whisper(cx);
+                    });
+                }
                 window.focus(&this.focus, cx);
                 cx.notify();
             }
@@ -116,6 +123,11 @@ impl CustomizeDialog {
             about_save_task: None,
             providers_ui: ProvidersUiState::default(),
         }
+    }
+
+    /// Scrolls the page to its end, where the Voice page keeps its models.
+    pub fn scroll_to_end(&self) {
+        self.scroll.scroll_to_bottom();
     }
 
     pub fn focus_handle(&self) -> FocusHandle {
@@ -194,9 +206,7 @@ impl CustomizeDialog {
     /// Stops typing into whatever field was taking keys. A text field's edit is stored; About you is saved.
     pub fn blur_fields(&mut self, cx: &mut Context<Self>) {
         if let Some(id) = self.providers_ui.active_field.take() {
-            if id.key().is_none() {
-                self.commit_field(id, cx);
-            }
+            self.commit_field(id, cx);
             cx.notify();
         }
         if std::mem::take(&mut self.about_focused) {
@@ -221,7 +231,7 @@ impl CustomizeDialog {
         let settings = Models::get(cx).settings.read(cx);
         let provider = |pid: &str| settings.value().resolved_providers().into_iter().find(|p| p.id == pid);
         match id {
-            FieldId::Key(_) => String::new(),
+            FieldId::Key(_) | FieldId::New(_) => String::new(),
             FieldId::Address(pid) => provider(pid).and_then(|p| p.base_url).unwrap_or_default(),
             FieldId::Command(pid) => provider(pid).and_then(|p| p.command).unwrap_or_default(),
             FieldId::Options(pid) => provider(pid).map(|p| p.args.join(" ")).unwrap_or_default(),
@@ -230,6 +240,9 @@ impl CustomizeDialog {
 
     /// Stores a text field's edit. A blank goes back to what the provider came with.
     fn commit_field(&mut self, id: FieldId, cx: &mut Context<Self>) {
+        if matches!(id, FieldId::Key(_) | FieldId::New(_)) {
+            return;
+        }
         let Some(text) = self.providers_ui.fields.get_mut(&id).and_then(|f| f.draft.take()) else {
             return;
         };
@@ -260,7 +273,7 @@ impl CustomizeDialog {
                 pid = p;
                 patch = Box::new(move |c| c.args = text.split_whitespace().map(String::from).collect());
             }
-            FieldId::Key(_) => return,
+            FieldId::Key(_) | FieldId::New(_) => return,
         }
         Models::cloned(cx).settings.update(cx, |st, cx| {
             st.update(
@@ -274,6 +287,95 @@ impl CustomizeDialog {
                 cx,
             )
         });
+        cx.notify();
+    }
+
+    pub fn begin_new_provider(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        for f in [NewField::Name, NewField::Address, NewField::Command, NewField::Options, NewField::Models] {
+            self.providers_ui.fields.remove(&FieldId::New(f));
+        }
+        self.providers_ui.creating = true;
+        self.providers_ui.new_kind = Some(ProviderKind::OpenAi);
+        self.focus_field(FieldId::New(NewField::Name), window, cx);
+    }
+
+    pub fn cancel_new_provider(&mut self, cx: &mut Context<Self>) {
+        if std::mem::take(&mut self.providers_ui.creating) {
+            if matches!(self.providers_ui.active_field, Some(FieldId::New(_))) {
+                self.providers_ui.active_field = None;
+            }
+            cx.notify();
+        }
+    }
+
+    pub fn pick_new_kind(&mut self, kind: ProviderKind, cx: &mut Context<Self>) {
+        self.providers_ui.new_kind = Some(kind);
+        cx.notify();
+    }
+
+    fn new_text(&self, f: NewField) -> String {
+        self.providers_ui
+            .fields
+            .get(&FieldId::New(f))
+            .map(|s| s.text().to_string())
+            .unwrap_or_default()
+    }
+
+    /// Whether the New provider form has what it needs: a name, and an address or a command.
+    pub fn new_provider_ready(&self) -> bool {
+        self.providers_ui.new_ready()
+    }
+
+    pub fn submit_new_provider(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.providers_ui.creating || !self.new_provider_ready() {
+            return;
+        }
+        let kind = self.providers_ui.new_kind.unwrap_or(ProviderKind::OpenAi);
+        let http = new_needs_address(kind);
+        let name = self.new_text(NewField::Name).trim().to_string();
+        let words = |text: String, split: &dyn Fn(char) -> bool| -> Vec<String> {
+            text.split(split).map(|w| w.trim().to_string()).filter(|w| !w.is_empty()).collect()
+        };
+        let mut models = words(self.new_text(NewField::Models), &|c| c == ',');
+        models.dedup();
+        let slug: String = {
+            let mut s = String::new();
+            for c in name.to_lowercase().chars() {
+                if c.is_ascii_alphanumeric() {
+                    s.push(c);
+                } else if !s.ends_with('-') {
+                    s.push('-');
+                }
+            }
+            s.trim_matches('-').to_string()
+        };
+        let millis = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_millis() as u64);
+        let id = format!("{}-{}", if slug.is_empty() { "custom" } else { &slug }, base36(millis));
+        let provider = ProviderConfig {
+            id: id.clone(),
+            name,
+            kind,
+            base_url: http.then(|| self.new_text(NewField::Address).trim().to_string()),
+            command: (!http).then(|| self.new_text(NewField::Command).trim().to_string()),
+            args: if http { vec![] } else { words(self.new_text(NewField::Options), &char::is_whitespace) },
+            env_var: None,
+            models,
+            builtin: false,
+        };
+        self.providers_ui.creating = false;
+        self.providers_ui.active_field = None;
+        self.providers_ui.pinned_providers.insert(id.clone());
+        self.providers_ui.expanded_providers.insert(id);
+        Models::cloned(cx).settings.update(cx, |st, cx| {
+            st.update(move |s| {
+                let mut all = s.resolved_providers();
+                all.push(provider);
+                s.providers = all;
+            }, cx)
+        });
+        window.focus(&self.focus, cx);
         cx.notify();
     }
 
@@ -389,6 +491,10 @@ impl CustomizeDialog {
             self.cancel_rebind(cx);
             return true;
         }
+        if self.providers_ui.creating {
+            self.cancel_new_provider(cx);
+            return true;
+        }
         if self.providers_ui.open_picker.take().is_some()
             || std::mem::take(&mut self.providers_ui.add_menu_open)
             || std::mem::take(&mut self.providers_ui.search_menu_open)
@@ -407,7 +513,7 @@ impl CustomizeDialog {
         });
     }
 
-    fn on_key_down(&mut self, e: &KeyDownEvent, _window: &mut Window, cx: &mut Context<Self>) {
+    fn on_key_down(&mut self, e: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let k = &e.keystroke;
         // 1. Live keyboard shortcut rebinding takes priority.
         if let Some(target) = self.rebinding {
@@ -438,7 +544,10 @@ impl CustomizeDialog {
         }
 
         // 2. Typing into ModelPicker search input.
-        if matches!(self.providers_ui.open_picker, Some(OpenJobPicker::Model(_))) {
+        if matches!(
+            self.providers_ui.open_picker,
+            Some(OpenJobPicker::Model(_) | OpenJobPicker::Voice | OpenJobPicker::Listen)
+        ) {
             if k.modifiers.control || k.modifiers.platform || k.modifiers.alt {
                 return;
             }
@@ -483,6 +592,7 @@ impl CustomizeDialog {
                 "enter" | "return" => {
                     match &id {
                         FieldId::Key(target) => self.submit_key(target.clone(), cx),
+                        FieldId::New(_) => self.submit_new_provider(window, cx),
                         _ => {
                             self.providers_ui.active_field = None;
                             self.commit_field(id, cx);
@@ -590,18 +700,16 @@ impl Render for CustomizeDialog {
         let t = theme(cx);
         let settings_store = models.settings.read(cx);
         let settings_val = settings_store.value().clone();
-        let cred_statuses = settings_store.credential_statuses().to_vec();
         let cred_error = settings_store.credential_error().map(String::from);
         let search_status = settings_store.search_status().cloned();
         let search_error = settings_store.search_error().map(String::from);
-        let servers = settings_store.servers().clone();
-        let providers_attention = providers::needs_attention(
+        let provider_views = providers::build_provider_views(
             &settings_val,
-            &cred_statuses,
+            settings_store.credential_statuses(),
             cred_error.is_some(),
-            &servers,
-            search_status.as_ref(),
+            settings_store.servers(),
         );
+        let providers_attention = providers::needs_attention(&provider_views, &settings_val, search_status.as_ref());
 
         let nav_width = if f32::from(window.viewport_size().width) < 700.0 { 156.0 } else { 216.0 };
 
@@ -729,11 +837,10 @@ impl Render for CustomizeDialog {
                 ),
                 CustomizePage::Providers => providers::render(
                     &settings_val,
-                    &cred_statuses,
+                    &provider_views,
                     cred_error.as_deref(),
                     search_status.as_ref(),
                     search_error.as_deref(),
-                    &servers,
                     &self.providers_ui,
                     &t,
                     window,
@@ -752,13 +859,34 @@ impl Render for CustomizeDialog {
                     cx,
                 ),
                 CustomizePage::Voice => {
-                    let voice_status = models.voice.read(cx).status.clone();
-                    voice::render(&settings_val, voice_status.as_ref(), &t, window, cx)
+                    let view = voice::VoiceView::read(models.voice.read(cx));
+                    voice::render(
+                        &settings_val,
+                        &view,
+                        self.providers_ui.open_picker,
+                        &self.providers_ui.model_query,
+                        &t,
+                        window,
+                        cx,
+                    )
                 }
                 CustomizePage::Help => {
                     let keymap = models.keymap.read(cx);
                     help::render(keymap, &t)
                 }
+            };
+
+            let mut rise = None;
+            for item in NAV {
+                let id = ElementId::Name(format!("customize-page-{}", item.page.as_str()).into());
+                let v = presence(id, item.page == page, Enter::Rise { y: 4.0, scale: 1.0, ms: 180 }, window, cx);
+                if item.page == page {
+                    rise = v;
+                }
+            }
+            let page_body = match rise {
+                Some(v) => div().child(page_body).visual("customize-page-visual", v).into_any_element(),
+                None => page_body,
             };
 
             let close_btn = ui::close_button(
@@ -858,4 +986,24 @@ impl Render for CustomizeDialog {
 
         layer.into_any_element()
     }
+}
+
+fn base36(mut n: u64) -> String {
+    if n == 0 {
+        return "0".into();
+    }
+    let mut out = Vec::new();
+    while n > 0 {
+        out.push(char::from_digit((n % 36) as u32, 36).unwrap_or('0'));
+        n /= 36;
+    }
+    out.iter().rev().collect()
+}
+
+/// Whether a provider of this kind is reached at an address rather than by running a command.
+pub fn new_needs_address(kind: ProviderKind) -> bool {
+    matches!(
+        kind,
+        ProviderKind::OpenAi | ProviderKind::Anthropic | ProviderKind::Gemini | ProviderKind::Ollama | ProviderKind::Local
+    )
 }

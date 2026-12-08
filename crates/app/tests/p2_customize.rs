@@ -196,3 +196,55 @@ fn about_you_saves_when_it_loses_focus_and_the_draft_goes_once_stored() {
     h.settle();
     assert_eq!(h.db().get_settings().unwrap().about_you, "I study moss");
 }
+
+#[test]
+fn something_else_adds_a_provider_from_the_form() {
+    use duragon_app::views::customize::fields::NewField;
+    let mut h = launch(Fixture::default());
+    let ws = h.workspace.clone().expect("workspace");
+    h.cx.update(|cx| {
+        Models::cloned(cx).settings.update(cx, |s, _| {
+            s.set_consent_prompt(std::sync::Arc::new(|_, _| gpui_kit::Task::ready(true)));
+        });
+    });
+    open_page(&mut h, CustomizePage::Providers);
+    h.cx.update_window(h.window, |_, window, cx| {
+        ws.read(cx).customize.clone().update(cx, |c, cx| c.begin_new_provider(window, cx));
+    })
+    .expect("begin");
+    assert!(!h.cx.update(|cx| ws.read(cx).customize.read(cx).new_provider_ready()));
+    h.type_text("Groq");
+    h.cx.update_window(h.window, |_, window, cx| {
+        ws.read(cx).customize.clone().update(cx, |c, cx| c.focus_field(FieldId::New(NewField::Address), window, cx));
+    })
+    .expect("focus address");
+    h.type_text("https://api.groq.com/openai/v1");
+    h.keys("enter");
+    h.settle();
+    let stored = h.db().get_settings().unwrap();
+    let p = stored.providers.iter().find(|p| p.name == "Groq").expect("provider stored");
+    assert!(p.id.starts_with("groq-"));
+    assert_eq!(p.base_url.as_deref(), Some("https://api.groq.com/openai/v1"));
+}
+
+#[test]
+fn mic_levels_do_not_notify_the_voice_store() {
+    use duragon_core::events::{CoreEvent, VoiceEvent};
+    let mut h = launch(Fixture::default());
+    let hits = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let counter = hits.clone();
+    let _sub = h.cx.update(|cx| {
+        let voice = Models::get(cx).voice.clone();
+        cx.observe(&voice, move |_, _| {
+            counter.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        })
+    });
+    h.cx.update(|cx| {
+        for l in [0.1, 0.4, 0.8] {
+            duragon_app::events::route(CoreEvent::Voice(VoiceEvent::Level(l)), cx);
+        }
+    });
+    h.settle();
+    assert_eq!(hits.load(std::sync::atomic::Ordering::SeqCst), 0, "levels must not wake the voice observers");
+    assert_eq!(h.cx.update(|cx| Models::get(cx).mic.read(cx).level), 0.8);
+}

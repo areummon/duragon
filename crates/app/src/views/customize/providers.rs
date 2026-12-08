@@ -3,7 +3,7 @@
 use std::collections::{HashMap, HashSet};
 
 use duragon_core::model::{
-    ProviderConfig, ProviderCredentialStatus, SearchEngine, SearchStatus, Settings, ThinkingLevel,
+    ProviderConfig, ProviderKind, ProviderCredentialStatus, SearchEngine, SearchStatus, Settings, ThinkingLevel,
     DEFAULT_PROVIDER_ID,
 };
 use gpui_kit::*;
@@ -221,17 +221,10 @@ pub fn job_provider<'a>(views: &'a [ProviderView], s: &Settings, job: JobKind) -
         .or_else(|| views.first())
 }
 
-pub fn needs_attention(
-    s: &Settings,
-    statuses: &[ProviderCredentialStatus],
-    lookup_failed: bool,
-    servers: &HashMap<String, ServerState>,
-    search: Option<&SearchStatus>,
-) -> bool {
-    let views = build_provider_views(s, statuses, lookup_failed, servers);
+pub fn needs_attention(views: &[ProviderView], s: &Settings, search: Option<&SearchStatus>) -> bool {
     let job_warn = JobKind::ALL
         .iter()
-        .any(|&job| job_provider(&views, s, job).and_then(|v| v.problem()).is_some());
+        .any(|&job| job_provider(views, s, job).and_then(|v| v.problem()).is_some());
     let search_warn = search.is_some_and(|st| st.pinned.is_some() && !st.available);
     job_warn || search_warn
 }
@@ -240,6 +233,9 @@ pub fn needs_attention(
 pub enum OpenJobPicker {
     Model(JobKind),
     Thinking(JobKind),
+    /// The Voice page's voice and speech-to-text pickers.
+    Voice,
+    Listen,
 }
 
 #[derive(Default)]
@@ -249,6 +245,9 @@ pub struct ProvidersUiState {
     pub add_menu_open: bool,
     pub expanded_providers: HashSet<String>,
     pub changing_address: HashSet<String>,
+    /// The New provider form is open.
+    pub creating: bool,
+    pub new_kind: Option<ProviderKind>,
     pub pinned_providers: HashSet<String>,
     pub fields: HashMap<FieldId, FieldState>,
     pub active_field: Option<FieldId>,
@@ -256,21 +255,28 @@ pub struct ProvidersUiState {
     pub expanded_search: HashSet<SearchEngine>,
 }
 
+impl ProvidersUiState {
+    /// The New provider form has a name, and an address or a command.
+    pub fn new_ready(&self) -> bool {
+        let kind = self.new_kind.unwrap_or(ProviderKind::OpenAi);
+        let reach = if super::new_needs_address(kind) { super::fields::NewField::Address } else { super::fields::NewField::Command };
+        let filled = |f| self.fields.get(&FieldId::New(f)).is_some_and(|s| !s.text().trim().is_empty());
+        filled(super::fields::NewField::Name) && filled(reach)
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 pub fn render(
     s: &Settings,
-    statuses: &[ProviderCredentialStatus],
+    views: &[ProviderView],
     cred_error: Option<&str>,
     search_status: Option<&SearchStatus>,
     search_error: Option<&str>,
-    servers: &HashMap<String, ServerState>,
     ui_state: &ProvidersUiState,
     t: &Theme,
     window: &mut Window,
     cx: &mut Context<CustomizeDialog>,
 ) -> AnyElement {
-    let views = build_provider_views(s, statuses, cred_error.is_some(), servers);
-
     // 1. Models section (3 JobRows)
     let mut jobs_card = div()
         .mt(r(20.))
@@ -281,7 +287,7 @@ pub fn render(
         .flex_col();
 
     for (i, job) in JobKind::ALL.into_iter().enumerate() {
-        let Some(current) = job_provider(&views, s, job) else {
+        let Some(current) = job_provider(views, s, job) else {
             continue;
         };
         let model = job.model(s);
@@ -345,7 +351,7 @@ pub fn render(
 
         let mut model_ctrl = div().relative().w(r(172.)).flex_none().child(model_trigger);
         if model_open {
-            model_ctrl = model_ctrl.child(render_model_picker(job, current, &views, model, &ui_state.model_query, t, window, cx));
+            model_ctrl = model_ctrl.child(render_model_picker(job, current, views, model, &ui_state.model_query, t, window, cx));
         }
 
         let think_trigger = ui::select_trigger(
@@ -506,10 +512,10 @@ pub fn render(
                 .hover(|st| st.bg(t.c.shelf))
                 .on_mouse_down(
                     MouseButton::Left,
-                    cx.listener(|this, _, _, cx| {
+                    cx.listener(|this, _, window, cx| {
                         cx.stop_propagation();
                         this.providers_ui.add_menu_open = false;
-                        cx.notify();
+                        this.begin_new_provider(window, cx);
                     }),
                 )
                 .child("Something else…"),
@@ -526,6 +532,11 @@ pub fn render(
         .rounded(r(12.))
         .flex()
         .flex_col();
+
+    let creating = ui_state.creating;
+    if creating {
+        prov_list = prov_list.child(render_new_provider(ui_state, ui_state.new_ready(), t, cx));
+    }
 
     for (i, v) in shown.iter().enumerate() {
         let pid = v.provider.id.clone();
@@ -593,7 +604,7 @@ pub fn render(
             );
 
         let mut item = div().flex().flex_col();
-        if i > 0 {
+        if i > 0 || creating {
             item = item.border_t_1().border_color(t.c.rule);
         }
         item = item.child(head);
@@ -679,6 +690,8 @@ fn render_model_picker(
         .flex()
         .flex_col()
         .p(r(4.));
+    type Group = (String, String, Vec<(String, String)>);
+    let mut groups: Vec<Group> = Vec::new();
     for v in &choices {
         let mut models = v.models();
         if v.provider.id == current.provider.id && !current_model.is_empty() && !models.iter().any(|m| m == current_model) {
@@ -689,21 +702,30 @@ fn render_model_picker(
         } else {
             models.into_iter().filter(|m| m.to_ascii_lowercase().contains(&q)).collect()
         };
-        if matches.is_empty() {
-            continue;
+        if !matches.is_empty() {
+            groups.push((v.provider.name.clone(), v.provider.id.clone(), matches.into_iter().map(|m| (m.clone(), m)).collect()));
         }
-        list = list.child(
-            div()
-                .px(r(10.))
-                .pt(r(8.))
-                .pb(r(4.))
-                .text_size(r(12.))
-                .text_color(t.c.faint)
-                .child(v.provider.name.clone()),
-        );
-        for m in matches {
-            let is_cur = v.provider.id == current.provider.id && m == current_model;
-            let pid = v.provider.id.clone();
+    }
+    if !typed.is_empty() {
+        let free: Vec<(String, String)> = choices
+            .iter()
+            .filter(|v| !groups.iter().any(|(_, pid, ms)| *pid == v.provider.id && ms.iter().any(|(m, _)| m == typed)))
+            .map(|v| (typed.to_string(), v.provider.name.clone()))
+            .collect();
+        if !free.is_empty() {
+            groups.push((format!("Use “{typed}” with"), String::new(), free));
+        }
+    }
+    for (label, group_pid, entries) in groups {
+        list = list.child(div().px(r(10.)).pt(r(8.)).pb(r(4.)).text_size(r(12.)).text_color(t.c.faint).child(label.clone()));
+        for (m, text) in entries {
+            let free_group = group_pid.is_empty();
+            let pid = if free_group {
+                choices.iter().find(|v| v.provider.name == text).map(|v| v.provider.id.clone()).unwrap_or_default()
+            } else {
+                group_pid.clone()
+            };
+            let is_cur = pid == current.provider.id && m == current_model;
             let model_name = m.clone();
             let opt_id = ElementId::Name(format!("mp-{}-{pid}-{m}", job.name()).into());
             let (hov, on_hov) = ui::hover(&opt_id, window, cx);
@@ -734,6 +756,10 @@ fn render_model_picker(
                         cx.stop_propagation();
                         this.providers_ui.open_picker = None;
                         this.providers_ui.model_query.clear();
+                        if is_cur || pid.is_empty() {
+                            cx.notify();
+                            return;
+                        }
                         let pid = pid.clone();
                         let model_name = model_name.clone();
                         Models::cloned(cx).settings.update(cx, |st, cx| {
@@ -758,7 +784,7 @@ fn render_model_picker(
                         cx.notify();
                     }),
                 )
-                .child(div().overflow_hidden().whitespace_nowrap().text_ellipsis().child(m));
+                .child(div().overflow_hidden().whitespace_nowrap().text_ellipsis().child(text));
             if is_cur {
                 opt = opt.child(icon_with_stroke(Icon::Check, r(14.), Stroke::W16).text_color(t.c.graphite));
             }
@@ -1141,6 +1167,116 @@ fn render_provider_body(
         body = body.child(foot);
     }
     body
+}
+
+fn render_new_provider(ui_state: &ProvidersUiState, ready: bool, t: &Theme, cx: &mut Context<CustomizeDialog>) -> Div {
+    use super::fields::NewField;
+    let kind = ui_state.new_kind.unwrap_or(ProviderKind::OpenAi);
+    let http = super::new_needs_address(kind);
+    let field = |f: NewField, label: &str, placeholder: &str, cx: &mut Context<CustomizeDialog>| {
+        let id = FieldId::New(f);
+        field_input(
+            FieldView {
+                focused: ui_state.active_field.as_ref() == Some(&id),
+                shown: ui_state.fields.get(&id).map(|s| s.text().to_string()).unwrap_or_default(),
+                id,
+                label,
+                placeholder,
+                masked: false,
+                error: None,
+            },
+            None,
+            t,
+            cx,
+        )
+    };
+    let mut pills = div().flex().flex_wrap().gap(r(6.));
+    for (k, name) in [
+        (ProviderKind::OpenAi, "OpenAI"),
+        (ProviderKind::Anthropic, "Anthropic"),
+        (ProviderKind::Gemini, "Gemini"),
+        (ProviderKind::Local, "A local server"),
+        (ProviderKind::Acp, "A command"),
+    ] {
+        pills = pills.child(
+            div()
+                .id(SharedString::from(format!("new-kind-{}", k.as_str())))
+                .h(r(30.))
+                .px(r(12.))
+                .flex()
+                .items_center()
+                .rounded_full()
+                .border_1()
+                .border_color(if k == kind { t.c.ink } else { t.c.rule })
+                .text_size(r(13.))
+                .text_color(t.c.ink)
+                .cursor(crate::cursors::hand())
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |this, _, _, cx| {
+                        cx.stop_propagation();
+                        this.pick_new_kind(k, cx);
+                    }),
+                )
+                .child(name),
+        );
+    }
+    let two = |a: Div, b: Div| div().flex().gap(r(10.)).child(div().flex_1().min_w_0().child(a)).child(div().flex_1().min_w_0().child(b));
+    let mut form = div()
+        .px(r(16.))
+        .pb(r(16.))
+        .flex()
+        .flex_col()
+        .gap(r(14.))
+        .child(div().min_h(r(38.)).flex().items_center().text_size(r(13.5)).font_weight(FontWeight::MEDIUM).text_color(t.c.ink).child("New provider"))
+        .child(
+            div()
+                .flex()
+                .flex_col()
+                .child(div().mb(r(6.)).text_size(r(13.)).text_color(t.c.graphite).child("Works like"))
+                .child(pills),
+        );
+    let name_ph = match kind {
+        ProviderKind::Local => "LM Studio",
+        ProviderKind::Acp => "My agent",
+        _ => "Groq",
+    };
+    if http {
+        let addr_ph = match kind {
+            ProviderKind::OpenAi => "https://api.groq.com/openai/v1",
+            ProviderKind::Local => "http://localhost:1234/v1",
+            _ => "https://api.example.com",
+        };
+        form = form.child(two(field(NewField::Name, "Name", name_ph, cx), field(NewField::Address, "Address", addr_ph, cx)));
+        if kind == ProviderKind::Local {
+            form = form.child(help_line("It speaks OpenAI’s API, and lists its own models.", t));
+        } else {
+            form = form.child(field(NewField::Models, "Models  Optional, separated by commas", "llama-3.3-70b-versatile, openai/gpt-oss-120b", cx));
+        }
+    } else {
+        form = form
+            .child(two(field(NewField::Name, "Name", name_ph, cx), field(NewField::Command, "Command", "my-agent", cx)))
+            .child(two(
+                field(NewField::Options, "Options", "acp", cx),
+                field(NewField::Models, "Models  Optional, separated by commas", "llama-3.3-70b-versatile", cx),
+            ));
+    }
+    let mut add = solid_button("new-provider-add".into(), "Add provider", ready, t);
+    if ready {
+        add = add.on_click(cx.listener(|this, _, window, cx| this.submit_new_provider(window, cx)));
+    }
+    form.child(
+        div()
+            .flex()
+            .items_center()
+            .justify_end()
+            .gap(r(8.))
+            .child(
+                quiet_button("new-provider-cancel".into(), "Cancel", false, t)
+                    .on_click(cx.listener(|this, _, _, cx| this.cancel_new_provider(cx))),
+            )
+            .child(add),
+    )
 }
 
 fn render_web_search(

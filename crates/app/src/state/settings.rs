@@ -507,3 +507,12 @@ fn default_consent_prompt(asks: &Asks, cx: &mut App) -> Task<bool> {
     };
     cx.spawn(async move |_| matches!(rx.await, Ok(0)))
 }
+
+/// Asks the writer (or the test hook) whether `asks` may go ahead.
+pub fn ask_consent(asks: &Asks, cx: &mut App) -> Task<bool> {
+    let hook = Models::get(cx).settings.read(cx).consent_prompt.clone();
+    match hook {
+        Some(f) => f(asks, cx),
+        None => default_consent_prompt(asks, cx),
+    }
+}

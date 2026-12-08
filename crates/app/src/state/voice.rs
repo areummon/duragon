@@ -5,7 +5,8 @@ use std::time::{Duration, Instant};
 
 use duragon_core::events::VoiceEvent;
 use duragon_core::model::Author;
-use duragon_core::voice::{ModelState, VoiceOption, VoiceStatus};
+use duragon_core::voice::listen_models::LocalWhisperState;
+use duragon_core::voice::{ModelKind, ModelState, VoiceOption, VoiceStatus};
 use duragon_editor::{NodeType, Origin, Pos, Selection};
 use gpui_kit::{App, Context, Entity, Subscription, Window};
 
@@ -249,6 +250,12 @@ pub struct Voice {
     pub status: Option<VoiceStatus>,
     pub voices: Vec<VoiceOption>,
     pub listen_models: Vec<VoiceOption>,
+    /// The model being removed from disk.
+    pub removing: Option<ModelKind>,
+    /// Why the last install or removal failed.
+    pub install_error: Option<String>,
+    pub local_whisper: Option<LocalWhisperState>,
+    pub local_error: Option<String>,
     pub mode: VoiceMode,
     /// The message currently being read aloud, if any.
     pub speaking_message_id: Option<String>,
