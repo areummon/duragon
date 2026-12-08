@@ -2,7 +2,9 @@
 //!
 //! Creates and edits custom Minds (name, description, how it thinks, voice tone, frequency),
 //! offers the 5 starter presets + Blank for new Minds, deletes custom Minds, and saves on `Mod+Enter`.
+use crate::ui::KeyStop;
 use duragon_core::model::{Frequency, Riddler, Tone};
+use gpui_kit::base::FocusTrapElement;
 use gpui_kit::*;
 
 use crate::effects::blot::blot;
@@ -306,7 +308,7 @@ impl Render for MindDialog {
             .items_center()
             .justify_center()
             .p(r(24.))
-            .track_focus(&self.focus)
+            .focus_trap("mind-trap", &self.focus)
             .on_key_down(cx.listener(Self::on_key_down))
             .child(
                 div()
@@ -535,6 +537,7 @@ impl Render for MindDialog {
                         .text_color(del_fg)
                         .cursor(crate::cursors::hand())
                         .on_hover(on_del_hov)
+                        .button_stop(&t)
                         .on_click(cx.listener(|this, _, window, cx| this.delete(window, cx)))
                         .child("Delete"),
                 );
@@ -561,6 +564,7 @@ impl Render for MindDialog {
                     .text_color(cancel_fg)
                     .cursor(crate::cursors::hand())
                     .on_hover(on_cancel_hov)
+                    .button_stop(&t)
                     .on_click(cx.listener(|this, _, window, cx| this.close(window, cx)))
                     .child("Cancel"),
             );
@@ -581,6 +585,7 @@ impl Render for MindDialog {
             if valid {
                 save_btn = save_btn
                     .cursor(crate::cursors::hand())
+                    .button_stop(&t)
                     .on_click(cx.listener(|this, _, window, cx| this.save(window, cx)));
             } else {
                 save_btn = save_btn.opacity(0.35);
@@ -685,6 +690,7 @@ fn render_chip(
         .text_color(fg)
         .cursor(crate::cursors::hand())
         .on_hover(on_hover)
+        .button_stop(t)
         .on_click(on_click)
         .child(label)
 }

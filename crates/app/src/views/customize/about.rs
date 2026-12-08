@@ -1,4 +1,5 @@
 //! About you page (`AboutPage.svelte`, spec 4.21).
+use crate::ui::KeyStop;
 use duragon_core::model::Settings;
 use gpui_kit::*;
 
@@ -50,7 +51,7 @@ pub fn render(
                         .child("When you say something lasting about yourself, like what you study or how you like feedback, it works it in here."),
                 ),
         )
-        .child(ui::switch("about-learn-switch", s.learn_about_you, window, cx).on_click({
+        .child(ui::switch("about-learn-switch", s.learn_about_you, window, cx).button_stop(t).on_click({
             let next = !s.learn_about_you;
             move |_, _, cx| {
                 Models::cloned(cx)

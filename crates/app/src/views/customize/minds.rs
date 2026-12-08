@@ -1,4 +1,5 @@
 //! Minds page (`MindsPage.svelte`, spec 4.21).
+use crate::ui::KeyStop;
 use duragon_core::model::Riddler;
 use gpui_kit::*;
 
@@ -39,7 +40,7 @@ pub fn render(minds: &[Riddler], t: &Theme, window: &mut Window, cx: &mut App) -
                 .text_color(t.c.paper)
                 .text_size(r(13.5))
                 .cursor(crate::cursors::hand())
-                .on_click(|_, window, cx| {
+                .button_stop(t).on_click(|_, window, cx| {
                     Models::cloned(cx).layers.update(cx, |l, cx| {
                         l.open(Layer::Modal(Modal::Mind(MindTarget::New { assign: false })), window, cx);
                     });
@@ -131,6 +132,7 @@ pub fn render(minds: &[Riddler], t: &Theme, window: &mut Window, cx: &mut App) -
                             .text_color(fg)
                             .cursor(crate::cursors::hand())
                             .on_hover(on_hov)
+                            .button_stop(t)
                             .on_click(move |_, window, cx| {
                                 Models::cloned(cx).layers.update(cx, |l, cx| {
                                     l.open(Layer::Modal(Modal::Mind(MindTarget::Edit(id.clone()))), window, cx);

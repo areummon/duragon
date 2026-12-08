@@ -8,6 +8,7 @@
 use std::ops::Range;
 use std::sync::Arc;
 
+use crate::ui::KeyStop;
 use duragon_core::model::Symbol;
 use gpui_kit::*;
 
@@ -920,6 +921,7 @@ fn render_code_block(
                 .hover(|s| s.text_color(t.c.ink))
                 .cursor(cursors::hand())
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .button_stop(t)
                 .on_click(move |_, _, cx| {
                     cx.stop_propagation();
                     cx.write_to_clipboard(ClipboardItem::new_string(src_copy.clone()));
@@ -970,9 +972,25 @@ fn render_math_element(
                 .h(px(rendered.height)),
         );
 
+    let mut stops = std::collections::HashSet::new();
     for (si, sym) in located.into_iter().enumerate() {
         let sym_id: ElementId = (id.clone(), SharedString::from(format!("sym-{si}"))).into();
         let (hovered, on_hover) = ui::hover(&sym_id, window, cx);
+        // Only the first occurrence of a symbol is a tab stop (`symbolButtons`), and focusing it shows its tip.
+        let stop = stops.insert(sym.index).then(|| {
+            window
+                .use_keyed_state((sym_id.clone(), "focus"), cx, |_, cx| {
+                    cx.focus_handle().tab_stop(true)
+                })
+                .read(cx)
+                .clone()
+        });
+        let focused = stop.as_ref().is_some_and(|h| h.is_focused(window));
+        let hushed = window.use_keyed_state((sym_id.clone(), "hushed"), cx, |_, _| false);
+        if !focused {
+            hushed.update(cx, |h, _| *h = false);
+        }
+        let tip_shown = hovered || (focused && !*hushed.read(cx));
         let ask_cb = on_ask.clone();
         let sym_payload = Symbol { tex: sym.tex.clone(), meaning: sym.meaning.clone() };
         let mut hit = div()
@@ -1002,7 +1020,25 @@ fn render_math_element(
                     .h(px(1.))
                     .bg(theme::with_alpha(t.c.faint, 0.35)),
             );
-        if hovered {
+        if let Some(handle) = stop {
+            let (wash, line) = (t.c.riddle_wash, t.c.riddle_line);
+            hit = hit.track_focus(&handle).focus_visible(move |s| {
+                s.bg(wash).shadow(vec![BoxShadow {
+                    color: Hsla::from(line),
+                    offset: point(px(0.), px(0.)),
+                    blur_radius: px(0.),
+                    spread_radius: px(1.),
+                    inset: false,
+                }])
+            });
+            hit = hit.on_key_down(move |e: &KeyDownEvent, _, cx| {
+                if e.keystroke.key == "escape" && !*hushed.read(cx) {
+                    hushed.update(cx, |h, _| *h = true);
+                    cx.stop_propagation();
+                }
+            });
+        }
+        if tip_shown {
             hit = hit.bg(t.c.riddle_wash);
             if let Some(tip) = ui::tooltip((sym_id, "tip"), true, sym.meaning.clone(), window, cx) {
                 // The tip flips below when there is no room above it (`symbolTip.ts` `place`); the pointer stands in for the anchor's top.

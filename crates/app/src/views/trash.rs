@@ -2,7 +2,9 @@
 //!
 //! Lists trashed notes from `duragon-core`, supports Restore (returns note to library),
 //! Delete for good (with inline confirmation), and Empty trash (with footer confirmation).
+use crate::ui::KeyStop;
 use duragon_core::model::{NoteId, TrashedNote};
+use gpui_kit::base::FocusTrapElement;
 use gpui_kit::*;
 
 use crate::motion::{presence, tokens, Enter, VisualExt};
@@ -28,6 +30,8 @@ pub struct TrashDialog {
     busy: bool,
     load_seq: u64,
     scroll: ScrollHandle,
+    scope: FocusHandle,
+    was_open: bool,
 }
 
 impl TrashDialog {
@@ -67,7 +71,13 @@ impl TrashDialog {
             busy: false,
             load_seq: 0,
             scroll: ScrollHandle::new(),
+            scope: cx.focus_handle(),
+            was_open: false,
         }
+    }
+
+    pub fn focus_handle(&self) -> FocusHandle {
+        self.scope.clone()
     }
 
     pub fn notes(&self) -> &[TrashedNote] {
@@ -241,7 +251,7 @@ impl TrashDialog {
         if disabled {
             btn = btn.opacity(0.45);
         } else {
-            btn = btn.cursor(crate::cursors::hand()).on_click(cx.listener(move |this, _, window, cx| {
+            btn = btn.cursor(crate::cursors::hand()).button_stop(t).on_click(cx.listener(move |this, _, window, cx| {
                 on_click(this, window, cx);
             }));
         }
@@ -252,6 +262,8 @@ impl TrashDialog {
 impl Render for TrashDialog {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let open = Models::get(cx).layers.read(cx).has(|l| matches!(l, Layer::Modal(Modal::Trash)));
+        ui::take_focus_on_open(&mut self.was_open, open, &self.scope, window, cx);
+        let scope = self.scope.clone();
         let Some(scrim_v) = presence("trash-scrim", open, Enter::Veil { ms: 200 }, window, cx) else {
             return div().into_any_element();
         };
@@ -317,11 +329,12 @@ impl Render for TrashDialog {
                 .justify_center()
                 .cursor(crate::cursors::hand())
                 .on_hover(on_close_hov)
-                .on_click(cx.listener(|this, _, window, cx| this.close(window, cx)))
+                .button_stop(&t).on_click(cx.listener(|this, _, window, cx| this.close(window, cx)))
                 .child(icon_with_stroke(Icon::X, r(16.), Stroke::W15).text_color(close_fg));
 
             let mut card = div()
                 .test_id(TestId::TrashDialog)
+                .focus_trap("trash-trap", &scope)
                 .relative()
                 .w(px(card_w))
                 .max_h(px(max_h))

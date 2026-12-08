@@ -84,6 +84,7 @@ impl Render for Gallery {
                     MenuEntry::Separator,
                     MenuEntry::Row { label: "Move to Trash".into(), kbd: Some("⌘⌫".into()), checked: false, focused: false },
                 ],
+                std::rc::Rc::new(|_, _| {}),
                 window,
                 cx,
             ));
@@ -132,6 +133,7 @@ impl Render for Gallery {
                         MenuEntry::Row { label: "opus".into(), kbd: None, checked: false, focused: false },
                         MenuEntry::Row { label: "haiku".into(), kbd: None, checked: false, focused: false },
                     ],
+                    std::rc::Rc::new(|_, _| {}),
                     window,
                     cx,
                 ));

@@ -13,7 +13,9 @@ use std::hash::{DefaultHasher, Hash, Hasher};
 use std::sync::{Arc, LazyLock, Mutex};
 use std::time::Instant;
 
+use crate::ui::KeyStop;
 use duragon_core::model::DrawingState;
+use gpui_kit::base::FocusTrapElement;
 use gpui_kit::*;
 use smallvec::smallvec;
 
@@ -1054,7 +1056,7 @@ pub fn render_drawing_card(
                             .text_color(if hovered { t.c.graphite } else { t.c.faint })
                             .cursor(cursors::hand())
                             .on_hover(on_hover)
-                            .on_click(move |_, window, cx| {
+                            .button_stop(&t).on_click(move |_, window, cx| {
                                 cx.stop_propagation();
                                 cb(window, cx);
                             })
@@ -1091,7 +1093,7 @@ fn step_button(
         btn = btn
             .cursor(cursors::hand())
             .hover(|s| s.text_color(t.c.ink))
-            .on_click(move |e, window, cx| {
+            .button_stop(t).on_click(move |e, window, cx| {
                 cx.stop_propagation();
                 on_click(e, window, cx);
             });
@@ -1103,6 +1105,8 @@ fn step_button(
 pub struct DrawingDialog {
     last_svg: Option<String>,
     forced_step: Option<usize>,
+    scope: FocusHandle,
+    was_open: bool,
 }
 
 impl DrawingDialog {
@@ -1110,7 +1114,7 @@ impl DrawingDialog {
         let models = Models::get(cx).clone();
         cx.observe(&models.layers, |_, _, cx| cx.notify()).detach();
         cx.observe_global::<ThemeState>(|_, cx| cx.notify()).detach();
-        Self { last_svg: None, forced_step: None }
+        Self { last_svg: None, forced_step: None, scope: cx.focus_handle(), was_open: false }
     }
 
     /// Pins the dialog's drawing step (used by parity states to match a specific step frame).
@@ -1140,6 +1144,8 @@ impl Render for DrawingDialog {
             })
             .last();
         let open = active_svg.is_some();
+        ui::take_focus_on_open(&mut self.was_open, open, &self.scope, window, cx);
+        let scope = self.scope.clone();
         if let Some(svg) = active_svg {
             self.last_svg = Some(svg);
         }
@@ -1211,6 +1217,7 @@ impl Render for DrawingDialog {
 
             let card = div()
                 .id("drawing-dialog-card-box")
+                .focus_trap("drawing-dialog-trap", &scope)
                 .relative()
                 .w(px(card_w))
                 .max_h(px((vh - 48.0).max(200.0)))

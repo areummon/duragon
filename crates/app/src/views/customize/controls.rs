@@ -1,4 +1,5 @@
 //! Shared controls for Customize pages (`Choice.svelte`, `SwitchRow.svelte`, `PlacementPreview.svelte`).
+use crate::ui::KeyStop;
 use gpui_kit::*;
 
 use crate::motion::tokens;
@@ -143,7 +144,7 @@ pub fn choice_card(
         .text_color(t.c.ink)
         .cursor(crate::cursors::hand())
         .on_hover(on_hover)
-        .on_click(on_pick);
+        .button_stop(t).on_click(on_pick);
 
     if let Some(p) = preview {
         card = card.child(p);
@@ -193,9 +194,10 @@ pub fn switch_row(
     if let Some(d) = desc {
         text = text.child(div().mt(r(3.)).text_size(r(13.)).line_height(relative(1.4)).text_color(t.c.faint).child(d));
     }
-    let sw = ui::switch((id, "switch"), on, window, cx).on_click(move |_, window, cx| {
-        on_toggle(!on, window, cx);
-    });
+    let sw = ui::switch((id, "switch"), on, window, cx)
+        .button_stop(t).on_click(move |_, window, cx| {
+            on_toggle(!on, window, cx);
+        });
 
     div()
         .flex()
@@ -274,7 +276,7 @@ pub fn ghost_pill(
     if disabled {
         btn = btn.opacity(0.4);
     } else {
-        btn = btn.cursor(crate::cursors::hand()).on_hover(on_hover).on_click(on_click);
+        btn = btn.cursor(crate::cursors::hand()).on_hover(on_hover).button_stop(t).on_click(on_click);
     }
     btn
 }

@@ -2,6 +2,7 @@
 //! `ProvidersPanel.svelte`, `WebSearchPanel.svelte`, spec 4.21).
 use std::collections::{HashMap, HashSet};
 
+use crate::ui::KeyStop;
 use duragon_core::model::{
     ProviderConfig, ProviderKind, ProviderCredentialStatus, SearchEngine, SearchStatus, Settings, ThinkingLevel,
     DEFAULT_PROVIDER_ID,
@@ -347,8 +348,8 @@ pub fn render(
             cx,
         )
         .w(r(172.))
-        .on_mouse_down(
-            MouseButton::Left,
+        .press(
+            t,
             cx.listener(move |this, _, window, cx| {
                 cx.stop_propagation();
                 this.toggle_job_picker(OpenJobPicker::Model(job), window, cx);
@@ -369,8 +370,8 @@ pub fn render(
         )
         .min_w(r(104.))
         .w(r(104.))
-        .on_mouse_down(
-            MouseButton::Left,
+        .press(
+            t,
             cx.listener(move |this, _, window, cx| {
                 cx.stop_propagation();
                 this.toggle_job_picker(OpenJobPicker::Thinking(job), window, cx);
@@ -434,8 +435,8 @@ pub fn render(
         .text_size(r(13.))
         .text_color(t.c.ink)
         .cursor(crate::cursors::hand())
-        .on_mouse_down(
-            MouseButton::Left,
+        .press(
+            t,
             cx.listener(|this, _, _, cx| {
                 cx.stop_propagation();
                 this.providers_ui.add_menu_open = !this.providers_ui.add_menu_open;
@@ -490,8 +491,8 @@ pub fn render(
                         .text_color(t.c.ink)
                         .cursor(crate::cursors::hand())
                         .hover(|st| st.bg(t.c.shelf))
-                        .on_mouse_down(
-                            MouseButton::Left,
+                        .press_item(
+                            t,
                             cx.listener(move |this, _, window, cx| {
                                 cx.stop_propagation();
                                 this.providers_ui.add_menu_open = false;
@@ -516,8 +517,8 @@ pub fn render(
                 .text_color(t.c.ink)
                 .cursor(crate::cursors::hand())
                 .hover(|st| st.bg(t.c.shelf))
-                .on_mouse_down(
-                    MouseButton::Left,
+                .press_item(
+                    t,
                     cx.listener(|this, _, window, cx| {
                         cx.stop_propagation();
                         this.providers_ui.add_menu_open = false;
@@ -526,7 +527,7 @@ pub fn render(
                 )
                 .child("Something elseâ¦"),
         );
-        if let Some(pop) = ui::popover("providers-add-pop", true, false, menu_content, window, cx) {
+        if let Some(pop) = ui::popover("providers-add-pop", true, false, menu_content, { let me = cx.entity().downgrade(); std::rc::Rc::new(move |_, cx| { let _ = me.update(cx, |this, cx| { this.providers_ui.add_menu_open = false; cx.notify(); }); }) }, window, cx) {
             adder = adder.child(deferred(div().absolute().right_0().top(r(36.)).child(pop)).with_priority(35));
         }
     }
@@ -567,7 +568,7 @@ pub fn render(
             .px(r(16.))
             .py(r(10.))
             .cursor(crate::cursors::hand())
-            .on_click(cx.listener(move |this, _, _, cx| {
+            .button_stop(t).on_click(cx.listener(move |this, _, _, cx| {
                 if !this.providers_ui.expanded_providers.remove(&head_pid) {
                     this.providers_ui.expanded_providers.insert(head_pid.clone());
                 }
@@ -889,8 +890,8 @@ fn render_thinking_picker(
             .text_color(if active || hov { t.c.ink } else { t.c.graphite })
             .cursor(crate::cursors::hand())
             .on_hover(on_hov)
-            .on_mouse_down(
-                MouseButton::Left,
+            .press_item(
+                t,
                 cx.listener(move |this, _, _, cx| {
                     cx.stop_propagation();
                     this.providers_ui.open_picker = None;
@@ -997,7 +998,7 @@ pub fn key_field(
     let save_target = target.clone();
     let mut save = solid_button(SharedString::from(format!("{id:?}-save")), "Save", can_save, t);
     if can_save {
-        save = save.on_click(cx.listener(move |this, _, _, cx| this.submit_key(save_target.clone(), cx)));
+        save = save.button_stop(t).on_click(cx.listener(move |this, _, _, cx| this.submit_key(save_target.clone(), cx)));
     }
     let label = match hint {
         Some(h) => format!("API key  {h}"),
@@ -1051,7 +1052,7 @@ fn render_provider_body(
     } else if p.kind.is_local_server() {
         let check_pid = pid.clone();
         let check = solid_button(SharedString::from(format!("prov-check-{pid}")), "Check", true, t)
-            .on_click(cx.listener(move |this, _, window, cx| {
+            .button_stop(t).on_click(cx.listener(move |this, _, window, cx| {
                 this.commit_field(FieldId::Address(check_pid.clone()), cx);
                 this.blur_fields(window, cx);
                 let pid = check_pid.clone();
@@ -1139,7 +1140,7 @@ fn render_provider_body(
             if !changing {
                 let change_pid = pid.clone();
                 to = to.child(div().text_color(t.c.faint).child("Â·")).child(
-                    quiet_button(SharedString::from(format!("prov-change-{pid}")), "Change", false, t).on_click(cx.listener(
+                    quiet_button(SharedString::from(format!("prov-change-{pid}")), "Change", false, t).button_stop(t).on_click(cx.listener(
                         move |this, _, window, cx| {
                             this.providers_ui.changing_address.insert(change_pid.clone());
                             this.focus_field(FieldId::Address(change_pid.clone()), window, cx);
@@ -1154,12 +1155,12 @@ fn render_provider_body(
             foot = foot.child(
                 quiet_button(SharedString::from(format!("prov-key-del-{pid}")), "Remove key", false, t)
                     .ml_auto()
-                    .on_click(cx.listener(move |this, _, _, cx| this.remove_key(del.clone(), cx))),
+                    .button_stop(t).on_click(cx.listener(move |this, _, _, cx| this.remove_key(del.clone(), cx))),
             );
         }
         if !p.builtin {
             let rm_pid = pid.clone();
-            let mut rm = quiet_button(SharedString::from(format!("prov-rm-{pid}")), "Remove provider", true, t).on_click(
+            let mut rm = quiet_button(SharedString::from(format!("prov-rm-{pid}")), "Remove provider", true, t).button_stop(t).on_click(
                 cx.listener(move |this, _, _, cx| this.remove_provider(rm_pid.clone(), cx)),
             );
             if !v.saved {
@@ -1204,8 +1205,8 @@ fn render_new_provider(ui_state: &ProvidersUiState, ready: bool, t: &Theme, wind
                 .text_size(r(13.))
                 .text_color(t.c.ink)
                 .cursor(crate::cursors::hand())
-                .on_mouse_down(
-                    MouseButton::Left,
+                .press(
+                    t,
                     cx.listener(move |this, _, _, cx| {
                         cx.stop_propagation();
                         this.pick_new_kind(k, cx);
@@ -1256,7 +1257,8 @@ fn render_new_provider(ui_state: &ProvidersUiState, ready: bool, t: &Theme, wind
     }
     let mut add = solid_button("new-provider-add".into(), "Add provider", ready, t);
     if ready {
-        add = add.on_click(cx.listener(|this, _, window, cx| this.submit_new_provider(window, cx)));
+        add = add
+            .button_stop(t).on_click(cx.listener(|this, _, window, cx| this.submit_new_provider(window, cx)));
     }
     form.child(
         div()
@@ -1266,7 +1268,7 @@ fn render_new_provider(ui_state: &ProvidersUiState, ready: bool, t: &Theme, wind
             .gap(r(8.))
             .child(
                 quiet_button("new-provider-cancel".into(), "Cancel", false, t)
-                    .on_click(cx.listener(|this, _, _, cx| this.cancel_new_provider(cx))),
+                    .button_stop(t).on_click(cx.listener(|this, _, _, cx| this.cancel_new_provider(cx))),
             )
             .child(add),
     )
@@ -1300,8 +1302,8 @@ fn render_web_search(
         .text_size(r(13.))
         .text_color(t.c.ink)
         .cursor(crate::cursors::hand())
-        .on_mouse_down(
-            MouseButton::Left,
+        .press(
+            t,
             cx.listener(|this, _, _, cx| {
                 cx.stop_propagation();
                 this.providers_ui.search_menu_open = !this.providers_ui.search_menu_open;
@@ -1337,8 +1339,8 @@ fn render_web_search(
                     .text_color(t.c.ink)
                     .cursor(crate::cursors::hand())
                     .hover(|st| st.bg(t.c.shelf))
-                    .on_mouse_down(
-                        MouseButton::Left,
+                    .press_item(
+                        t,
                         cx.listener(|this, _, _, cx| {
                             cx.stop_propagation();
                             this.providers_ui.search_menu_open = false;
@@ -1369,8 +1371,8 @@ fn render_web_search(
                     .text_color(t.c.ink)
                     .cursor(crate::cursors::hand())
                     .hover(|st| st.bg(t.c.shelf))
-                    .on_mouse_down(
-                        MouseButton::Left,
+                    .press_item(
+                        t,
                         cx.listener(move |this, _, window, cx| {
                             cx.stop_propagation();
                             this.providers_ui.search_menu_open = false;
@@ -1388,7 +1390,7 @@ fn render_web_search(
                     .children((pinned == Some(eng)).then(|| icon_with_stroke(Icon::Check, r(14.), Stroke::W18).text_color(t.c.graphite))),
             );
         }
-        if let Some(pop) = ui::popover("search-engine-pop", true, true, content, window, cx) {
+        if let Some(pop) = ui::popover("search-engine-pop", true, true, content, { let me = cx.entity().downgrade(); std::rc::Rc::new(move |_, cx| { let _ = me.update(cx, |this, cx| { this.providers_ui.search_menu_open = false; cx.notify(); }); }) }, window, cx) {
             picker_wrap = picker_wrap.child(deferred(div().absolute().right_0().bottom(r(36.)).child(pop)).with_priority(35));
         }
     }
@@ -1426,7 +1428,7 @@ fn render_web_search(
                 .px(r(16.))
                 .py(r(10.))
                 .cursor(crate::cursors::hand())
-                .on_click(cx.listener(move |this, _, _, cx| {
+                .button_stop(t).on_click(cx.listener(move |this, _, _, cx| {
                     if !this.providers_ui.expanded_search.remove(&eng) {
                         this.providers_ui.expanded_search.insert(eng);
                     }
@@ -1467,7 +1469,7 @@ fn render_web_search(
             if let Some(url) = eng_status.map(|e| e.docs_url.clone()) {
                 foot = foot.child(
                     quiet_button(SharedString::from(format!("search-docs-{}", eng.as_str())), "Get a key", false, t)
-                        .on_click(move |_, _, cx| cx.open_url(&url)),
+                        .button_stop(t).on_click(move |_, _, cx| cx.open_url(&url)),
                 );
             }
             if saved {
@@ -1475,7 +1477,7 @@ fn render_web_search(
                 foot = foot.child(
                     quiet_button(SharedString::from(format!("search-key-del-{}", eng.as_str())), "Remove key", false, t)
                         .ml_auto()
-                        .on_click(cx.listener(move |this, _, _, cx| this.remove_key(del.clone(), cx))),
+                        .button_stop(t).on_click(cx.listener(move |this, _, _, cx| this.remove_key(del.clone(), cx))),
                 );
             }
             row = row.child(

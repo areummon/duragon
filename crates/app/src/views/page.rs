@@ -5,6 +5,7 @@
 use std::cell::Cell;
 use std::rc::Rc;
 
+use crate::ui::KeyStop;
 use gpui_kit::*;
 
 const MARGIN_BOTTOM_PAD: f32 = 64.0;
@@ -308,6 +309,7 @@ impl Page {
                         .text_color(t.c.graphite)
                         .cursor(crate::cursors::hand())
                         .hover(|s| s.text_color(t.c.ink).underline())
+                        .button_stop(t)
                         .on_click(move |_, _, cx| {
                             Models::cloned(cx).session.update(cx, |s, cx| s.open_note(link_id.clone(), cx));
                         })

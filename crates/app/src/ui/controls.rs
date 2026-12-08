@@ -3,7 +3,7 @@ use std::f32::consts::PI;
 
 use gpui_kit::*;
 
-use super::{color, hover, icon, pressable, r, theme_of, ClickHandler, Icon};
+use super::{color, hover, icon, pressable, r, theme_of, ClickHandler, Icon, KeyStop};
 use crate::cursors;
 use crate::motion::{tokens, transition_visual, Visual};
 
@@ -35,7 +35,7 @@ pub fn solid_button(
     if disabled {
         return btn.opacity(0.4).cursor(cursors::not_allowed()).into_any_element();
     }
-    btn = btn.cursor(cursors::hand());
+    btn = btn.cursor(cursors::hand()).button_stop(&t);
     if let Some(cb) = on_click {
         btn = btn.on_click(move |e, window, cx| cb(e, window, cx));
     }
@@ -69,6 +69,7 @@ pub fn close_button(
         .bg(bg)
         .cursor(cursors::hand())
         .on_hover(on_hover)
+        .button_stop(&t)
         .child(icon(Icon::X, r(17.)).text_color(fg));
     if let Some(cb) = on_click {
         btn = btn.on_click(move |e, window, cx| cb(e, window, cx));

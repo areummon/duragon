@@ -7,6 +7,7 @@
 //! The behaviour primitives of gpui-base (focus trap, dismiss, positioning) sit underneath once a surface needs them
 //! (P4). The kit's own stock chrome is not used: its tokens and motion would need overriding piece by piece.
 mod controls;
+mod focus;
 pub mod gallery;
 mod icon;
 mod list;
@@ -16,6 +17,10 @@ pub mod text_field;
 use gpui_kit::*;
 
 pub use controls::{close_button, kbd, select_trigger, slider, solid_button, switch, toggle};
+pub use focus::{
+    bind as bind_focus_keys, menu_keys, take_focus_on_open, CloseFn, KeyStop, MenuKeys,
+    ToolbarBack, TOOLBAR_KEY_CONTEXT,
+};
 pub use icon::{icon, icon_with_stroke, Icon, Stroke};
 pub use list::{command_list, scroll_area, CommandIcon, CommandRow};
 pub use overlay::{dialog, menu, menu_item, menu_separator, popover, sheet, title_tip, toast, toast_with_action, tooltip, Drawer, MenuEntry, Side};

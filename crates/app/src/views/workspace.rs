@@ -181,6 +181,8 @@ impl Workspace {
     fn restore_lost_focus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.owed.as_ref().is_some_and(|(at, _)| self.render_count <= at + 1) {
             self.give_focus_back(window, cx);
+        } else if window.focused(cx).is_none() {
+            window.focus(&self.focus, cx);
         }
         self.owed = None;
     }

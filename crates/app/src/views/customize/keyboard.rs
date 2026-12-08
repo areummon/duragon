@@ -2,6 +2,7 @@
 //!
 //! Vim keybindings switch + 2-column reference card, and rebindable app shortcuts from `APP_ACTIONS`
 //! with live chord capture, conflict detection, reset per-row, and reset all.
+use crate::ui::KeyStop;
 use duragon_core::model::Settings;
 use gpui_kit::*;
 
@@ -187,7 +188,7 @@ pub fn render(
                         .text_size(r(12.5))
                         .text_color(t.c.graphite)
                         .cursor(crate::cursors::hand())
-                        .on_click(cx.listener(|this, _, _, cx| this.cancel_rebind(cx)))
+                        .button_stop(t).on_click(cx.listener(|this, _, _, cx| this.cancel_rebind(cx)))
                         .child("Cancel"),
                 );
             } else {
@@ -199,7 +200,7 @@ pub fn render(
                         .text_size(r(12.5))
                         .text_color(t.c.graphite)
                         .cursor(crate::cursors::hand())
-                        .on_click(cx.listener(move |this, _, window, cx| this.begin_rebind(action, window, cx)))
+                        .button_stop(t).on_click(cx.listener(move |this, _, window, cx| this.begin_rebind(action, window, cx)))
                         .child("Rebind"),
                 );
                 if overridden {
@@ -211,7 +212,7 @@ pub fn render(
                             .text_size(r(12.5))
                             .text_color(t.c.faint)
                             .cursor(crate::cursors::hand())
-                            .on_click(cx.listener(move |this, _, _, cx| this.reset_binding(action, cx)))
+                            .button_stop(t).on_click(cx.listener(move |this, _, _, cx| this.reset_binding(action, cx)))
                             .child("Reset"),
                     );
                 }

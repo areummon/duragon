@@ -3,6 +3,7 @@
 //! Opens via `Layers` (`Layer::Modal(Modal::ThreadFull(thread_id))`). Frosted scrim (`paper` 55%),
 //! centered card `min(720, 100%)`, quote blockquote, and `ThreadCard` in `ThreadVariant::Dialog`.
 //! Escape or scrim click closes.
+use gpui_kit::base::FocusTrapElement;
 use gpui_kit::*;
 
 use crate::motion::{presence, Enter, VisualExt};
@@ -16,6 +17,8 @@ pub struct ThreadDialog {
     last_thread_id: Option<String>,
     card: Option<(String, Entity<ThreadCard>)>,
     scroll: ScrollHandle,
+    scope: FocusHandle,
+    was_open: bool,
 }
 
 impl ThreadDialog {
@@ -28,7 +31,13 @@ impl ThreadDialog {
             last_thread_id: None,
             card: None,
             scroll: ScrollHandle::new(),
+            scope: cx.focus_handle(),
+            was_open: false,
         }
+    }
+
+    pub fn focus_handle(&self) -> FocusHandle {
+        self.scope.clone()
     }
 
     pub fn close(window: &mut Window, cx: &mut App) {
@@ -60,6 +69,8 @@ impl Render for ThreadDialog {
             })
             .last();
         let open = active_id.is_some();
+        ui::take_focus_on_open(&mut self.was_open, open, &self.scope, window, cx);
+        let scope = self.scope.clone();
         if let Some(id) = active_id {
             self.last_thread_id = Some(id);
         }
@@ -125,6 +136,7 @@ impl Render for ThreadDialog {
 
             let card = div()
                 .id("thread-dialog-card-el")
+                .focus_trap("thread-dialog-trap", &scope)
                 .relative()
                 .w(px(card_w))
                 .max_h(px(card_max_h))

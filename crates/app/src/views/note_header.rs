@@ -9,7 +9,7 @@ use crate::effects::blot::blot;
 use crate::motion::tokens;
 use crate::state::{CustomizePage, ExportFormat, Layer, MindTarget, Modal, Models};
 use crate::theme::{theme, Theme, ThemeState};
-use crate::ui::{self, icon_with_stroke, r, Icon, Stroke};
+use crate::ui::{self, icon_with_stroke, r, Icon, KeyStop, Stroke};
 use crate::verify::test_id::{TestId, TestIdExt};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -57,6 +57,14 @@ impl NoteHeaderRow {
         cx.notify();
     }
 
+    /// What Tab does to an open menu.
+    fn tab_close(&self, cx: &mut Context<Self>) -> ui::CloseFn {
+        let me = cx.entity().downgrade();
+        std::rc::Rc::new(move |_, cx| {
+            let _ = me.update(cx, |this, cx| this.close_menu(cx));
+        })
+    }
+
     pub fn close_menu(&mut self, cx: &mut Context<Self>) -> bool {
         if self.open_menu.take().is_some() {
             cx.notify();
@@ -99,8 +107,8 @@ impl NoteHeaderRow {
             .text_color(fg)
             .cursor(crate::cursors::hand())
             .on_hover(on_hover)
-            .on_mouse_down(
-                MouseButton::Left,
+            .press(
+                t,
                 cx.listener(move |this, _, window, cx| {
                     cx.stop_propagation();
                     on_click(this, window, cx);
@@ -146,8 +154,8 @@ impl NoteHeaderRow {
             .bg(bg)
             .cursor(crate::cursors::hand())
             .on_hover(on_hover)
-            .on_mouse_down(
-                MouseButton::Left,
+            .press_item(
+                t,
                 cx.listener(move |this, _, _, cx| {
                     cx.stop_propagation();
                     this.open_menu = None;
@@ -243,8 +251,8 @@ impl NoteHeaderRow {
             .text_color(new_fg)
             .cursor(crate::cursors::hand())
             .on_hover(on_new_hov)
-            .on_mouse_down(
-                MouseButton::Left,
+            .press_item(
+                t,
                 cx.listener(|this, _, window, cx| {
                     cx.stop_propagation();
                     this.open_menu = None;
@@ -280,8 +288,8 @@ impl NoteHeaderRow {
             .text_color(mgr_fg)
             .cursor(crate::cursors::hand())
             .on_hover(on_mgr_hov)
-            .on_mouse_down(
-                MouseButton::Left,
+            .press_item(
+                t,
                 cx.listener(|this, _, window, cx| {
                     cx.stop_propagation();
                     this.open_menu = None;
@@ -307,7 +315,7 @@ impl NoteHeaderRow {
                 .child(manage_btn),
         );
 
-        let pop = ui::popover("header-mind-popover", self.open_menu == Some(HeaderMenu::Mind), false, content, window, cx)?;
+        let pop = ui::popover("header-mind-popover", self.open_menu == Some(HeaderMenu::Mind), false, content, self.tab_close(cx), window, cx)?;
         Some(deferred(div().absolute().left_0().top(px(36.)).child(pop)).with_priority(30).into_any_element())
     }
 
@@ -356,8 +364,8 @@ impl NoteHeaderRow {
                 .bg(bg)
                 .cursor(crate::cursors::hand())
                 .on_hover(on_hover)
-                .on_mouse_down(
-                    MouseButton::Left,
+                .press_item(
+                    t,
                     cx.listener(move |this, _, _, cx| {
                         cx.stop_propagation();
                         this.open_menu = None;
@@ -383,7 +391,7 @@ impl NoteHeaderRow {
             content = content.child(row);
         }
 
-        let pop = ui::popover("header-mode-popover", self.open_menu == Some(HeaderMenu::Mode), false, content, window, cx)?;
+        let pop = ui::popover("header-mode-popover", self.open_menu == Some(HeaderMenu::Mode), false, content, self.tab_close(cx), window, cx)?;
         Some(deferred(div().absolute().left_0().top(px(36.)).child(pop)).with_priority(30).into_any_element())
     }
 
@@ -421,8 +429,8 @@ impl NoteHeaderRow {
                     .text_color(t.c.ink)
                     .cursor(crate::cursors::hand())
                     .on_hover(on_hover)
-                    .on_mouse_down(
-                        MouseButton::Left,
+                    .press_item(
+                        t,
                         cx.listener(move |this, _, _, cx| {
                             cx.stop_propagation();
                             this.open_menu = None;
@@ -435,8 +443,10 @@ impl NoteHeaderRow {
         }
 
         let enter = crate::motion::Enter::Rise { y: -4.0, scale: 0.97, ms: 180 };
+        let keys = ui::menu_keys(&"header-export-menu".into(), self.open_menu == Some(HeaderMenu::Export), self.tab_close(cx), window, cx);
         let v = crate::motion::presence("header-export-presence", self.open_menu == Some(HeaderMenu::Export), enter, window, cx)?;
-        let card = div()
+        let card = keys
+            .wrap(div().id("header-export-card"))
             .bg(t.c.paper)
             .border_1()
             .border_color(t.c.rule)
