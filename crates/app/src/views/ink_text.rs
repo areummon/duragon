@@ -620,7 +620,7 @@ pub fn render_ink_blocks(props: InkTextProps<'_>, blocks: &[Block], window: &mut
                 let bot_m = props.font_size * 0.5;
                 let block_el = render_code_block(
                     (props.id.clone(), SharedString::from(format!("code-{bi}"))),
-                    &lang,
+                    lang,
                     src,
                     props.copyable,
                     &t,
