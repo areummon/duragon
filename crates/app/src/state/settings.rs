@@ -51,7 +51,7 @@ pub type SaveDone = Box<dyn FnOnce(Result<(), String>, &mut App)>;
 
 /// What waits for the lane, in the order it was asked. Saves queued back to back coalesce into one.
 enum Job {
-    Save(PendingSave),
+    Save(Box<PendingSave>),
     Key(KeyOp, KeyDone),
     Probe(Option<String>),
 }
@@ -152,7 +152,7 @@ impl SettingsStore {
 
         let prev = match self.lane.back() {
             Some(Job::Save(_)) => match self.lane.pop_back() {
-                Some(Job::Save(prev)) => Some(prev),
+                Some(Job::Save(prev)) => Some(*prev),
                 _ => None,
             },
             _ => None,
@@ -178,7 +178,7 @@ impl SettingsStore {
                 about_edits: usize::from(about_changed),
             },
         };
-        self.lane.push_back(Job::Save(next));
+        self.lane.push_back(Job::Save(Box::new(next)));
 
         self.pump(cx);
     }
@@ -354,7 +354,7 @@ impl SettingsStore {
             return;
         };
         let (op, done) = match job {
-            Job::Save(save) => return self.drain_save_lane(save, cx),
+            Job::Save(save) => return self.drain_save_lane(*save, cx),
             Job::Probe(only) => {
                 self.probe_servers(only, cx);
                 return self.pump(cx);
