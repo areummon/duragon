@@ -46,8 +46,8 @@ impl KeyOp {
 /// Called once with the outcome of a [`KeyOp`]; the error is the core's reason.
 pub type KeyDone = Box<dyn FnOnce(Result<(), String>, &mut App)>;
 
- /// Called once the save that carried an edit has settled; `true` when it was stored.
-pub type SaveDone = Box<dyn FnOnce(bool, &mut App)>;
+/// Called once the save that carried an edit has settled; the error is the core's reason it was not stored.
+pub type SaveDone = Box<dyn FnOnce(Result<(), String>, &mut App)>;
 
 /// What waits for the lane, in the order it was asked. Saves queued back to back coalesce into one.
 enum Job {
@@ -133,7 +133,7 @@ impl SettingsStore {
         self.update_then(patch, None, cx);
     }
 
-    /// [`Self::update`] that also reports whether the change was stored.
+    /// [`Self::update`] that also reports whether the change was stored, and why not.
     pub fn update_then(&mut self, patch: impl FnOnce(&mut Settings), done: Option<SaveDone>, cx: &mut Context<Self>) {
         let prev_providers = self.value.providers.clone();
         let prev_search = self.value.web_search_engine;
@@ -216,7 +216,10 @@ impl SettingsStore {
                 }
             };
 
-            let stored = outcome.is_ok();
+            let result = match &outcome {
+                Ok(()) => Ok(()),
+                Err(e) => Err(clean_reason(&e.to_string())),
+            };
             match outcome {
                 Ok(()) => {
                     let _ = this.update(cx, |store, cx| {
@@ -258,7 +261,7 @@ impl SettingsStore {
             let done = std::mem::take(&mut job.done);
             cx.update(|cx| {
                 for d in done {
-                    d(stored, cx);
+                    d(result.clone(), cx);
                 }
             });
 
@@ -398,8 +401,8 @@ impl SettingsStore {
     }
 
     /// Removes a custom provider, falling back any jobs that used it to the default provider.
-    pub fn remove_provider(&mut self, id: String, cx: &mut Context<Self>) {
-        self.update(
+    pub fn remove_provider(&mut self, id: String, done: Option<SaveDone>, cx: &mut Context<Self>) {
+        self.update_then(
             move |s| {
                 s.providers.retain(|p| p.id != id);
                 if s.read_provider == id {
@@ -415,6 +418,7 @@ impl SettingsStore {
                     s.draw_model = "opus".into();
                 }
             },
+            done,
             cx,
         );
     }

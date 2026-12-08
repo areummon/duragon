@@ -248,14 +248,14 @@ impl CustomizeDialog {
         };
         let text = text.trim().to_string();
         let preset = |pid: &str| default_providers().into_iter().find(|p| p.id == pid);
-        let patch: Box<dyn FnOnce(&mut ProviderConfig)>;
+        let patch: Box<dyn Fn(&mut ProviderConfig)>;
         let pid;
         match id {
             FieldId::Address(p) => {
                 let fallback = preset(&p).and_then(|d| d.base_url);
                 pid = p;
                 patch = Box::new(move |c| {
-                    if let Some(v) = Some(text).filter(|t| !t.is_empty()).or(fallback).or_else(|| c.base_url.clone()) {
+                    if let Some(v) = Some(text.clone()).filter(|t| !t.is_empty()).or(fallback.clone()).or_else(|| c.base_url.clone()) {
                         c.base_url = Some(v);
                     }
                 });
@@ -264,7 +264,7 @@ impl CustomizeDialog {
                 let fallback = preset(&p).and_then(|d| d.command);
                 pid = p;
                 patch = Box::new(move |c| {
-                    if let Some(v) = Some(text).filter(|t| !t.is_empty()).or(fallback).or_else(|| c.command.clone()) {
+                    if let Some(v) = Some(text.clone()).filter(|t| !t.is_empty()).or(fallback.clone()).or_else(|| c.command.clone()) {
                         c.command = Some(v);
                     }
                 });
@@ -274,6 +274,15 @@ impl CustomizeDialog {
                 patch = Box::new(move |c| c.args = text.split_whitespace().map(String::from).collect());
             }
             FieldId::Key(_) | FieldId::New(_) => return,
+        }
+        let unchanged = Models::get(cx).settings.read(cx).value().resolved_providers().iter().find(|c| c.id == pid).is_none_or(|old| {
+            let mut new = old.clone();
+            patch(&mut new);
+            new == *old
+        });
+        if unchanged {
+            cx.notify();
+            return;
         }
         Models::cloned(cx).settings.update(cx, |st, cx| {
             st.update(
@@ -297,6 +306,28 @@ impl CustomizeDialog {
         self.providers_ui.creating = true;
         self.providers_ui.new_kind = Some(ProviderKind::OpenAi);
         self.focus_field(FieldId::New(NewField::Name), window, cx);
+    }
+
+    /// Removes a custom provider. A refusal brings it back open, with the reason under it (`ProviderRow.svelte` `remove`).
+    pub fn remove_provider(&mut self, pid: String, cx: &mut Context<Self>) {
+        self.providers_ui.remove_errors.remove(&pid);
+        self.providers_ui.expanded_providers.remove(&pid);
+        self.providers_ui.pinned_providers.remove(&pid);
+        let weak = cx.weak_entity();
+        let failed = pid.clone();
+        let done: SaveDone = Box::new(move |res, cx| {
+            let Err(reason) = res else {
+                return;
+            };
+            let _ = weak.update(cx, |d, cx| {
+                d.providers_ui.expanded_providers.insert(failed.clone());
+                d.providers_ui.pinned_providers.insert(failed.clone());
+                d.providers_ui.remove_errors.insert(failed, format!("The provider wasn’t removed: {reason}."));
+                cx.notify();
+            });
+        });
+        Models::cloned(cx).settings.update(cx, |st, cx| st.remove_provider(pid, Some(done), cx));
+        cx.notify();
     }
 
     pub fn cancel_new_provider(&mut self, cx: &mut Context<Self>) {
@@ -337,7 +368,8 @@ impl CustomizeDialog {
             text.split(split).map(|w| w.trim().to_string()).filter(|w| !w.is_empty()).collect()
         };
         let mut models = words(self.new_text(NewField::Models), &|c| c == ',');
-        models.dedup();
+        let mut seen = std::collections::HashSet::new();
+        models.retain(|m| seen.insert(m.clone()));
         let slug: String = {
             let mut s = String::new();
             for c in name.to_lowercase().chars() {
@@ -464,7 +496,7 @@ impl CustomizeDialog {
         let weak = cx.weak_entity();
         let sent = text.clone();
         let done: SaveDone = Box::new(move |stored, cx| {
-            if stored {
+            if stored.is_ok() {
                 let _ = weak.update(cx, |d, cx| {
                     if d.about_draft.as_deref() == Some(sent.as_str()) {
                         d.about_draft = None;

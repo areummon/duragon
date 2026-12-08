@@ -251,6 +251,8 @@ pub struct ProvidersUiState {
     pub pinned_providers: HashSet<String>,
     pub fields: HashMap<FieldId, FieldState>,
     pub active_field: Option<FieldId>,
+    /// Why a provider could not be removed, by provider id.
+    pub remove_errors: HashMap<String, String>,
     pub search_menu_open: bool,
     pub expanded_search: HashSet<SearchEngine>,
 }
@@ -690,7 +692,7 @@ fn render_model_picker(
         .flex()
         .flex_col()
         .p(r(4.));
-    type Group = (String, String, Vec<(String, String)>);
+    type Group = (String, Vec<(String, String, String)>);
     let mut groups: Vec<Group> = Vec::new();
     for v in &choices {
         let mut models = v.models();
@@ -703,28 +705,23 @@ fn render_model_picker(
             models.into_iter().filter(|m| m.to_ascii_lowercase().contains(&q)).collect()
         };
         if !matches.is_empty() {
-            groups.push((v.provider.name.clone(), v.provider.id.clone(), matches.into_iter().map(|m| (m.clone(), m)).collect()));
+            let pid = v.provider.id.clone();
+            groups.push((v.provider.name.clone(), matches.into_iter().map(|m| (m.clone(), m, pid.clone())).collect()));
         }
     }
     if !typed.is_empty() {
-        let free: Vec<(String, String)> = choices
+        let free: Vec<(String, String, String)> = choices
             .iter()
-            .filter(|v| !groups.iter().any(|(_, pid, ms)| *pid == v.provider.id && ms.iter().any(|(m, _)| m == typed)))
-            .map(|v| (typed.to_string(), v.provider.name.clone()))
+            .filter(|v| !groups.iter().any(|(_, ms)| ms.iter().any(|(m, _, pid)| *pid == v.provider.id && m == typed)))
+            .map(|v| (typed.to_string(), v.provider.name.clone(), v.provider.id.clone()))
             .collect();
         if !free.is_empty() {
-            groups.push((format!("Use “{typed}” with"), String::new(), free));
+            groups.push((format!("Use “{typed}” with"), free));
         }
     }
-    for (label, group_pid, entries) in groups {
+    for (label, entries) in groups {
         list = list.child(div().px(r(10.)).pt(r(8.)).pb(r(4.)).text_size(r(12.)).text_color(t.c.faint).child(label.clone()));
-        for (m, text) in entries {
-            let free_group = group_pid.is_empty();
-            let pid = if free_group {
-                choices.iter().find(|v| v.provider.name == text).map(|v| v.provider.id.clone()).unwrap_or_default()
-            } else {
-                group_pid.clone()
-            };
+        for (m, text, pid) in entries {
             let is_cur = pid == current.provider.id && m == current_model;
             let model_name = m.clone();
             let opt_id = ElementId::Name(format!("mp-{}-{pid}-{m}", job.name()).into());
@@ -1153,11 +1150,7 @@ fn render_provider_body(
         if !p.builtin {
             let rm_pid = pid.clone();
             let mut rm = quiet_button(SharedString::from(format!("prov-rm-{pid}")), "Remove provider", true, t).on_click(
-                cx.listener(move |this, _, _, cx| {
-                    this.providers_ui.expanded_providers.remove(&rm_pid);
-                    this.providers_ui.pinned_providers.remove(&rm_pid);
-                    Models::cloned(cx).settings.update(cx, |st, cx| st.remove_provider(rm_pid.clone(), cx));
-                }),
+                cx.listener(move |this, _, _, cx| this.remove_provider(rm_pid.clone(), cx)),
             );
             if !v.saved {
                 rm = rm.ml_auto();
@@ -1165,6 +1158,9 @@ fn render_provider_body(
             foot = foot.child(rm);
         }
         body = body.child(foot);
+        if let Some(err) = ui_state.remove_errors.get(&pid) {
+            body = body.child(div().mt(r(7.)).text_size(r(13.)).line_height(relative(1.4)).text_color(t.c.text(TextColor::Red)).child(err.clone()));
+        }
     }
     body
 }
