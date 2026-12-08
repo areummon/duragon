@@ -4,6 +4,7 @@
 pub mod about;
 pub mod appearance;
 pub mod controls;
+pub mod fields;
 pub mod general;
 pub mod help;
 pub mod keyboard;
@@ -17,11 +18,13 @@ use gpui_kit::*;
 
 use crate::motion::{presence, tokens, Enter, VisualExt};
 use crate::state::keymap::{is_modifier_only_key, AppAction, Chord};
-use crate::state::{CustomizePage, Layer, LayersEvent, Modal, Models};
+use crate::state::{CustomizePage, KeyDone, KeyOp, Layer, LayersEvent, Modal, Models, SaveDone};
 use crate::theme::{theme, with_alpha, ThemeState};
 use crate::ui::{self, icon_with_stroke, r, Icon, Stroke};
 use crate::verify::test_id::{TestId, TestIdExt};
 
+use duragon_core::model::{default_providers, ProviderConfig};
+use fields::{FieldId, KeyTarget};
 use providers::{OpenJobPicker, ProvidersUiState};
 
 struct NavItem {
@@ -70,6 +73,12 @@ impl CustomizeDialog {
         cx.observe(&models.keymap, |_, _, cx| cx.notify()).detach();
         cx.observe(&models.voice, |_, _, cx| cx.notify()).detach();
         cx.observe_global::<ThemeState>(|_, cx| cx.notify()).detach();
+        cx.observe_window_activation(window, |this, window, cx| {
+            if !window.is_window_active() {
+                this.cancel_rebind(cx);
+            }
+        })
+        .detach();
 
         cx.subscribe_in(&models.layers, window, |this, _, event, window, cx| match event {
             LayersEvent::Opened(Layer::Modal(Modal::Customize(page))) => {
@@ -77,6 +86,7 @@ impl CustomizeDialog {
                     Models::cloned(cx).settings.update(cx, |s, cx| {
                         s.refresh_credentials(cx);
                         s.refresh_search_status(cx);
+                        s.check_servers(None, cx);
                     });
                 }
                 window.focus(&this.focus, cx);
@@ -88,7 +98,7 @@ impl CustomizeDialog {
                 this.providers_ui.open_picker = None;
                 this.providers_ui.add_menu_open = false;
                 this.providers_ui.search_menu_open = false;
-                this.providers_ui.active_key_provider = None;
+                this.providers_ui.active_field = None;
                 this.about_focused = false;
             }
             _ => {}
@@ -123,16 +133,19 @@ impl CustomizeDialog {
     pub fn begin_rebind(&mut self, action: AppAction, window: &mut Window, cx: &mut Context<Self>) {
         self.rebinding = Some(action);
         self.rebind_error = None;
-        self.about_focused = false;
-        self.providers_ui.active_key_provider = None;
+        self.blur_fields(cx);
         Models::cloned(cx).keymap.update(cx, |k, _| k.set_capturing(true));
         window.focus(&self.focus, cx);
         cx.notify();
     }
 
     pub fn cancel_rebind(&mut self, cx: &mut Context<Self>) {
-        if self.rebinding.take().is_some() || self.rebind_error.take().is_some() {
+        let was_capturing = self.rebinding.take().is_some();
+        let had_error = self.rebind_error.take().is_some();
+        if was_capturing {
             Models::cloned(cx).keymap.update(cx, |k, _| k.set_capturing(false));
+        }
+        if was_capturing || had_error {
             cx.notify();
         }
     }
@@ -172,42 +185,201 @@ impl CustomizeDialog {
     }
 
     pub fn focus_about(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.blur_fields(cx);
         self.about_focused = true;
-        self.providers_ui.active_key_provider = None;
         window.focus(&self.focus, cx);
         cx.notify();
     }
 
-    pub fn focus_provider_key(&mut self, provider_id: String, window: &mut Window, cx: &mut Context<Self>) {
-        self.providers_ui.active_key_provider = Some(provider_id);
-        self.about_focused = false;
+    /// Stops typing into whatever field was taking keys. A text field's edit is stored; About you is saved.
+    pub fn blur_fields(&mut self, cx: &mut Context<Self>) {
+        if let Some(id) = self.providers_ui.active_field.take() {
+            if id.key().is_none() {
+                self.commit_field(id, cx);
+            }
+            cx.notify();
+        }
+        if std::mem::take(&mut self.about_focused) {
+            self.flush_about(cx);
+            cx.notify();
+        }
+    }
+
+    pub fn focus_field(&mut self, id: FieldId, window: &mut Window, cx: &mut Context<Self>) {
+        if self.providers_ui.active_field.as_ref() != Some(&id) {
+            self.blur_fields(cx);
+            self.cancel_rebind(cx);
+            let initial = self.committed_text(&id, cx);
+            self.providers_ui.fields.entry(id.clone()).or_default().draft.get_or_insert(initial);
+            self.providers_ui.active_field = Some(id);
+        }
         window.focus(&self.focus, cx);
+        cx.notify();
+    }
+
+    fn committed_text(&self, id: &FieldId, cx: &Context<Self>) -> String {
+        let settings = Models::get(cx).settings.read(cx);
+        let provider = |pid: &str| settings.value().resolved_providers().into_iter().find(|p| p.id == pid);
+        match id {
+            FieldId::Key(_) => String::new(),
+            FieldId::Address(pid) => provider(pid).and_then(|p| p.base_url).unwrap_or_default(),
+            FieldId::Command(pid) => provider(pid).and_then(|p| p.command).unwrap_or_default(),
+            FieldId::Options(pid) => provider(pid).map(|p| p.args.join(" ")).unwrap_or_default(),
+        }
+    }
+
+    /// Stores a text field's edit. A blank goes back to what the provider came with.
+    fn commit_field(&mut self, id: FieldId, cx: &mut Context<Self>) {
+        let Some(text) = self.providers_ui.fields.get_mut(&id).and_then(|f| f.draft.take()) else {
+            return;
+        };
+        let text = text.trim().to_string();
+        let preset = |pid: &str| default_providers().into_iter().find(|p| p.id == pid);
+        let patch: Box<dyn FnOnce(&mut ProviderConfig)>;
+        let pid;
+        match id {
+            FieldId::Address(p) => {
+                let fallback = preset(&p).and_then(|d| d.base_url);
+                pid = p;
+                patch = Box::new(move |c| {
+                    if let Some(v) = Some(text).filter(|t| !t.is_empty()).or(fallback).or_else(|| c.base_url.clone()) {
+                        c.base_url = Some(v);
+                    }
+                });
+            }
+            FieldId::Command(p) => {
+                let fallback = preset(&p).and_then(|d| d.command);
+                pid = p;
+                patch = Box::new(move |c| {
+                    if let Some(v) = Some(text).filter(|t| !t.is_empty()).or(fallback).or_else(|| c.command.clone()) {
+                        c.command = Some(v);
+                    }
+                });
+            }
+            FieldId::Options(p) => {
+                pid = p;
+                patch = Box::new(move |c| c.args = text.split_whitespace().map(String::from).collect());
+            }
+            FieldId::Key(_) => return,
+        }
+        Models::cloned(cx).settings.update(cx, |st, cx| {
+            st.update(
+                move |s| {
+                    let mut all = s.resolved_providers();
+                    if let Some(c) = all.iter_mut().find(|c| c.id == pid) {
+                        patch(c);
+                    }
+                    s.providers = all;
+                },
+                cx,
+            )
+        });
+        cx.notify();
+    }
+
+    fn key_saved(&self, target: &KeyTarget, cx: &Context<Self>) -> bool {
+        let st = Models::get(cx).settings.read(cx);
+        match target {
+            KeyTarget::Provider(pid) => st.credential_statuses().iter().any(|c| &c.provider_id == pid && c.has_stored_key),
+            KeyTarget::Search(engine) => st
+                .search_status()
+                .is_some_and(|s| s.engines.iter().any(|e| e.engine == *engine && e.has_stored_key)),
+        }
+    }
+
+    /// Saves the typed key. The draft stays, with the reason shown under it, when the core refuses.
+    pub fn submit_key(&mut self, target: KeyTarget, cx: &mut Context<Self>) {
+        let saved = self.key_saved(&target, cx);
+        let id = FieldId::Key(target.clone());
+        let field = self.providers_ui.fields.entry(id.clone()).or_default();
+        let key = field.text().trim().to_string();
+        if field.busy || key.is_empty() {
+            return;
+        }
+        field.busy = true;
+        field.error = None;
+        let op = match &target {
+            KeyTarget::Provider(id) => KeyOp::SetProvider { id: id.clone(), key },
+            KeyTarget::Search(engine) => KeyOp::SetSearch { engine: *engine, key },
+        };
+        let failed = move |reason: String| {
+            format!("The key wasn’t saved: {reason}.{}", if saved { " Your old key is still in place." } else { "" })
+        };
+        self.run_key_op(id, op, Some(failed), cx);
+    }
+
+    pub fn remove_key(&mut self, target: KeyTarget, cx: &mut Context<Self>) {
+        let id = FieldId::Key(target.clone());
+        let field = self.providers_ui.fields.entry(id.clone()).or_default();
+        if field.busy {
+            return;
+        }
+        field.busy = true;
+        field.error = None;
+        let op = match &target {
+            KeyTarget::Provider(id) => KeyOp::DeleteProvider { id: id.clone() },
+            KeyTarget::Search(engine) => KeyOp::DeleteSearch { engine: *engine },
+        };
+        self.run_key_op(id, op, None::<fn(String) -> String>, cx);
+        cx.notify();
+    }
+
+    fn run_key_op(
+        &mut self,
+        id: FieldId,
+        op: KeyOp,
+        save_failed: Option<impl Fn(String) -> String + 'static>,
+        cx: &mut Context<Self>,
+    ) {
+        let weak = cx.weak_entity();
+        let saving = save_failed.is_some();
+        let done: KeyDone = Box::new(move |res, cx| {
+            let _ = weak.update(cx, |d, cx| {
+                let field = d.providers_ui.fields.entry(id).or_default();
+                field.busy = false;
+                match res {
+                    Ok(()) if saving => field.draft = None,
+                    Ok(()) => {}
+                    Err(reason) => {
+                        field.error = Some(match &save_failed {
+                            Some(f) => f(reason),
+                            None => format!("The key wasn’t removed: {reason}."),
+                        });
+                    }
+                }
+                cx.notify();
+            });
+        });
+        Models::cloned(cx).settings.update(cx, |st, cx| st.run_key_op(op, done, cx));
         cx.notify();
     }
 
     fn flush_about(&mut self, cx: &mut Context<Self>) {
         self.about_save_task = None;
-        if let Some(text) = self.about_draft.take() {
-            Models::cloned(cx)
-                .settings
-                .update(cx, |s, cx| s.update(move |v| v.about_you = text, cx));
-        }
-    }
-
-    fn schedule_about_save(&mut self, cx: &mut Context<Self>) {
         let Some(text) = self.about_draft.clone() else {
             return;
         };
+        let weak = cx.weak_entity();
+        let sent = text.clone();
+        let done: SaveDone = Box::new(move |stored, cx| {
+            if stored {
+                let _ = weak.update(cx, |d, cx| {
+                    if d.about_draft.as_deref() == Some(sent.as_str()) {
+                        d.about_draft = None;
+                        cx.notify();
+                    }
+                });
+            }
+        });
+        Models::cloned(cx)
+            .settings
+            .update(cx, |s, cx| s.update_then(move |v| v.about_you = text, Some(done), cx));
+    }
+
+    fn schedule_about_save(&mut self, cx: &mut Context<Self>) {
         self.about_save_task = Some(cx.spawn(async move |this, cx| {
             cx.background_executor().timer(Duration::from_millis(300)).await;
-            let _ = this.update(cx, |d, cx| {
-                if d.about_draft.as_deref() == Some(text.as_str()) {
-                    d.about_draft = None;
-                    Models::cloned(cx)
-                        .settings
-                        .update(cx, |s, cx| s.update(move |v| v.about_you = text, cx));
-                }
-            });
+            let _ = this.update(cx, |d, cx| d.flush_about(cx));
         }));
     }
 
@@ -295,34 +467,39 @@ impl CustomizeDialog {
             return;
         }
 
-        // 3. Typing into an expanded provider API key input.
-        if let Some(pid) = self.providers_ui.active_key_provider.clone() {
+        // 3. Typing into the focused provider or key field.
+        if let Some(id) = self.providers_ui.active_field.clone() {
             if k.modifiers.control || k.modifiers.platform || k.modifiers.alt {
                 return;
             }
             match k.key.as_str() {
                 "backspace" => {
-                    if let Some(buf) = self.providers_ui.api_key_drafts.get_mut(&pid) {
+                    if let Some(buf) = self.providers_ui.fields.get_mut(&id).and_then(|f| f.draft.as_mut()) {
                         buf.pop();
                         cx.notify();
                     }
                     cx.stop_propagation();
                 }
                 "enter" | "return" => {
-                    if let Some(key) = self.providers_ui.api_key_drafts.remove(&pid) {
-                        if !key.trim().is_empty() {
-                            Models::cloned(cx)
-                                .settings
-                                .update(cx, |st, cx| st.set_provider_key(pid, key, cx));
+                    match &id {
+                        FieldId::Key(target) => self.submit_key(target.clone(), cx),
+                        _ => {
+                            self.providers_ui.active_field = None;
+                            self.commit_field(id, cx);
                         }
                     }
+                    cx.stop_propagation();
+                    cx.notify();
+                }
+                "space" => {
+                    self.providers_ui.fields.entry(id).or_default().draft.get_or_insert_with(String::new).push(' ');
                     cx.stop_propagation();
                     cx.notify();
                 }
                 _ => {
                     if let Some(ch) = &k.key_char {
                         if !ch.is_empty() && !ch.chars().all(|c| c.is_control()) {
-                            self.providers_ui.api_key_drafts.entry(pid).or_default().push_str(ch);
+                            self.providers_ui.fields.entry(id).or_default().draft.get_or_insert_with(String::new).push_str(ch);
                             cx.stop_propagation();
                             cx.notify();
                         }
@@ -402,9 +579,7 @@ impl Render for CustomizeDialog {
         let card_v = presence("customize-card", open, Enter::Pop { from: 0.98, ms: 200 }, window, cx);
         let page = active_page.or(self.last_page).unwrap_or(CustomizePage::General);
         if self.last_page != Some(page) {
-            if self.last_page == Some(CustomizePage::About) {
-                self.flush_about(cx);
-            }
+            self.blur_fields(cx);
             self.last_page = Some(page);
             self.scroll.set_offset(point(px(0.), px(0.)));
             self.providers_ui.open_picker = None;
@@ -666,7 +841,14 @@ impl Render for CustomizeDialog {
                 .text_color(t.c.ink)
                 .flex()
                 .on_scroll(|_, _, cx| cx.stop_propagation())
-                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(|this, _, _, cx| {
+                        cx.stop_propagation();
+                        this.blur_fields(cx);
+                        this.cancel_rebind(cx);
+                    }),
+                )
                 .child(nav)
                 .child(main_col)
                 .child(div().absolute().top(r(18.)).right(r(20.)).child(close_btn));

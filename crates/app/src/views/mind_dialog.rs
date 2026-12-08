@@ -91,6 +91,8 @@ pub struct MindDialog {
     frequency: Frequency,
     preset: Option<String>,
     scroll: ScrollHandle,
+    /// A save is on its way; the dialog closes when it lands and stays open if it fails.
+    saving: bool,
 }
 
 impl MindDialog {
@@ -124,6 +126,7 @@ impl MindDialog {
             frequency: Frequency::Matters,
             preset: None,
             scroll: ScrollHandle::new(),
+            saving: false,
         }
     }
 
@@ -208,7 +211,7 @@ impl MindDialog {
     }
 
     pub fn save(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.is_valid() {
+        if !self.is_valid() || self.saving {
             return;
         }
         let (id, assign) = match &self.target {
@@ -225,8 +228,29 @@ impl MindDialog {
             frequency: self.frequency,
             builtin: false,
         };
-        self.close(window, cx);
-        Models::cloned(cx).library.update(cx, |lib, cx| lib.save_mind(riddler, assign, cx));
+        self.saving = true;
+        let weak = cx.weak_entity();
+        let handle = window.window_handle();
+        Models::cloned(cx).library.update(cx, |lib, cx| {
+            lib.save_mind(
+                riddler,
+                assign,
+                move |saved, cx| {
+                    let _ = weak.update(cx, |d, cx| {
+                        d.saving = false;
+                        cx.notify();
+                    });
+                    if saved {
+                        let _ = cx.update_window(handle, |_, window, cx| {
+                            Models::cloned(cx).layers.update(cx, |l, cx| {
+                                l.close(|layer| matches!(layer, Layer::Modal(Modal::Mind(_))), window, cx);
+                            });
+                        });
+                    }
+                },
+                cx,
+            )
+        });
     }
 
     pub fn delete(&mut self, window: &mut Window, cx: &mut Context<Self>) {

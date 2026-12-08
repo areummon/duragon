@@ -70,7 +70,7 @@ impl Render for Gallery {
             )
             .child(
                 div().flex().items_center().gap_4().child(div().text_size(r(13.)).text_color(t.c.graphite).child(format!("Speaking speed {:.1}x", 0.5 + self.speed))).child(
-                    slider("speed", self.speed, 220., { let me = cx.entity(); move |v, _, cx| me.update(cx, |g, cx| { g.speed = v; cx.notify(); }) }, cx),
+                    slider("speed", self.speed, 220., { let me = cx.entity(); move |v, _, cx| me.update(cx, |g, cx| { g.speed = v; cx.notify(); }) }, |_, _| {}, window, cx),
                 ),
             );
 

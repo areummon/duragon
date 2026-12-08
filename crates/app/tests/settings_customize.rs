@@ -61,7 +61,7 @@ fn consent_refusal_reloads_settings_from_sqlite_and_shows_toast() {
     );
     assert_eq!(
         h.snapshot().toast.as_deref(),
-        Some("The change was not allowed"),
+        Some("That wasn’t allowed, so it wasn’t saved."),
         "refusal must show exact toast"
     );
 }

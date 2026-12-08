@@ -1,6 +1,6 @@
 //! Saved settings with optimistic updates, a serial save lane, and consent gating
 //! (design 3.3, spec 5.3, `src/lib/state/settings.svelte.ts`).
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::sync::Arc;
 
 use duragon_core::consent::Asks;
@@ -26,7 +26,31 @@ pub enum ServerState {
 /// Production prompts the user with a native window dialog; tests inject allow/refuse.
 pub type ConsentPrompt = Arc<dyn Fn(&Asks, &mut App) -> Task<bool> + Send + Sync>;
 
+/// A credential change that rides the settings save lane.
+pub enum KeyOp {
+    SetProvider { id: String, key: String },
+    DeleteProvider { id: String },
+    SetSearch { engine: SearchEngine, key: String },
+    DeleteSearch { engine: SearchEngine },
+}
+
+impl KeyOp {
+    fn provider_id(&self) -> Option<&str> {
+        match self {
+            Self::SetProvider { id, .. } | Self::DeleteProvider { id } => Some(id),
+            _ => None,
+        }
+    }
+}
+
+/// Called once with the outcome of a [`KeyOp`]; the error is the core's reason.
+pub type KeyDone = Box<dyn FnOnce(Result<(), String>, &mut App)>;
+
+ /// Called once the save that carried an edit has settled; `true` when it was stored.
+pub type SaveDone = Box<dyn FnOnce(bool, &mut App)>;
+
 struct PendingSave {
+    done: Vec<SaveDone>,
     seq: u64,
     snapshot: Settings,
     providers_changed: bool,
@@ -48,6 +72,8 @@ pub struct SettingsStore {
     pending: Option<PendingSave>,
     about_edits_in_flight: usize,
     consent_prompt: Option<ConsentPrompt>,
+    key_queue: VecDeque<(KeyOp, KeyDone)>,
+    key_running: bool,
 }
 
 impl SettingsStore {
@@ -98,6 +124,11 @@ impl SettingsStore {
     /// Applies `patch` optimistically and queues a serialized consent-checked save.
     /// While one save is in flight, later edits coalesce so only the latest snapshot is saved next.
     pub fn update(&mut self, patch: impl FnOnce(&mut Settings), cx: &mut Context<Self>) {
+        self.update_then(patch, None, cx);
+    }
+
+    /// [`Self::update`] that also reports whether the change was stored.
+    pub fn update_then(&mut self, patch: impl FnOnce(&mut Settings), done: Option<SaveDone>, cx: &mut Context<Self>) {
         let prev_providers = self.value.providers.clone();
         let prev_search = self.value.web_search_engine;
         let prev_about = self.value.about_you.clone();
@@ -114,7 +145,11 @@ impl SettingsStore {
         }
 
         let next = match self.pending.take() {
-            Some(prev) => PendingSave {
+            Some(mut prev) => PendingSave {
+                done: {
+                    prev.done.extend(done);
+                    prev.done
+                },
                 seq: self.edit_seq,
                 snapshot: self.value.clone(),
                 providers_changed: prev.providers_changed || providers_changed,
@@ -122,6 +157,7 @@ impl SettingsStore {
                 about_edits: prev.about_edits + usize::from(about_changed),
             },
             None => PendingSave {
+                done: done.into_iter().collect(),
                 seq: self.edit_seq,
                 snapshot: self.value.clone(),
                 providers_changed,
@@ -131,9 +167,7 @@ impl SettingsStore {
         };
         self.pending = Some(next);
 
-        if !self.in_flight {
-            self.drain_save_lane(cx);
-        }
+        self.pump(cx);
     }
 
     fn drain_save_lane(&mut self, cx: &mut Context<Self>) {
@@ -145,7 +179,7 @@ impl SettingsStore {
 
         cx.spawn(async move |this, cx| {
             let mut current = Some(job);
-            while let Some(job) = current {
+            while let Some(mut job) = current {
                 let snap = job.snapshot.clone();
                 let plan_task = cx.update(|cx| Services::query(cx, move |s| credentials::plan_save(&s.db, snap)));
                 let plan_res = plan_task.await;
@@ -175,6 +209,7 @@ impl SettingsStore {
                     }
                 };
 
+                let stored = outcome.is_ok();
                 match outcome {
                     Ok(()) => {
                         let _ = this.update(cx, |store, cx| {
@@ -192,7 +227,7 @@ impl SettingsStore {
                     }
                     Err(err) => {
                         let toast_msg = match err {
-                            SaveError::NotAllowed => "The change was not allowed",
+                            SaveError::NotAllowed => "That wasn’t allowed, so it wasn’t saved.",
                             SaveError::Changed | SaveError::Failed(_) => "That change couldn’t be saved.",
                         };
                         let reload_task = cx.update(|cx| Services::query(cx, |s| s.db.get_settings()));
@@ -213,11 +248,19 @@ impl SettingsStore {
                     }
                 }
 
+                let done = std::mem::take(&mut job.done);
+                cx.update(|cx| {
+                    for d in done {
+                        d(stored, cx);
+                    }
+                });
+
                 current = this
-                    .update(cx, |store, _| {
+                    .update(cx, |store, cx| {
                         let next = store.pending.take();
                         if next.is_none() {
                             store.in_flight = false;
+                            store.pump(cx);
                         }
                         next
                     })
@@ -279,84 +322,63 @@ impl SettingsStore {
         .detach();
     }
 
-    pub fn set_provider_key(&mut self, provider_id: String, key: String, cx: &mut Context<Self>) {
-        let task = Services::query(cx, move |s| credentials::set_provider_key(&s.db, &s.credentials, &provider_id, &key));
-        cx.spawn(async move |this, cx| {
-            let res = task.await;
-            let _ = this.update(cx, |store, cx| {
-                match res {
-                    Ok(_) => store.refresh_credentials(cx),
-                    Err(e) => {
-                        Models::cloned(cx)
-                            .toasts
-                            .update(cx, |t, cx| t.show(clean_reason(&e.to_string()), None, cx));
-                    }
-                }
-            });
-        })
-        .detach();
+    /// Runs one key change on the same serial lane as settings saves, so a key and a save never interleave.
+    /// `done` hears the outcome with the core's reason on failure.
+    pub fn run_key_op(&mut self, op: KeyOp, done: KeyDone, cx: &mut Context<Self>) {
+        self.key_queue.push_back((op, done));
+        self.pump(cx);
     }
 
-    pub fn delete_provider_key(&mut self, provider_id: String, cx: &mut Context<Self>) {
-        let task = Services::query(cx, move |s| credentials::delete_provider_key(&s.db, &s.credentials, &provider_id));
-        cx.spawn(async move |this, cx| {
-            let res = task.await;
-            let _ = this.update(cx, |store, cx| {
-                match res {
-                    Ok(_) => store.refresh_credentials(cx),
-                    Err(e) => {
-                        Models::cloned(cx)
-                            .toasts
-                            .update(cx, |t, cx| t.show(clean_reason(&e.to_string()), None, cx));
-                    }
-                }
-            });
-        })
-        .detach();
+    fn lane_free(&self) -> bool {
+        !self.in_flight && !self.key_running
     }
 
-    pub fn set_search_key(&mut self, engine: SearchEngine, key: String, cx: &mut Context<Self>) {
-        let task = Services::query(cx, move |s| credentials::set_search_key(&s.db, &s.credentials, engine, &key));
+    fn pump(&mut self, cx: &mut Context<Self>) {
+        if !self.lane_free() {
+            return;
+        }
+        if self.pending.is_some() {
+            self.drain_save_lane(cx);
+            return;
+        }
+        let Some((op, done)) = self.key_queue.pop_front() else {
+            return;
+        };
+        self.key_running = true;
+        let provider = op.provider_id().map(String::from);
+        let task = Services::query(cx, move |s| match op {
+            KeyOp::SetProvider { id, key } => credentials::set_provider_key(&s.db, &s.credentials, &id, &key).map(|_| None),
+            KeyOp::DeleteProvider { id } => credentials::delete_provider_key(&s.db, &s.credentials, &id).map(|_| None),
+            KeyOp::SetSearch { engine, key } => {
+                credentials::set_search_key(&s.db, &s.credentials, engine, &key).map(Some)
+            }
+            KeyOp::DeleteSearch { engine } => credentials::delete_search_key(&s.db, &s.credentials, engine).map(Some),
+        });
         cx.spawn(async move |this, cx| {
             let res = task.await;
-            let _ = this.update(cx, |store, cx| {
-                match res {
-                    Ok(status) => {
-                        let err = status.engines.iter().find_map(|e| e.error.clone()).map(|e| clean_reason(&e));
-                        store.search_status = Some(status);
-                        store.search_error = err;
-                        cx.notify();
-                    }
-                    Err(e) => {
-                        Models::cloned(cx)
-                            .toasts
-                            .update(cx, |t, cx| t.show(clean_reason(&e.to_string()), None, cx));
-                    }
-                }
-            });
-        })
-        .detach();
-    }
-
-    pub fn delete_search_key(&mut self, engine: SearchEngine, cx: &mut Context<Self>) {
-        let task = Services::query(cx, move |s| credentials::delete_search_key(&s.db, &s.credentials, engine));
-        cx.spawn(async move |this, cx| {
-            let res = task.await;
-            let _ = this.update(cx, |store, cx| {
-                match res {
-                    Ok(status) => {
-                        let err = status.engines.iter().find_map(|e| e.error.clone()).map(|e| clean_reason(&e));
-                        store.search_status = Some(status);
-                        store.search_error = err;
-                        cx.notify();
-                    }
-                    Err(e) => {
-                        Models::cloned(cx)
-                            .toasts
-                            .update(cx, |t, cx| t.show(clean_reason(&e.to_string()), None, cx));
-                    }
-                }
-            });
+            let outcome = this
+                .update(cx, |store, cx| {
+                    store.key_running = false;
+                    let outcome = match res {
+                        Ok(search) => {
+                            if let Some(status) = search {
+                                let err = status.engines.iter().find_map(|e| e.error.clone()).map(|e| clean_reason(&e));
+                                store.search_status = Some(status);
+                                store.search_error = err;
+                                cx.notify();
+                            } else {
+                                store.refresh_credentials(cx);
+                                store.check_servers(provider, cx);
+                            }
+                            Ok(())
+                        }
+                        Err(e) => Err(clean_reason(&e.to_string())),
+                    };
+                    store.pump(cx);
+                    outcome
+                })
+                .unwrap_or(Ok(()));
+            cx.update(|cx| done(outcome, cx));
         })
         .detach();
     }
@@ -444,25 +466,28 @@ fn clean_reason(raw: &str) -> String {
     raw.trim().trim_end_matches('.').to_string()
 }
 
-pub fn format_asks(asks: &Asks) -> String {
-    let mut lines = Vec::new();
+/// Title and body of the consent dialog, worded as master's `allowed` in `src-tauri/src/commands.rs`.
+pub fn consent_text(asks: &Asks) -> (&'static str, String) {
+    let mut message = String::new();
     if !asks.programs.is_empty() {
-        lines.push("Run:".to_string());
-        for p in &asks.programs {
-            lines.push(format!("  {p}"));
-        }
+        message.push_str(&format!(
+            "Duragon will run this on your computer when a job uses it:\n\n{}\n\n",
+            asks.programs.join("\n")
+        ));
     }
     if !asks.addresses.is_empty() {
-        lines.push("Send notes to:".to_string());
-        for a in &asks.addresses {
-            lines.push(format!("  {a}"));
-        }
+        message.push_str(&format!(
+            "Duragon will send what it reads, and the provider’s key, here:\n\n{}\n\n",
+            asks.addresses.join("\n\n")
+        ));
     }
-    lines.join("\n")
+    message.push_str("Allow it only if you just set it up yourself.");
+    let title = if asks.programs.is_empty() { "Use this address?" } else { "Run this command?" };
+    (title, message)
 }
 
 fn default_consent_prompt(asks: &Asks, cx: &mut App) -> Task<bool> {
-    let detail = format_asks(asks);
+    let (title, detail) = consent_text(asks);
     let Some(win) = cx.active_window() else {
         return Task::ready(false);
     };
@@ -470,9 +495,9 @@ fn default_consent_prompt(asks: &Asks, cx: &mut App) -> Task<bool> {
         .update(cx, |_, window, cx| {
             window.prompt(
                 PromptLevel::Warning,
-                "Allow Duragon to use this provider?",
+                title,
                 Some(&detail),
-                &["Allow", "Don't allow"],
+                &["Allow", "Don’t allow"],
                 cx,
             )
         })

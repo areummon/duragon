@@ -23,10 +23,10 @@ pub use layout::{DragSide, Layout};
 pub use library::{Cycle, Library};
 pub use saves::{SaveDoc, Saves};
 pub use session::{NoteScope, OpenNote, Session};
-pub use settings::{ConsentPrompt, ServerState, SettingsStore};
+pub use settings::{ConsentPrompt, KeyDone, KeyOp, SaveDone, ServerState, SettingsStore};
 pub use threads::{QuietEntry, ThinkingEntry, Threads, ThreadsEvent};
 pub use toasts::{ToastAction, Toasts};
-pub use voice::{Ptt, PttEffect, PttInput, Voice, VoiceMode, DOUBLE_TAP_MS, LEVEL_BARS, MIN_HOLD_MS};
+pub use voice::{MicLevels, Ptt, PttEffect, PttInput, Voice, VoiceMode, DOUBLE_TAP_MS, LEVEL_BARS, MIN_HOLD_MS};
 
 use crate::services::Services;
 
@@ -40,6 +40,7 @@ pub struct Models {
     pub keymap: Entity<Keymap>,
     pub layout: Entity<Layout>,
     pub voice: Entity<Voice>,
+    pub mic: Entity<MicLevels>,
     pub saves: Entity<Saves>,
 }
 
@@ -66,6 +67,7 @@ impl Models {
             keymap: cx.new(|_| Keymap::default()),
             layout: cx.new(|_| Layout::default()),
             voice: cx.new(|_| Voice::default()),
+            mic: cx.new(|_| MicLevels::default()),
             saves: cx.new(|_| Saves::default()),
         };
         cx.set_global(models.clone());

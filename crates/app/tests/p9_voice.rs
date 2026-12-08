@@ -214,7 +214,7 @@ fn voice_events_update_store_and_snapshot() {
         }
     });
     h.cx.update(|cx| {
-        let v = Models::get(cx).voice.read(cx);
+        let v = Models::get(cx).mic.read(cx);
         assert_eq!(v.levels, [0.1, 0.25, 0.5, 0.75, 0.9]);
         assert!((v.level - 0.9).abs() < 1e-6);
     });
@@ -358,7 +358,7 @@ fn idle_listening_pill_requests_zero_animation_frames() {
     h.draw().advance(Duration::from_millis(100));
 
     h.cx.update(|cx| {
-        assert!(!ws.read(cx).listening_pill_mounted(), "idle listening pill must not mount");
+        assert!(!ws.read(cx).listening_pill_mounted(cx), "idle listening pill must not mount");
     });
 
     // Advance the clock by 1s while idle: Workspace must not schedule any animation frames.
@@ -374,7 +374,7 @@ fn idle_listening_pill_requests_zero_animation_frames() {
     h.draw().advance(Duration::from_millis(200));
     assert_eq!(h.snapshot().voice_mode, "hold");
     h.cx.update(|cx| {
-        assert!(ws.read(cx).listening_pill_mounted(), "listening pill must mount while active");
+        assert!(ws.read(cx).listening_pill_mounted(cx), "listening pill must mount while active");
     });
 
     h.cx.update(|cx| {
@@ -383,7 +383,7 @@ fn idle_listening_pill_requests_zero_animation_frames() {
     h.draw().advance(Duration::from_millis(300)).draw();
     assert_eq!(h.snapshot().voice_mode, "off");
     h.cx.update(|cx| {
-        assert!(!ws.read(cx).listening_pill_mounted(), "listening pill must unmount after exit");
+        assert!(!ws.read(cx).listening_pill_mounted(cx), "listening pill must unmount after exit");
     });
 
     // Advance another 1s after exit: 0 animation frames requested.

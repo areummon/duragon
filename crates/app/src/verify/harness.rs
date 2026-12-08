@@ -264,7 +264,7 @@ mod tests {
         });
         let (about, level) = h.cx.update(|cx| {
             let m = crate::state::Models::get(cx);
-            (m.settings.read(cx).value().about_you.clone(), m.voice.read(cx).level)
+            (m.settings.read(cx).value().about_you.clone(), m.mic.read(cx).level)
         });
         assert_eq!((about.as_str(), level), ("I like boats", 0.5));
     }

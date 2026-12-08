@@ -14,6 +14,7 @@ use crate::theme::{with_alpha, TextColor, Theme};
 use crate::ui::{self, icon_with_stroke, r, Icon, Stroke};
 
 use super::controls::section_head;
+use super::fields::{field_input, FieldId, FieldState, FieldView, KeyTarget};
 use super::CustomizeDialog;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -87,7 +88,7 @@ pub fn thinking_label(level: ThinkingLevel) -> &'static str {
 pub enum Access {
     Local,
     Saved(String),
-    System,
+    System(Option<String>),
     Missing,
     Unknown,
     Checking,
@@ -97,14 +98,14 @@ pub enum Access {
 
 impl Access {
     pub fn is_ready(&self) -> bool {
-        matches!(self, Self::Local | Self::Saved(_) | Self::System | Self::Running(_))
+        matches!(self, Self::Local | Self::Saved(_) | Self::System(_) | Self::Running(_))
     }
 
     pub fn text(&self) -> String {
         match self {
             Self::Local => "On this computer".into(),
             Self::Saved(masked) => masked.clone(),
-            Self::System => "Key from your system".into(),
+            Self::System(_) => "Key from your system".into(),
             Self::Missing => "Needs a key".into(),
             Self::Unknown => "Key can’t be read".into(),
             Self::Checking => "Checking…".into(),
@@ -178,7 +179,7 @@ pub fn build_provider_views(
                         .unwrap_or_else(|| "Key saved".into()),
                 )
             } else if status.is_some_and(|st| st.has_env_key) {
-                Access::System
+                Access::System(status.and_then(|st| st.env_var.clone()))
             } else if status.and_then(|st| st.error.as_ref()).is_some() || lookup_failed {
                 Access::Unknown
             } else {
@@ -247,13 +248,12 @@ pub struct ProvidersUiState {
     pub model_query: String,
     pub add_menu_open: bool,
     pub expanded_providers: HashSet<String>,
+    pub changing_address: HashSet<String>,
     pub pinned_providers: HashSet<String>,
-    pub api_key_drafts: HashMap<String, String>,
-    pub active_key_provider: Option<String>,
+    pub fields: HashMap<FieldId, FieldState>,
+    pub active_field: Option<FieldId>,
     pub search_menu_open: bool,
     pub expanded_search: HashSet<SearchEngine>,
-    pub search_key_drafts: HashMap<SearchEngine, String>,
-    pub active_search_engine: Option<SearchEngine>,
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -463,6 +463,11 @@ pub fn render(
             );
             for v in group {
                 let pid = v.provider.id.clone();
+                let first_field = match v.provider.kind {
+                    k if k.needs_key() => FieldId::Key(KeyTarget::Provider(pid.clone())),
+                    k if k.is_local_server() => FieldId::Address(pid.clone()),
+                    _ => FieldId::Command(pid.clone()),
+                };
                 menu_content = menu_content.child(
                     div()
                         .id(SharedString::from(format!("add-prov-{pid}")))
@@ -475,11 +480,12 @@ pub fn render(
                         .hover(|st| st.bg(t.c.shelf))
                         .on_mouse_down(
                             MouseButton::Left,
-                            cx.listener(move |this, _, _, cx| {
+                            cx.listener(move |this, _, window, cx| {
                                 cx.stop_propagation();
                                 this.providers_ui.add_menu_open = false;
                                 this.providers_ui.pinned_providers.insert(pid.clone());
                                 this.providers_ui.expanded_providers.insert(pid.clone());
+                                this.focus_field(first_field.clone(), window, cx);
                                 cx.notify();
                             }),
                         )
@@ -593,123 +599,7 @@ pub fn render(
         item = item.child(head);
 
         if expanded {
-            let mut body = div().px(r(16.)).pb(r(14.)).flex().flex_col().gap(r(10.));
-            if v.provider.kind.needs_key() {
-                let draft = ui_state.api_key_drafts.get(&pid).cloned().unwrap_or_default();
-                let focused = ui_state.active_key_provider.as_deref() == Some(pid.as_str());
-                let placeholder = if v.saved { "Paste a new key to replace it" } else { "Paste a key" };
-                let masked_display = if draft.is_empty() {
-                    div().text_color(with_alpha(t.c.faint, 0.8)).child(placeholder)
-                } else {
-                    div().text_color(t.c.ink).child("•".repeat(draft.chars().count()))
-                };
-                let focus_pid = pid.clone();
-                let save_pid = pid.clone();
-                let can_save = !draft.trim().is_empty();
-                body = body.child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(r(8.))
-                        .child(
-                            div()
-                                .id(SharedString::from(format!("prov-key-input-{pid}")))
-                                .flex_1()
-                                .h(r(34.))
-                                .px(r(11.))
-                                .border_1()
-                                .border_color(if focused { t.c.faint } else { t.c.rule })
-                                .rounded(r(9.))
-                                .flex()
-                                .items_center()
-                                .text_size(r(13.))
-                                .cursor_text()
-                                .on_mouse_down(
-                                    MouseButton::Left,
-                                    cx.listener(move |this, _, window, cx| {
-                                        this.focus_provider_key(focus_pid.clone(), window, cx);
-                                        cx.stop_propagation();
-                                    }),
-                                )
-                                .child(masked_display),
-                        )
-                        .child({
-                            let mut btn = div()
-                                .id(SharedString::from(format!("prov-key-save-{pid}")))
-                                .flex()
-                                .items_center()
-                                .h(r(34.))
-                                .px(r(14.))
-                                .rounded_full()
-                                .bg(t.c.ink)
-                                .text_color(t.c.paper)
-                                .text_size(r(13.))
-                                .child("Save");
-                            if can_save {
-                                btn = btn.cursor(crate::cursors::hand()).on_click(cx.listener(move |this, _, _, cx| {
-                                    if let Some(key) = this.providers_ui.api_key_drafts.remove(&save_pid) {
-                                        Models::cloned(cx)
-                                            .settings
-                                            .update(cx, |st, cx| st.set_provider_key(save_pid.clone(), key, cx));
-                                        cx.notify();
-                                    }
-                                }));
-                            } else {
-                                btn = btn.opacity(0.35);
-                            }
-                            btn
-                        }),
-                );
-            } else if let Some(cmd) = &v.provider.command {
-                body = body.child(
-                    div()
-                        .text_size(r(12.5))
-                        .text_color(t.c.faint)
-                        .child(format!("Command: {cmd}")),
-                );
-            }
-
-            let mut foot = div().flex().items_center().gap(r(12.)).text_size(r(12.5)).text_color(t.c.faint);
-            if let Some(url) = &v.provider.base_url {
-                foot = foot.child(format!("Connects to {url}"));
-            }
-            if v.saved {
-                let del_pid = pid.clone();
-                foot = foot.child(
-                    div()
-                        .id(SharedString::from(format!("prov-key-del-{pid}")))
-                        .text_color(t.c.faint)
-                        .cursor(crate::cursors::hand())
-                        .hover(|st| st.text_color(t.c.text(TextColor::Red)))
-                        .on_click(move |_, _, cx| {
-                            Models::cloned(cx)
-                                .settings
-                                .update(cx, |st, cx| st.delete_provider_key(del_pid.clone(), cx));
-                        })
-                        .child("Remove key"),
-                );
-            }
-            if !v.provider.builtin {
-                let rm_pid = pid.clone();
-                foot = foot.child(
-                    div()
-                        .id(SharedString::from(format!("prov-rm-{pid}")))
-                        .ml_auto()
-                        .text_color(t.c.faint)
-                        .cursor(crate::cursors::hand())
-                        .hover(|st| st.text_color(t.c.text(TextColor::Red)))
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.providers_ui.expanded_providers.remove(&rm_pid);
-                            this.providers_ui.pinned_providers.remove(&rm_pid);
-                            Models::cloned(cx)
-                                .settings
-                                .update(cx, |st, cx| st.remove_provider(rm_pid.clone(), cx));
-                        }))
-                        .child("Remove provider"),
-                );
-            }
-            body = body.child(foot);
-            item = item.child(body);
+            item = item.child(render_provider_body(v, search_status, ui_state, t, cx));
         }
 
         prov_list = prov_list.child(item);
@@ -992,6 +882,267 @@ fn render_thinking_picker(
         .into_any_element()
 }
 
+fn quiet_button(id: SharedString, label: &'static str, danger: bool, t: &Theme) -> Stateful<Div> {
+    let hover = if danger { t.c.text(TextColor::Red) } else { t.c.ink };
+    div()
+        .id(id)
+        .flex_none()
+        .text_size(r(13.))
+        .text_color(t.c.graphite)
+        .cursor(crate::cursors::hand())
+        .hover(move |st| st.text_color(hover))
+        .child(label)
+}
+
+fn solid_button(id: SharedString, label: &'static str, enabled: bool, t: &Theme) -> Stateful<Div> {
+    let b = div()
+        .id(id)
+        .flex()
+        .items_center()
+        .h(r(34.))
+        .px(r(14.))
+        .rounded_full()
+        .bg(t.c.ink)
+        .text_color(t.c.paper)
+        .text_size(r(13.))
+        .child(label);
+    if enabled {
+        b.cursor(crate::cursors::hand())
+    } else {
+        b.opacity(0.35)
+    }
+}
+
+fn help_line(text: impl Into<SharedString>, t: &Theme) -> Div {
+    div()
+        .mt(r(7.))
+        .text_size(r(13.))
+        .line_height(relative(1.4))
+        .text_color(t.c.faint)
+        .child(text.into())
+}
+
+fn host_of(address: &str) -> String {
+    let rest = address.split_once("://").map_or(address, |(_, r)| r);
+    let host = rest.split(['/', '?', '#']).next().unwrap_or(rest);
+    if host.is_empty() { address.to_string() } else { host.to_string() }
+}
+
+/// The API-key input with its Save button, error line, and the system-key note.
+pub fn key_field(
+    target: KeyTarget,
+    saved: bool,
+    hint: Option<&str>,
+    env_var: Option<&str>,
+    ui_state: &ProvidersUiState,
+    t: &Theme,
+    cx: &mut Context<CustomizeDialog>,
+) -> Div {
+    let id = FieldId::Key(target.clone());
+    let state = ui_state.fields.get(&id);
+    let draft = state.map(|f| f.text().to_string()).unwrap_or_default();
+    let can_save = !draft.trim().is_empty();
+    let save_target = target.clone();
+    let mut save = solid_button(SharedString::from(format!("{id:?}-save")), "Save", can_save, t);
+    if can_save {
+        save = save.on_click(cx.listener(move |this, _, _, cx| this.submit_key(save_target.clone(), cx)));
+    }
+    let label = match hint {
+        Some(h) => format!("API key  {h}"),
+        None => "API key".to_string(),
+    };
+    let mut out = div().flex().flex_col().child(field_input(
+        FieldView {
+            id: id.clone(),
+            label: &label,
+            placeholder: if saved { "Paste a new key to replace it" } else { "Paste a key" },
+            shown: draft,
+            masked: true,
+            focused: ui_state.active_field.as_ref() == Some(&id),
+            error: state.and_then(|f| f.error.as_deref()),
+        },
+        Some(save.into_any_element()),
+        t,
+        cx,
+    ));
+    if let Some(var) = env_var {
+        out = out.child(help_line(format!("Using the one in {var}. A key saved here is used instead."), t));
+    }
+    out
+}
+
+fn render_provider_body(
+    v: &ProviderView,
+    search_status: Option<&SearchStatus>,
+    ui_state: &ProvidersUiState,
+    t: &Theme,
+    cx: &mut Context<CustomizeDialog>,
+) -> Div {
+    use duragon_core::model::ProviderKind as K;
+    let p = &v.provider;
+    let pid = p.id.clone();
+    let key_target = KeyTarget::Provider(pid.clone());
+    let text_field = |id: FieldId, label: &str, committed: String, error: Option<String>, after: Option<AnyElement>, cx: &mut Context<CustomizeDialog>| {
+        let state = ui_state.fields.get(&id);
+        let shown = state.and_then(|f| f.draft.clone()).unwrap_or(committed);
+        field_input(
+            FieldView {
+                focused: ui_state.active_field.as_ref() == Some(&id),
+                id,
+                label,
+                placeholder: "",
+                shown,
+                masked: false,
+                error: error.as_deref(),
+            },
+            after,
+            t,
+            cx,
+        )
+    };
+    let env_var = match &v.access {
+        Access::System(var) => var.as_deref(),
+        _ => None,
+    };
+    let changing = ui_state.changing_address.contains(&pid);
+    let http = matches!(p.kind, K::OpenAi | K::Anthropic | K::Gemini);
+
+    let mut body = div().px(r(16.)).pt(r(2.)).pb(r(16.)).flex().flex_col();
+    if http {
+        body = body.child(key_field(key_target.clone(), v.saved, None, env_var, ui_state, t, cx));
+        if changing || p.base_url.is_none() {
+            body = body.child(div().pt(r(14.)).child(text_field(
+                FieldId::Address(pid.clone()),
+                "Address",
+                p.base_url.clone().unwrap_or_default(),
+                None,
+                None,
+                cx,
+            )));
+        }
+    } else if p.kind.is_local_server() {
+        let check_pid = pid.clone();
+        let check = solid_button(SharedString::from(format!("prov-check-{pid}")), "Check", true, t)
+            .on_click(cx.listener(move |this, _, _, cx| {
+                let pid = check_pid.clone();
+                Models::cloned(cx).settings.update(cx, |st, cx| st.check_servers(Some(pid), cx));
+                this.blur_fields(cx);
+            }))
+            .into_any_element();
+        let error = match &v.access {
+            Access::Stopped(reason) => Some(format!("{reason}.")),
+            _ => None,
+        };
+        body = body.child(text_field(
+            FieldId::Address(pid.clone()),
+            "Address",
+            p.base_url.clone().unwrap_or_default(),
+            error,
+            Some(check),
+            cx,
+        ));
+        let tip = match pid.as_str() {
+            "ollama" => "Get a model with ollama pull, and it shows up here.",
+            "llama-cpp" => "Start llama-server with a model, and it shows up here.",
+            "vllm" => "Start vllm serve with a model, and it shows up here.",
+            _ => "Its models show up here while it runs.",
+        };
+        let web = if search_status.is_some_and(|s| s.available) {
+            "Uses your web search engine when Web is on."
+        } else {
+            "It can’t search the web."
+        };
+        body = body.child(help_line(format!("{tip} {web}"), t));
+        if p.kind == K::Local {
+            body = body.child(div().pt(r(14.)).child(key_field(
+                key_target.clone(),
+                v.saved,
+                Some("Only if it asks for one"),
+                None,
+                ui_state,
+                t,
+                cx,
+            )));
+        }
+    } else {
+        let mut two = div().flex().gap(r(10.)).child(div().flex_1().min_w_0().child(text_field(
+            FieldId::Command(pid.clone()),
+            "Command",
+            p.command.clone().unwrap_or_default(),
+            None,
+            None,
+            cx,
+        )));
+        if p.kind != K::ClaudeCli {
+            two = two.child(div().flex_1().min_w_0().child(text_field(
+                FieldId::Options(pid.clone()),
+                "Options",
+                p.args.join(" "),
+                None,
+                None,
+                cx,
+            )));
+        }
+        body = body.child(two);
+        let sign_in = match p.kind {
+            K::ClaudeCli => Some("Uses your Claude subscription. Run claude once in a terminal to sign in."),
+            K::CodexCli => Some("Uses your ChatGPT subscription. Run codex login once in a terminal to sign in."),
+            K::AgyAcp => Some("Uses your Antigravity account. Run agy once in a terminal to sign in."),
+            _ => None,
+        };
+        if let Some(text) = sign_in {
+            body = body.child(help_line(text, t));
+        }
+    }
+
+    let shows_address = http && p.base_url.is_some();
+    if shows_address || v.saved || !p.builtin {
+        let mut foot = div().mt(r(14.)).flex().flex_wrap().items_center().gap_x(r(16.)).gap_y(r(8.));
+        if shows_address {
+            let url = p.base_url.clone().unwrap_or_default();
+            let mut to = div().flex().min_w_0().gap(r(6.)).text_size(r(13.)).text_color(t.c.graphite).child(
+                div().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().child(format!("Connects to {}", host_of(&url))),
+            );
+            if !changing {
+                let change_pid = pid.clone();
+                to = to.child(div().text_color(t.c.faint).child("·")).child(
+                    quiet_button(SharedString::from(format!("prov-change-{pid}")), "Change", false, t).on_click(cx.listener(
+                        move |this, _, window, cx| {
+                            this.providers_ui.changing_address.insert(change_pid.clone());
+                            this.focus_field(FieldId::Address(change_pid.clone()), window, cx);
+                        },
+                    )),
+                );
+            }
+            foot = foot.child(to);
+        }
+        if v.saved {
+            let del = key_target.clone();
+            foot = foot.child(
+                quiet_button(SharedString::from(format!("prov-key-del-{pid}")), "Remove key", false, t)
+                    .ml_auto()
+                    .on_click(cx.listener(move |this, _, _, cx| this.remove_key(del.clone(), cx))),
+            );
+        }
+        if !p.builtin {
+            let rm_pid = pid.clone();
+            let mut rm = quiet_button(SharedString::from(format!("prov-rm-{pid}")), "Remove provider", true, t).on_click(
+                cx.listener(move |this, _, _, cx| {
+                    this.providers_ui.expanded_providers.remove(&rm_pid);
+                    this.providers_ui.pinned_providers.remove(&rm_pid);
+                    Models::cloned(cx).settings.update(cx, |st, cx| st.remove_provider(rm_pid.clone(), cx));
+                }),
+            );
+            if !v.saved {
+                rm = rm.ml_auto();
+            }
+            foot = foot.child(rm);
+        }
+        body = body.child(foot);
+    }
+    body
+}
+
 fn render_web_search(
     s: &Settings,
     status: Option<&SearchStatus>,
@@ -1073,6 +1224,9 @@ fn render_web_search(
             )
             .child(ui::menu_separator(cx));
         for eng in SearchEngine::ALL {
+            let eng_has_key = status
+                .and_then(|st| st.engines.iter().find(|e| e.engine == eng))
+                .is_some_and(|e| e.has_stored_key || e.has_env_key);
             content = content.child(
                 div()
                     .id(SharedString::from(format!("search-pick-{}", eng.as_str())))
@@ -1088,16 +1242,20 @@ fn render_web_search(
                     .hover(|st| st.bg(t.c.shelf))
                     .on_mouse_down(
                         MouseButton::Left,
-                        cx.listener(move |this, _, _, cx| {
+                        cx.listener(move |this, _, window, cx| {
                             cx.stop_propagation();
                             this.providers_ui.search_menu_open = false;
                             Models::cloned(cx)
                                 .settings
                                 .update(cx, |st, cx| st.update(|v| v.web_search_engine = Some(eng), cx));
+                            if !eng_has_key && this.providers_ui.expanded_search.insert(eng) {
+                                this.focus_field(FieldId::Key(KeyTarget::Search(eng)), window, cx);
+                            }
                             cx.notify();
                         }),
                     )
-                    .child(eng.label())
+                    .child(div().flex_1().child(eng.label()))
+                    .children(eng_has_key.then(|| div().mr(r(8.)).text_size(r(12.)).text_color(t.c.faint).child("Key set")))
                     .children((pinned == Some(eng)).then(|| icon_with_stroke(Icon::Check, r(14.), Stroke::W18).text_color(t.c.graphite))),
             );
         }
@@ -1172,6 +1330,36 @@ fn render_web_search(
                     .text_color(t.c.faint),
                 ),
         );
+        if expanded {
+            let target = KeyTarget::Search(eng);
+            let saved = eng_status.is_some_and(|e| e.has_stored_key);
+            let env = eng_status.filter(|e| e.has_env_key && !e.has_stored_key).map(|e| e.env_var.as_str());
+            let mut foot = div().mt(r(12.)).flex().flex_wrap().items_center().gap_x(r(16.)).gap_y(r(8.));
+            if let Some(url) = eng_status.map(|e| e.docs_url.clone()) {
+                foot = foot.child(
+                    quiet_button(SharedString::from(format!("search-docs-{}", eng.as_str())), "Get a key", false, t)
+                        .on_click(move |_, _, cx| cx.open_url(&url)),
+                );
+            }
+            if saved {
+                let del = target.clone();
+                foot = foot.child(
+                    quiet_button(SharedString::from(format!("search-key-del-{}", eng.as_str())), "Remove key", false, t)
+                        .ml_auto()
+                        .on_click(cx.listener(move |this, _, _, cx| this.remove_key(del.clone(), cx))),
+                );
+            }
+            row = row.child(
+                div()
+                    .px(r(16.))
+                    .pt(r(2.))
+                    .pb(r(16.))
+                    .flex()
+                    .flex_col()
+                    .child(key_field(target, saved, None, env, ui_state, t, cx))
+                    .child(foot),
+            );
+        }
         list = list.child(row);
     }
 

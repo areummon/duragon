@@ -111,6 +111,10 @@ pub fn render(
                     .settings
                     .update(cx, |st, cx| st.update(|s| s.speaking_speed = snapped.clamp(0.5, 2.0), cx));
             },
+            |_, cx| {
+                Models::cloned(cx).settings.update(cx, |st, cx| st.update(|s| s.speaking_speed = 1.0, cx));
+            },
+            window,
             cx,
         ))
         .child(

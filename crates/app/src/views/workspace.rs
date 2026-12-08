@@ -23,6 +23,7 @@ use super::chat::ChatPanel;
 use super::customize::CustomizeDialog;
 use super::drawing::DrawingDialog;
 use super::history::HistoryDialog;
+use super::listening_pill::ListeningPillView;
 use super::mind_dialog::MindDialog;
 use super::page::Page;
 use super::palette::CommandPalette;
@@ -72,10 +73,8 @@ pub struct Workspace {
     last_toast_text: String,
     last_toast_action: Option<SharedString>,
     last_toast_seq: u64,
-    /// Last active voice mode so the listening pill keeps its label during exit.
-    last_voice_mode: VoiceMode,
-    /// Whether `ListeningPill` was mounted on the last render (false when idle).
-    listening_pill_mounted: bool,
+    /// The listening pill is its own view so mic levels do not redraw the workspace.
+    listening_pill: Entity<ListeningPillView>,
     /// Number of times `Workspace::render` has run (used by idle-frame tests).
     render_count: u64,
     /// Keeps `Workspace` subscribed to the active `NoteEditor` so `SelectionToolbar`, `FindBar`, and `VimPill` update.
@@ -126,15 +125,14 @@ impl Workspace {
             last_toast_text: String::new(),
             last_toast_action: None,
             last_toast_seq: 0,
-            last_voice_mode: VoiceMode::Hold,
-            listening_pill_mounted: false,
+            listening_pill: cx.new(ListeningPillView::new),
             render_count: 0,
             observed_editor: None,
         }
     }
 
-    pub fn listening_pill_mounted(&self) -> bool {
-        self.listening_pill_mounted
+    pub fn listening_pill_mounted(&self, cx: &App) -> bool {
+        self.listening_pill.read(cx).mounted()
     }
 
     pub fn render_count(&self) -> u64 {
@@ -309,13 +307,7 @@ impl Render for Workspace {
         }
 
         // 3. Bottom-right voice hint or ListeningPill (`App.svelte:94`, `ListeningPill.svelte`, spec 4.1).
-        let (voice_mode, voice_levels) = {
-            let v = models.voice.read(cx);
-            (v.mode, v.levels)
-        };
-        if voice_mode != VoiceMode::Off {
-            self.last_voice_mode = voice_mode;
-        } else {
+        if models.voice.read(cx).mode == VoiceMode::Off {
             root = root.child(
                 div()
                     .test_id(TestId::VoiceHint)
@@ -328,18 +320,7 @@ impl Render for Workspace {
                     .child("Hold Alt to speak · tap twice for hands-free"),
             );
         }
-        let pill = super::listening_pill::render_listening_pill(
-            voice_mode,
-            self.last_voice_mode,
-            voice_levels,
-            &t,
-            window,
-            cx,
-        );
-        self.listening_pill_mounted = pill.is_some();
-        if let Some(pill) = pill {
-            root = root.child(pill);
-        }
+        root = root.child(self.listening_pill.clone());
 
         // 4. Sidebar (scrim z 9, drawer z 10, peek strip z 30, popovers, drag ghost z 40).
         root = root.child(self.sidebar.clone());
