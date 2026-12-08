@@ -100,10 +100,12 @@ pub struct RenderedDrawing {
 
 /// Instrument Sans and Newsreader lack arrows, math operators and non-Latin scripts. WebKit let fontconfig pick a
 /// face per missing glyph; usvg only looks inside its own database, so the faces fontconfig would pick are added to it.
+/// usvg takes the first face that has a glyph, so CJK comes first and a last-resort face covering the whole plane
+/// (unifont) comes last, where it only answers glyphs nothing else has.
 #[cfg(target_os = "linux")]
 fn load_symbol_fallbacks(db: &mut resvg::usvg::fontdb::Database) {
-    const COVERAGE: &[&str] = &["2190-21ff", "2200-22ff", "2000-206f", "25a0-25ff", "4e00-9fff"];
-    let mut loaded = std::collections::HashSet::new();
+    const COVERAGE: &[&str] = &["4e00-9fff", "2190-21ff", "2200-22ff", "2000-206f", "25a0-25ff"];
+    let mut files: Vec<String> = Vec::new();
     for charset in COVERAGE {
         let Ok(out) = std::process::Command::new("fc-match")
             .args(["--format=%{file}", &format!("sans-serif:charset={charset}")])
@@ -112,10 +114,24 @@ fn load_symbol_fallbacks(db: &mut resvg::usvg::fontdb::Database) {
             return;
         };
         let file = String::from_utf8_lossy(&out.stdout).trim().to_string();
-        if out.status.success() && !file.is_empty() && loaded.insert(file.clone()) {
-            let _ = db.load_font_file(&file);
+        if out.status.success() && !file.is_empty() && !files.contains(&file) {
+            files.push(file);
         }
     }
+    order_fallbacks(&mut files);
+    for file in files {
+        let _ = db.load_font_file(&file);
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn order_fallbacks(files: &mut [String]) {
+    files.sort_by_key(|f| is_last_resort_face(f));
+}
+
+#[cfg(target_os = "linux")]
+fn is_last_resort_face(path: &str) -> bool {
+    std::path::Path::new(path).file_name().is_some_and(|n| n.to_string_lossy().to_lowercase().contains("unifont"))
 }
 
 #[cfg(not(target_os = "linux"))]
@@ -1221,6 +1237,14 @@ mod tests {
     use core::prelude::v1::test;
     use crate::theme::{Theme, ThemeInputs};
     use duragon_core::model::Appearance;
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn last_resort_font_loads_after_every_other_fallback() {
+        let mut files = vec!["/u/unifont.otf".to_string(), "/u/DejaVuSans.ttf".to_string(), "/u/NotoSerifCJK.ttc".to_string()];
+        order_fallbacks(&mut files);
+        assert_eq!(files, ["/u/DejaVuSans.ttf", "/u/NotoSerifCJK.ttc", "/u/unifont.otf"]);
+    }
 
     const SAMPLE_SVG: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 170" style="fill:none;stroke-linecap:round;stroke-linejoin:round">
 <g data-step="1" data-caption="Light comes in">
