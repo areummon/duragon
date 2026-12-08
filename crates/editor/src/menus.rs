@@ -90,18 +90,28 @@ pub fn filter_note_links<'a>(
 }
 
 /// Tracks Escape dismissal so an inline menu stays closed while the caret stays after the same trigger.
+/// Each menu remembers its own dismissal, as `createInlineMenu` does.
 #[derive(Clone, Default, Debug)]
 pub struct InlineMenus {
-    dismissed_at: Option<(MenuKind, Pos)>,
+    dismissed_notelink: Option<Pos>,
+    dismissed_slash: Option<Pos>,
 }
 
 impl InlineMenus {
     pub fn dismiss(&mut self, m: &MenuMatch) {
-        self.dismissed_at = Some((m.kind, m.range.start));
+        *self.dismissed_slot(m.kind) = Some(m.range.start);
     }
 
     pub fn clear_dismissed(&mut self) {
-        self.dismissed_at = None;
+        self.dismissed_notelink = None;
+        self.dismissed_slash = None;
+    }
+
+    fn dismissed_slot(&mut self, kind: MenuKind) -> &mut Option<Pos> {
+        match kind {
+            MenuKind::NoteLink => &mut self.dismissed_notelink,
+            MenuKind::Slash => &mut self.dismissed_slash,
+        }
     }
 
     /// Detects whether the caret currently triggers a NoteLink (`[[`) or Slash (`/`) menu.
@@ -121,44 +131,36 @@ impl InlineMenus {
 
         // 1. Note-link trigger: `\[\[([^\]\n\u{FFFC}]*)$`
         let can_notelink = !matches!(parent.ty(), NodeType::Title | NodeType::CodeBlock { .. })
-            && !has_code_mark(state, &resolved);
+            && !has_code_mark(&resolved);
         if can_notelink {
-            if let Some((query, trigger_from)) = match_notelink(&before, head_pos) {
-                if self.dismissed_at == Some((MenuKind::NoteLink, trigger_from)) {
-                    return None;
+            match match_notelink(&before, head_pos) {
+                Some((query, trigger_from)) => {
+                    if self.dismissed_notelink != Some(trigger_from) {
+                        return Some(MenuMatch { kind: MenuKind::NoteLink, query, range: trigger_from..head_pos });
+                    }
                 }
-                return Some(MenuMatch {
-                    kind: MenuKind::NoteLink,
-                    query,
-                    range: trigger_from..head_pos,
-                });
+                None => self.dismissed_notelink = None,
             }
         }
 
         // 2. Slash trigger: `(?:^|\s)/([\w ]*)$` in Paragraph only.
         let can_slash = matches!(parent.ty(), NodeType::Paragraph);
         if can_slash {
-            if let Some((query, trigger_from)) = match_slash(&before, head_pos) {
-                if self.dismissed_at == Some((MenuKind::Slash, trigger_from)) {
-                    return None;
+            match match_slash(&before, head_pos) {
+                Some((query, trigger_from)) => {
+                    if self.dismissed_slash != Some(trigger_from) {
+                        return Some(MenuMatch { kind: MenuKind::Slash, query, range: trigger_from..head_pos });
+                    }
                 }
-                return Some(MenuMatch {
-                    kind: MenuKind::Slash,
-                    query,
-                    range: trigger_from..head_pos,
-                });
+                None => self.dismissed_slash = None,
             }
         }
-
-        self.dismissed_at = None;
         None
     }
 }
 
-fn has_code_mark(state: &EditorState, resolved: &crate::pos::ResolvedPos) -> bool {
-    if let Some(stored) = &state.stored_marks {
-        return stored.contains(&Mark::Code);
-    }
+/// `head.marks()` in `notelink.svelte.ts`: the marks of the text at the caret, not any stored marks.
+fn has_code_mark(resolved: &crate::pos::ResolvedPos) -> bool {
     resolved.marks().contains(&Mark::Code)
 }
 
@@ -203,7 +205,7 @@ fn match_notelink(before: &str, head: Pos) -> Option<(String, Pos)> {
     None
 }
 
-/// Matches `(?:^|\s)/([\w ]*)$` against `before`.
+/// Matches `(?:^|\s)/([\w ]*)$` against `before`; JS `\w` is ASCII only.
 fn match_slash(before: &str, head: Pos) -> Option<(String, Pos)> {
     for (idx, ch) in before.char_indices().rev() {
         if ch == '/' {
@@ -216,7 +218,7 @@ fn match_slash(before: &str, head: Pos) -> Option<(String, Pos)> {
             }
             return None;
         }
-        if !(ch.is_alphanumeric() || ch == '_' || ch == ' ') {
+        if !(ch.is_ascii_alphanumeric() || ch == '_' || ch == ' ') {
             return None;
         }
     }
@@ -301,6 +303,25 @@ mod tests {
         // Title is size 7 (1 + 5 + 1), paragraph content starts at 8.
         let end = Pos::new(8 + text.len() as u32);
         EditorState::load(doc, Selection::cursor(end))
+    }
+
+    #[test]
+    fn slash_query_is_ascii_word_characters_like_js() {
+        let mut menus = InlineMenus::default();
+        assert!(menus.current(&state_with_para("/head"), true).is_some());
+        assert!(menus.current(&state_with_para("/h\u{e9}ad"), true).is_none(), "\\w does not match accented letters");
+    }
+
+    #[test]
+    fn each_menu_remembers_its_own_dismissal() {
+        let mut menus = InlineMenus::default();
+        let slash = menus.current(&state_with_para("/he"), true).expect("slash");
+        menus.dismiss(&slash);
+        assert!(menus.current(&state_with_para("/he"), true).is_none(), "stays closed after its own Escape");
+        let link = menus.current(&state_with_para("[[no"), true).expect("note link is unaffected");
+        assert_eq!(link.kind, MenuKind::NoteLink);
+        menus.dismiss(&link);
+        assert!(menus.current(&state_with_para("/he"), true).is_none(), "the slash dismissal survived the link round trip");
     }
 
     #[test]

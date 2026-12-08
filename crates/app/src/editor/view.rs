@@ -1325,7 +1325,7 @@ impl Draw<'_, '_> {
                     .pt(px(size * 0.2))
                     .flex()
                     .justify_center()
-                    .cursor(crate::cursors::hand())
+                    .cursor(crate::cursors::text())
                     .on_mouse_down(MouseButton::Left, self.cx.listener(move |this, _, window, cx| {
                         cx.stop_propagation();
                         window.focus(&this.focus, cx);
