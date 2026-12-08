@@ -145,6 +145,12 @@ pub fn slider(
                 move |bounds, _, _| o1.set(bounds.origin.x),
                 move |_, _, window, _| {
                     let (origin, dragging, mv) = (o_canvas.clone(), d_move.clone(), mv.clone());
+                    let released = dragging.clone();
+                    window.on_mouse_event(move |e: &MouseUpEvent, phase, _, cx| {
+                        if phase.bubble() && e.button == MouseButton::Left {
+                            released.update(cx, |d, _| *d = false);
+                        }
+                    });
                     window.on_mouse_event(move |e: &MouseMoveEvent, phase, window, cx| {
                         if !phase.bubble() || !*dragging.read(cx) {
                             return;
