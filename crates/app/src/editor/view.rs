@@ -16,7 +16,7 @@ use duragon_editor::commands::{self, Key};
 use duragon_editor::find::FindState;
 use duragon_editor::keymap::{self, EditorAction, Outcome};
 use duragon_editor::menus::{apply_note_link, apply_slash_item};
-use duragon_editor::vim::Vim;
+use duragon_editor::vim::{Vim, VimMode};
 use duragon_editor::{to_saved_json, BlockKey, EditorState, HeadingLevel, Mark, Node, NodeType, Pos, Selection, Transaction};
 use gpui_kit::base::text::editor_host::{FlowPosition, RenderContext};
 use gpui_kit::base::text::TextViewStyle;
@@ -32,6 +32,13 @@ use crate::services::Failure;
 use crate::state::saves::{SaveDoc, SAVE_DEBOUNCE_MS};
 use crate::state::Models;
 use crate::theme::{theme, Theme};
+
+/// What `Page` should bring into view after a selection or find change, in window coordinates.
+pub struct ScrollRequest {
+    pub bounds: Bounds<Pixels>,
+    /// A find match goes to the middle of the window when it is out of view; the caret only moves in from the edge.
+    pub center: bool,
+}
 
 /// How far past the viewport blocks are rendered, so a scroll does not show unrendered space.
 const OVERSCAN: f32 = 300.0;
@@ -119,6 +126,8 @@ pub struct NoteEditor {
     dirty: bool,
     save_debounce: Option<Task<()>>,
     pending_scroll_caret: Cell<bool>,
+    /// A find match to centre, set after the caret scroll request so it takes the place of the caret.
+    scroll_find: Cell<Option<Pos>>,
     caret_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
     // --- E6 Vim state ---
     pub(crate) vim: Vim,
@@ -153,6 +162,18 @@ impl NoteEditor {
         let mut editor = Self::with_selection(Some(note_id), doc, selection, cx);
         editor.embedded = true;
         editor.needs_focus = true;
+        if let Some(models) = cx.try_global::<Models>().cloned() {
+            let mut was_on = models.settings.read(cx).value().vim_mode;
+            cx.observe(&models.settings, move |editor, settings, cx| {
+                let on = settings.read(cx).value().vim_mode;
+                if on && !was_on {
+                    editor.vim.reset(VimMode::Normal);
+                    cx.notify();
+                }
+                was_on = on;
+            })
+            .detach();
+        }
         editor
     }
 
@@ -193,6 +214,7 @@ impl NoteEditor {
             dirty: false,
             save_debounce: None,
             pending_scroll_caret: Cell::new(false),
+            scroll_find: Cell::new(None),
             caret_bounds: Rc::default(),
             vim: Vim::new(),
             vim_override: None,
@@ -422,12 +444,12 @@ impl NoteEditor {
         self.page_scroll_delta.replace(0.0)
     }
 
-    /// Consumes the latest measured caret bounds when scroll-into-view was requested.
-    pub fn take_caret_scroll_bounds(&self) -> Option<Bounds<Pixels>> {
+    /// Consumes the latest measured bounds of what scrolling should bring into view: the caret, or a find match.
+    pub fn take_scroll_request(&self) -> Option<ScrollRequest> {
         if self.pending_scroll_caret.get() {
-            if let Some(b) = self.caret_bounds.take() {
+            if let Some(bounds) = self.caret_bounds.take() {
                 self.pending_scroll_caret.set(false);
-                return Some(b);
+                return Some(ScrollRequest { bounds, center: self.scroll_find.take().is_some() });
             }
         }
         None
@@ -487,6 +509,7 @@ impl NoteEditor {
         self.state = applied.state.clone();
         self.goal_x = None;
         self.pending_scroll_caret.set(true);
+        self.scroll_find.set(None);
         self.reset_blink(cx);
         if applied.doc_changed {
             self.dirty = true;
@@ -956,22 +979,59 @@ impl NoteEditor {
 
     // --- E5 editor surfaces ---
 
+    fn block_index_at(&self, pos: Pos) -> usize {
+        let mut start = 0;
+        for (i, b) in self.state.doc.children().iter().enumerate() {
+            start += b.size();
+            if pos.get() < start {
+                return i;
+            }
+        }
+        self.state.doc.children().len().saturating_sub(1)
+    }
+
     pub fn find_state(&self) -> &FindState {
         &self.find
     }
 
     pub fn open_find(&mut self, cx: &mut Context<Self>) {
         self.find.open(&self.state);
+        self.scroll_current_match_into_view(cx);
+    }
+
+    /// Vim `/`: opens find with an empty query, whether or not the bar was already showing one.
+    pub fn open_find_blank(&mut self, cx: &mut Context<Self>) {
+        self.find.open_with_query("", &self.state);
         cx.notify();
     }
 
     pub fn set_find_query(&mut self, query: &str, cx: &mut Context<Self>) {
         self.find.set_query(query, &self.state);
-        cx.notify();
+        self.scroll_current_match_into_view(cx);
     }
 
     pub fn step_find(&mut self, forward: bool, cx: &mut Context<Self>) {
         self.find.step(forward, &self.state);
+        self.scroll_current_match_into_view(cx);
+    }
+
+    /// Vim `n` / `N`: steps and moves the caret onto the match (`nextMatch({ moveCursor: true })`).
+    pub fn step_find_to_cursor(&mut self, forward: bool, cx: &mut Context<Self>) {
+        match self.find.step(forward, &self.state) {
+            Some(m) => {
+                let mut tr = self.state.tr(duragon_editor::Origin::Command, self.now_ms());
+                tr.set_selection(Selection::cursor(m.start));
+                self.dispatch(tr, cx);
+            }
+            None => cx.notify(),
+        }
+    }
+
+    fn scroll_current_match_into_view(&mut self, cx: &mut Context<Self>) {
+        if let Some(m) = self.find.current() {
+            self.pending_scroll_caret.set(true);
+            self.scroll_find.set(Some(m.start));
+        }
         cx.notify();
     }
 
@@ -1241,7 +1301,6 @@ fn active_mind_name(cx: &App) -> String {
 struct Draw<'a, 'b> {
     leaves: &'a [Leaf],
     origin: Pos,
-    caret_pos: Pos,
     rc: &'a RenderContext,
     code_scrolls: &'a mut HashMap<u64, ScrollHandle>,
     code_tools: &'a super::code_tools::CodeToolsState,
@@ -1346,7 +1405,7 @@ impl Draw<'_, '_> {
                     .pt(px(size * 0.2))
                     .flex()
                     .justify_center()
-                    .cursor(crate::cursors::hand())
+                    .cursor(crate::cursors::text())
                     .on_mouse_down(MouseButton::Left, self.cx.listener(move |this, _, window, cx| {
                         cx.stop_propagation();
                         window.focus(&this.focus, cx);
@@ -1362,8 +1421,6 @@ impl Draw<'_, '_> {
             Container::Code { leaf, language, rel_pos } => {
                 let key = self.leaves[*leaf].key;
                 let raw_code = self.leaves[*leaf].text.clone();
-                let map_shifted = self.leaves[*leaf].map.shifted(self.origin);
-                let caret_inside = map_shifted.contains(self.caret_pos);
                 let block_pos = Pos::new(self.origin.get() + *rel_pos);
                 let handle = self.code_scrolls.entry(key).or_default().clone();
                 let tools_el = super::code_tools::render_code_tools(
@@ -1371,7 +1428,6 @@ impl Draw<'_, '_> {
                     block_pos,
                     language.clone(),
                     raw_code,
-                    caret_inside,
                     self.code_tools,
                     t,
                     self.cx,
@@ -1501,6 +1557,16 @@ impl Render for NoteEditor {
         let first = (0..n).find(|&i| tops[i] + hs[i] >= lo).unwrap_or(n);
         let end = (first..n).find(|&i| tops[i] > hi).unwrap_or(n);
         let (first, end) = if self.render_all { (0, n) } else { (first, end) };
+        let mut find_target_unrendered = false;
+        if let Some(target) = self.scroll_find.get() {
+            let block = self.block_index_at(target);
+            if !(first..end).contains(&block) {
+                find_target_unrendered = true;
+                // Not laid out yet: aim at the block from remembered heights, and the scroll lands near enough for it to render.
+                let top = tops[block] - self.scroll_y;
+                self.caret_bounds.set(Some(Bounds::new(point(px(0.), px(top)), gpui_kit::size(px(1.), px(hs[block].min(24.))))));
+            }
+        }
 
         let blocks: Vec<Node> = self.state.doc.children()[first..end].to_vec();
         let mut origins = Vec::with_capacity(blocks.len());
@@ -1530,7 +1596,6 @@ impl Render for NoteEditor {
         }
 
         let mind_name = active_mind_name(cx);
-        let caret_pos = sel.head(&self.state.doc);
 
         // Compute pure decorations & sync live widget views (never stored in Doc).
         let decos = super::riddle::compute_decorations(&self.state, &self.find, &self.riddle, self.selection_pin.clone(), cx);
@@ -1605,7 +1670,6 @@ impl Render for NoteEditor {
             let mut d = Draw {
                 leaves: &p.leaves,
                 origin: origins[k],
-                caret_pos,
                 rc: &rc,
                 code_scrolls: &mut self.code_scrolls,
                 code_tools: &self.code_tools,
@@ -1721,8 +1785,9 @@ impl Render for NoteEditor {
         if let Some(marked) = &self.marked_range {
             el.marked = Some((marked.clone(), t.c.ink.into()));
         }
-        if self.pending_scroll_caret.get() {
-            el.caret_bounds_out = Some((sel.head(&self.state.doc), self.caret_bounds.clone()));
+        if self.pending_scroll_caret.get() && !find_target_unrendered {
+            let target = self.scroll_find.get().unwrap_or_else(|| sel.head(&self.state.doc));
+            el.caret_bounds_out = Some((target, self.caret_bounds.clone()));
         }
         let stats = self.stats.clone();
         el.frame_done = Some(Rc::new(move || {

@@ -14,7 +14,7 @@ use crate::editor::find_bar::{ActiveFindBar, FindBar};
 use crate::editor::menus::render_inline_menu;
 use crate::editor::toolbar::{ActiveToolbar, SelectionToolbar};
 use crate::motion::tokens;
-use crate::state::{Models, VoiceMode};
+use crate::state::{Layer, LayersEvent, Models, VoiceMode};
 use crate::theme::{theme, ThemeState, SWITCH_MS};
 use crate::ui;
 use crate::verify::test_id::{TestId, TestIdExt};
@@ -86,11 +86,17 @@ impl Workspace {
         let models = Models::get(cx).clone();
         let focus = cx.focus_handle();
         window.focus(&focus, cx);
-        models.layers.update(cx, |l, _| l.set_default_focus(focus.clone()));
 
         cx.observe(&models.session, |_, _, cx| cx.notify()).detach();
         cx.observe(&models.settings, |_, _, cx| cx.notify()).detach();
         cx.observe(&models.layers, |_, _, cx| cx.notify()).detach();
+        cx.subscribe_in(&models.layers, window, |this, _, event, window, cx| {
+            if matches!(event, LayersEvent::Closed(_)) {
+                this.restore_focus_if_unusable(window, cx);
+            }
+        })
+        .detach();
+        cx.on_focus_lost(window, |this, window, cx| this.restore_lost_focus(window, cx)).detach();
         cx.observe(&models.toasts, |_, _, cx| cx.notify()).detach();
         cx.observe(&models.layout, |_, _, cx| cx.notify()).detach();
         cx.observe(&models.voice, |_, _, cx| cx.notify()).detach();
@@ -143,16 +149,42 @@ impl Workspace {
         self.focus.clone()
     }
 
+    /// Where focus goes once closing a layer leaves it nowhere: what had it before the layer opened, else the
+    /// note, else the workspace root (`escape.ts` `giveBack`). Unrendered handles are skipped.
+    fn restore_lost_focus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(pending) = Models::cloned(cx).layers.update(cx, |l, _| l.take_pending_focus()) else {
+            return;
+        };
+        let editor = Models::get(cx).session.read(cx).scope().and_then(|s| s.editor.clone()).map(|e| e.focus_handle(cx));
+        let target = [pending, editor, Some(self.focus.clone())].into_iter().flatten().find(|h| window.is_focusable_now(h));
+        if let Some(target) = target {
+            window.focus(&target, cx);
+        }
+    }
+
+    fn restore_focus_if_unusable(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if window.focused(cx).is_none_or(|h| !window.is_focusable_now(&h)) {
+            self.restore_lost_focus(window, cx);
+        }
+    }
+
     /// Bubble-phase Escape: stops hands-free/hold voice, then cancels active inline menus/toolbar/drag/popovers/confirmations/rebinding before popping `Layers`.
     pub fn handle_escape(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let composing = Models::get(cx).session.read(cx).scope().and_then(|s| s.editor.clone()).is_some_and(|e| e.read(cx).is_composing());
+        if composing {
+            return false;
+        }
         let stopped_voice = Models::cloned(cx).voice.update(cx, |v, cx| v.on_escape(window, cx));
-        if let Some(editor) = Models::get(cx).session.read(cx).scope().and_then(|s| s.editor.clone()) {
-            if editor.update(cx, |e, cx| e.dismiss_inline_menu(cx) || e.close_code_picker(cx)) {
+        // The toolbar and inline menus sit below any modal, so a modal on top closes first.
+        if Models::get(cx).layers.read(cx).top_modal().is_none() {
+            if let Some(editor) = Models::get(cx).session.read(cx).scope().and_then(|s| s.editor.clone()) {
+                if editor.update(cx, |e, cx| e.dismiss_inline_menu(cx) || e.close_code_picker(cx)) {
+                    return true;
+                }
+            }
+            if self.selection_toolbar.update(cx, |tb, cx| tb.hide(window, cx)) {
                 return true;
             }
-        }
-        if self.selection_toolbar.update(cx, |tb, cx| tb.hide(window, cx)) {
-            return true;
         }
         if self.sidebar.update(cx, |sb, cx| sb.cancel_drag(cx)) {
             return true;
@@ -213,6 +245,13 @@ impl Render for Workspace {
         let active_editor = session.scope().and_then(|s| s.editor.clone());
         let active_editor_id = active_editor.as_ref().map(Entity::entity_id);
         if self.observed_editor.as_ref().map(|(id, _)| *id) != active_editor_id {
+            // Find belongs to one note: `Editor.svelte` resets it whenever a note mounts or tears down.
+            if models.layers.read(cx).is_open(&Layer::FindBar) {
+                let layers = models.layers.clone();
+                cx.defer_in(window, move |_, window, cx| {
+                    layers.update(cx, |l, cx| l.close(|layer| matches!(layer, Layer::FindBar), window, cx));
+                });
+            }
             let tb = self.selection_toolbar.clone();
             let fb = self.find_bar.clone();
             self.observed_editor = active_editor.as_ref().map(|ed| {
@@ -278,8 +317,12 @@ impl Render for Workspace {
             }))
             .on_mouse_down(
                 MouseButton::Left,
-                cx.listener(|this, e: &MouseDownEvent, _, cx| {
+                cx.listener(|this, e: &MouseDownEvent, window, cx| {
                     this.sidebar.update(cx, |sb, _| sb.on_window_mouse_down(e.position));
+                    let in_editor = this.page.read(cx).editor_bounds().is_some_and(|b| b.contains(&e.position));
+                    if !in_editor {
+                        this.selection_toolbar.update(cx, |tb, cx| tb.on_outside_press(window, cx));
+                    }
                 }),
             )
             .on_mouse_up(
@@ -331,7 +374,7 @@ impl Render for Workspace {
         // 5b. Editor floating surfaces: SelectionToolbar (z 25), FindBar (z 35), InlineMenuPopup (z 40).
         root = root.child(self.selection_toolbar.clone()).child(self.find_bar.clone());
         if let Some(ref ed) = active_editor {
-            if let Some(menu_el) = render_inline_menu(ed, vw, vh, &t, cx) {
+            if let Some(menu_el) = render_inline_menu(ed, vw, vh, &t, window, cx) {
                 root = root.child(menu_el);
             }
         }

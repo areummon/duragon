@@ -3,6 +3,8 @@
 //!
 //! No GPUI dependency. Vertical visual-line motions (`j`/`k`) go through [`VisualLines`], which
 //! `FrameGeometry` implements in `duragon-app` and tests can stub with fixed-width geometry.
+use std::cell::RefCell;
+
 use crate::node::Node;
 use crate::pos::{Pos, ResolvedPos};
 use crate::schema::{Kind, MarkSet, NodeType};
@@ -169,11 +171,15 @@ enum Operator {
     Yank,
 }
 
+thread_local! {
+    /// One register for every note, like `yankRegister` in `vim.svelte.ts`.
+    static REGISTER: RefCell<Option<Yank>> = const { RefCell::new(None) };
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct Vim {
     pub mode: VimMode,
     pub pending: Pending,
-    register: Option<Yank>,
 }
 
 impl Vim {
@@ -186,13 +192,13 @@ impl Vim {
         self.pending = Pending::None;
     }
 
-    pub fn register(&self) -> Option<&Yank> {
-        self.register.as_ref()
+    pub fn register(&self) -> Option<Yank> {
+        REGISTER.with_borrow(Clone::clone)
     }
 
     fn set_register(&mut self, text: String, linewise: bool) -> String {
         let clip = text.clone();
-        self.register = Some(Yank { text, linewise });
+        REGISTER.with_borrow_mut(|r| *r = Some(Yank { text, linewise }));
         clip
     }
 
@@ -685,7 +691,7 @@ impl Vim {
     }
 
     fn paste_register(&mut self, state: &EditorState, before: bool, time_ms: u64) -> VimOutcome {
-        let Some(reg) = self.register.clone() else {
+        let Some(reg) = self.register() else {
             return VimOutcome::Handled;
         };
         if reg.text.is_empty() && !reg.linewise {

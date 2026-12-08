@@ -57,13 +57,12 @@ pub fn render_code_tools(
     block_pos: Pos,
     language: Option<Arc<str>>,
     raw_code: Arc<str>,
-    caret_inside: bool,
     tools: &CodeToolsState,
     t: &Theme,
     cx: &mut Context<NoteEditor>,
 ) -> AnyElement {
     let picker_open = tools.open_picker == Some(leaf_key);
-    let visible = caret_inside || picker_open || tools.hovered_block == Some(leaf_key);
+    let visible = picker_open || tools.hovered_block == Some(leaf_key);
     let is_copied = tools.copied.contains(&leaf_key);
 
     let lang_label = language.as_deref().filter(|s| !s.is_empty()).unwrap_or("Auto").to_string();

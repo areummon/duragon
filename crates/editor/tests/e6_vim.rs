@@ -521,3 +521,15 @@ fn swallow_and_passthrough_and_utf8_safety() {
     env.inline_menu_open = true;
     assert!(matches!(d.vim.key(&VimKey::plain("h"), &d.state, &env), VimOutcome::Pass));
 }
+
+#[test]
+fn yank_register_is_shared_across_notes() {
+    let mut a = Driver::new(vec![title("T"), para("carry me")], 4);
+    a.press("y");
+    a.press("y");
+    assert_eq!(a.last_yank.as_deref(), Some("carry me"));
+
+    let mut b = Driver::new(vec![title("U"), para("other")], 4);
+    b.press("p");
+    assert_eq!(b.texts(), vec!["U", "other", "carry me", ""]);
+}

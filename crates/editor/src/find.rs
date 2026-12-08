@@ -8,8 +8,9 @@ use crate::node::Node;
 use crate::pos::Pos;
 use crate::state::EditorState;
 
-/// Maximum selection byte length that seeds the find query on open (`find.svelte.ts:191`).
-const MAX_SEED_LEN: u32 = 120;
+/// Longest selection, in UTF-16 units as ProseMirror counts positions, that seeds the find query on open
+/// (`find.svelte.ts:191`).
+const MAX_SEED_LEN: usize = 120;
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct FindState {
@@ -22,16 +23,17 @@ pub struct FindState {
 
 impl FindState {
     /// Opens the find bar. If closed with an empty query and the editor has a single-line
-    /// non-empty selection of at most 120 bytes, seeds the query from the selection.
+    /// non-empty selection of at most 120 characters, seeds the query from the selection.
     pub fn open(&mut self, state: &EditorState) {
         if !self.open && self.query.is_empty() {
             let sel = state.selection;
             if !sel.is_empty(&state.doc) {
                 let from = sel.from(&state.doc);
                 let to = sel.to(&state.doc);
-                if to.get().saturating_sub(from.get()) <= MAX_SEED_LEN {
+                // A UTF-8 span can be up to four times its UTF-16 length, so this only skips the walk for huge selections.
+                if to.get().saturating_sub(from.get()) as usize <= MAX_SEED_LEN * 4 {
                     let selected = text_between(&state.doc, from, to);
-                    if !selected.is_empty() && !selected.contains('\n') {
+                    if !selected.is_empty() && !selected.contains('\n') && selected.encode_utf16().count() <= MAX_SEED_LEN {
                         self.query = selected.clone();
                         self.last_query = selected;
                     }
@@ -332,5 +334,42 @@ mod tests {
         let revived = find.step(true, &state);
         assert!(revived.is_some());
         assert_eq!(find.query, "cat");
+    }
+}
+
+#[cfg(test)]
+mod seed_tests {
+    use super::*;
+    use crate::json::parse_doc;
+    use crate::state::Selection;
+    use serde_json::json;
+
+    fn state_with(text: &str) -> EditorState {
+        let doc = parse_doc(
+            &json!({ "type": "doc", "content": [
+                { "type": "title", "content": [{ "type": "text", "text": "T" }] },
+                { "type": "paragraph", "content": [{ "type": "text", "text": text }] }
+            ] }),
+            "T",
+        )
+        .unwrap();
+        EditorState::load(doc, Selection::cursor(Pos::new(1)))
+    }
+
+    fn seed(chars: usize) -> String {
+        let text = "字".repeat(chars);
+        let mut state = state_with(&text);
+        let start = state.doc.first_child().map_or(0, crate::node::Node::size) + 1;
+        state.selection = Selection::new(Pos::new(start), Pos::new(start + text.len() as u32));
+        let mut find = FindState::default();
+        find.open(&state);
+        find.query
+    }
+
+    #[test]
+    fn seed_limit_counts_characters_not_bytes() {
+        assert_eq!(seed(100).chars().count(), 100, "300 bytes of CJK is still 100 characters");
+        assert_eq!(seed(120).chars().count(), 120);
+        assert!(seed(121).is_empty(), "past 120 characters does not seed");
     }
 }

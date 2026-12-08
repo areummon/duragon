@@ -4,6 +4,7 @@ use duragon_core::model::{NoteMetaPatch, ReadingMode};
 use duragon_editor::vim::{AppIntent, Pending, VimEnv, VimKey, VimMode, VimOutcome};
 use gpui_kit::{App, ClipboardItem, Context, Focusable, KeyDownEvent, Keystroke, Window};
 
+use super::find_bar::ActiveFindBar;
 use super::view::NoteEditor;
 use crate::state::{CustomizePage, Layer, Modal, Models};
 
@@ -68,6 +69,11 @@ impl NoteEditor {
         cx.try_global::<Models>().is_some_and(|m| m.settings.read(cx).value().vim_mode)
     }
 
+    /// Whether an IME composition is underway; Escape then belongs to the IME (`App.svelte`: `!e.isComposing`).
+    pub fn is_composing(&self) -> bool {
+        self.marked_range.is_some()
+    }
+
     pub fn vim_mode(&self) -> VimMode {
         self.vim.mode
     }
@@ -117,7 +123,9 @@ impl NoteEditor {
             let geo = self.geometry.borrow();
             let mut env = VimEnv::new(self.now_ms(), &*geo);
             env.composing = composing;
+            env.inline_menu_open = self.inline_menu().is_open();
             env.find_open = find_open;
+            env.has_find_query = !self.find_state().query.is_empty();
             self.vim.key(&key, &self.state, &env)
         };
 
@@ -155,10 +163,17 @@ impl NoteEditor {
         };
         match intent {
             AppIntent::OpenFind => {
+                self.open_find_blank(cx);
+                let already_open = models.layers.read(cx).is_open(&Layer::FindBar);
                 models.layers.update(cx, |l, cx| l.open(Layer::FindBar, window, cx));
+                if already_open {
+                    if let Some(bar) = cx.try_global::<ActiveFindBar>().and_then(|g| g.0.upgrade()) {
+                        bar.update(cx, |b, cx| b.reset_blank(window, cx));
+                    }
+                }
             }
-            AppIntent::FindNext => self.step_find(true, cx),
-            AppIntent::FindPrev => self.step_find(false, cx),
+            AppIntent::FindNext => self.step_find_to_cursor(true, cx),
+            AppIntent::FindPrev => self.step_find_to_cursor(false, cx),
             AppIntent::ClearFindHighlights => self.close_find(cx),
             AppIntent::ToggleChat => {
                 models.session.update(cx, |s, cx| s.toggle_chat(window, cx));

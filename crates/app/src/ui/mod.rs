@@ -17,7 +17,7 @@ use gpui_kit::*;
 pub use controls::{close_button, kbd, select_trigger, slider, solid_button, switch, toggle};
 pub use icon::{icon, icon_with_stroke, Icon, Stroke};
 pub use list::{command_list, scroll_area, CommandIcon, CommandRow};
-pub use overlay::{dialog, menu, menu_item, menu_separator, popover, sheet, toast, toast_with_action, tooltip, Drawer, MenuEntry, Side};
+pub use overlay::{dialog, menu, menu_item, menu_separator, popover, sheet, title_tip, toast, toast_with_action, tooltip, Drawer, MenuEntry, Side};
 
 use crate::motion::{self, Motion};
 use crate::theme::{self, ShadowSpec, Theme};

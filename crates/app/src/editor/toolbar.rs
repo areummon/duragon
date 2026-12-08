@@ -1,6 +1,6 @@
 //! Floating selection toolbar (`src/lib/components/SelectionMenu.svelte`, spec 4.11 & 7.5).
 //!
-//! Appears for non-empty text selections outside `Title` and `CodeBlock` (hidden while dragging).
+//! Appears for non-empty text selections outside `Title` (hidden while dragging).
 //! Positioned in the right margin when margin room exists (`pageWidth + 40`), or below the
 //! selection end line (`+10px`) when narrow. Provides block toggles, inline marks, all 7 text
 //! colors + default, and `Riddle` / `Ask` / `Visualize` actions.
@@ -14,7 +14,8 @@ use gpui_kit::*;
 use crate::state::keymap::AppAction;
 use crate::state::Models;
 use crate::theme::{theme, ThemeState};
-use crate::ui::{icon_with_stroke, r, shadows, Icon, Stroke};
+use crate::state::keymap::Chord;
+use crate::ui::{icon_with_stroke, r, shadows, title_tip, Icon, Stroke};
 
 use super::project::text_color_of;
 use super::view::NoteEditor;
@@ -47,6 +48,23 @@ pub fn compute_toolbar_position(rects: &[Bounds<Pixels>], vw: f32, vh: f32) -> (
     let raw_top = if above >= 12.0 { above } else { sel_bottom + 10.0 };
     let top = raw_top.clamp(12.0, (vh - MENU_EST_HEIGHT - 12.0).max(12.0));
     (left, top)
+}
+
+/// `kbd(key)` in `keys.ts`: "Ctrl B" off macOS.
+fn key_hint(key: &str) -> String {
+    Chord::parse(&format!("mod+{key}")).map(|c| c.format_label()).unwrap_or_default()
+}
+
+fn color_name(c: DocColor) -> &'static str {
+    match c {
+        DocColor::Gray => "Gray",
+        DocColor::Brown => "Brown",
+        DocColor::Red => "Red",
+        DocColor::Orange => "Orange",
+        DocColor::Green => "Green",
+        DocColor::Blue => "Blue",
+        DocColor::Purple => "Purple",
+    }
 }
 
 const ALL_COLORS: &[DocColor] = &[
@@ -163,6 +181,13 @@ impl SelectionToolbar {
         was_open
     }
 
+    /// A press outside the editor and the toolbar hides it, as `SelectionMenu.svelte`'s window `mousedown` does.
+    pub fn on_outside_press(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.asking || self.visible_selection(cx).is_some() {
+            self.hide(window, cx);
+        }
+    }
+
     /// Fires Riddle, Ask, or Visualize on the current selection. Returns `true` if fired.
     pub fn fire(&mut self, kind: &str, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let Some((from, to, text)) = self.visible_selection(cx) else { return false };
@@ -243,7 +268,7 @@ impl SelectionToolbar {
         }
         let resolved = doc.resolve(from).ok()?;
         let parent = resolved.parent();
-        if !parent.is_textblock() || matches!(parent.ty(), NodeType::Title | NodeType::CodeBlock { .. }) {
+        if !parent.is_textblock() || matches!(parent.ty(), NodeType::Title) {
             return None;
         }
         let text = selected_plain_text(doc, from, to);
@@ -398,11 +423,12 @@ impl Render for SelectionToolbar {
         let is_code = commands::is_mark_active_state(&st, &Mark::Code);
         let active_color = commands::active_text_color(&st);
 
-        let ic_btn = |id: &'static str, ico: Icon, on: bool, run: EditorAction| {
+        let ic_btn = |id: &'static str, tip: &str, ico: Icon, on: bool, run: EditorAction| {
             let ed = editor.clone();
             let fg = if on { t.c.ink } else { t.c.graphite };
             div()
                 .id(id)
+                .tooltip(title_tip(tip.to_string()))
                 .w(px(28.))
                 .h(px(28.))
                 .rounded(px(7.))
@@ -425,26 +451,26 @@ impl Render for SelectionToolbar {
             .justify_between()
             .gap(px(1.))
             .py(px(1.))
-            .child(ic_btn("sel-blk-text", Icon::Type, is_para, Box::new(|e, cx| e.apply_cmd(commands::set_paragraph(e.state(), e.now_ms()), cx))))
-            .child(ic_btn("sel-blk-h1", Icon::Heading1, is_h(1), Box::new(|e, cx| e.apply_cmd(commands::toggle_heading(e.state(), 1, e.now_ms()), cx))))
-            .child(ic_btn("sel-blk-h2", Icon::Heading2, is_h(2), Box::new(|e, cx| e.apply_cmd(commands::toggle_heading(e.state(), 2, e.now_ms()), cx))))
-            .child(ic_btn("sel-blk-h3", Icon::Heading3, is_h(3), Box::new(|e, cx| e.apply_cmd(commands::toggle_heading(e.state(), 3, e.now_ms()), cx))))
-            .child(ic_btn("sel-blk-h4", Icon::Heading4, is_h(4), Box::new(|e, cx| e.apply_cmd(commands::toggle_heading(e.state(), 4, e.now_ms()), cx))))
-            .child(ic_btn("sel-blk-quote", Icon::Quote, is_quote, Box::new(|e, cx| e.apply_cmd(commands::toggle_blockquote(e.state(), e.now_ms()), cx))))
-            .child(ic_btn("sel-blk-ul", Icon::List, is_ul, Box::new(|e, cx| e.apply_cmd(commands::toggle_list(e.state(), false, e.now_ms()), cx))))
-            .child(ic_btn("sel-blk-ol", Icon::ListOrdered, is_ol, Box::new(|e, cx| e.apply_cmd(commands::toggle_list(e.state(), true, e.now_ms()), cx))));
+            .child(ic_btn("sel-blk-text", "Text", Icon::Type, is_para, Box::new(|e, cx| e.apply_cmd(commands::set_paragraph(e.state(), e.now_ms()), cx))))
+            .child(ic_btn("sel-blk-h1", "Heading 1", Icon::Heading1, is_h(1), Box::new(|e, cx| e.apply_cmd(commands::toggle_heading(e.state(), 1, e.now_ms()), cx))))
+            .child(ic_btn("sel-blk-h2", "Heading 2", Icon::Heading2, is_h(2), Box::new(|e, cx| e.apply_cmd(commands::toggle_heading(e.state(), 2, e.now_ms()), cx))))
+            .child(ic_btn("sel-blk-h3", "Heading 3", Icon::Heading3, is_h(3), Box::new(|e, cx| e.apply_cmd(commands::toggle_heading(e.state(), 3, e.now_ms()), cx))))
+            .child(ic_btn("sel-blk-h4", "Heading 4", Icon::Heading4, is_h(4), Box::new(|e, cx| e.apply_cmd(commands::toggle_heading(e.state(), 4, e.now_ms()), cx))))
+            .child(ic_btn("sel-blk-quote", "Quote", Icon::Quote, is_quote, Box::new(|e, cx| e.apply_cmd(commands::toggle_blockquote(e.state(), e.now_ms()), cx))))
+            .child(ic_btn("sel-blk-ul", "Bulleted list", Icon::List, is_ul, Box::new(|e, cx| e.apply_cmd(commands::toggle_list(e.state(), false, e.now_ms()), cx))))
+            .child(ic_btn("sel-blk-ol", "Numbered list", Icon::ListOrdered, is_ol, Box::new(|e, cx| e.apply_cmd(commands::toggle_list(e.state(), true, e.now_ms()), cx))));
 
         let marks_row = div()
             .flex()
             .justify_between()
             .gap(px(1.))
             .py(px(1.))
-            .child(ic_btn("sel-mk-bold", Icon::Bold, is_bold, Box::new(|e, cx| e.apply_cmd(commands::toggle_mark(e.state(), Mark::Bold, e.now_ms()), cx))))
-            .child(ic_btn("sel-mk-italic", Icon::Italic, is_italic, Box::new(|e, cx| e.apply_cmd(commands::toggle_mark(e.state(), Mark::Italic, e.now_ms()), cx))))
-            .child(ic_btn("sel-mk-underline", Icon::Underline, is_underline, Box::new(|e, cx| e.apply_cmd(commands::toggle_mark(e.state(), Mark::Underline, e.now_ms()), cx))))
-            .child(ic_btn("sel-mk-strike", Icon::Strikethrough, is_strike, Box::new(|e, cx| e.apply_cmd(commands::toggle_mark(e.state(), Mark::Strike, e.now_ms()), cx))))
-            .child(ic_btn("sel-mk-code", Icon::Code, is_code, Box::new(|e, cx| e.apply_cmd(commands::toggle_mark(e.state(), Mark::Code, e.now_ms()), cx))))
-            .child(ic_btn("sel-mk-codeblock", Icon::SquareCode, is_code_block, Box::new(|e, cx| e.apply_cmd(commands::toggle_code_block(e.state(), e.now_ms()), cx))));
+            .child(ic_btn("sel-mk-bold", &format!("Bold {}", key_hint("b")), Icon::Bold, is_bold, Box::new(|e, cx| e.apply_cmd(commands::toggle_mark(e.state(), Mark::Bold, e.now_ms()), cx))))
+            .child(ic_btn("sel-mk-italic", &format!("Italic {}", key_hint("i")), Icon::Italic, is_italic, Box::new(|e, cx| e.apply_cmd(commands::toggle_mark(e.state(), Mark::Italic, e.now_ms()), cx))))
+            .child(ic_btn("sel-mk-underline", &format!("Underline {}", key_hint("u")), Icon::Underline, is_underline, Box::new(|e, cx| e.apply_cmd(commands::toggle_mark(e.state(), Mark::Underline, e.now_ms()), cx))))
+            .child(ic_btn("sel-mk-strike", "Strikethrough", Icon::Strikethrough, is_strike, Box::new(|e, cx| e.apply_cmd(commands::toggle_mark(e.state(), Mark::Strike, e.now_ms()), cx))))
+            .child(ic_btn("sel-mk-code", "Code", Icon::Code, is_code, Box::new(|e, cx| e.apply_cmd(commands::toggle_mark(e.state(), Mark::Code, e.now_ms()), cx))))
+            .child(ic_btn("sel-mk-codeblock", "Code block", Icon::SquareCode, is_code_block, Box::new(|e, cx| e.apply_cmd(commands::toggle_code_block(e.state(), e.now_ms()), cx))));
 
         let mut colors_row = div().flex().justify_between().gap(px(1.)).py(px(1.));
         {
@@ -453,6 +479,7 @@ impl Render for SelectionToolbar {
             colors_row = colors_row.child(
                 div()
                     .id("sel-col-default")
+                    .tooltip(title_tip("Default"))
                     .w(px(28.))
                     .h(px(28.))
                     .rounded(px(7.))
@@ -482,6 +509,7 @@ impl Render for SelectionToolbar {
             colors_row = colors_row.child(
                 div()
                     .id(("sel-col", idx))
+                    .tooltip(title_tip(color_name(c)))
                     .w(px(28.))
                     .h(px(28.))
                     .rounded(px(7.))

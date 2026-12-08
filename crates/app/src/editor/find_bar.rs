@@ -19,6 +19,8 @@ pub struct FindBar {
     focus: FocusHandle,
     query: String,
     selected_all: bool,
+    /// Set by Enter in Vim mode: the close that follows keeps the editor's matches highlighted (`confirmFind`).
+    confirmed: bool,
 }
 
 impl Focusable for FindBar {
@@ -43,7 +45,7 @@ impl FindBar {
         })
         .detach();
 
-        Self { focus, query: String::new(), selected_all: false }
+        Self { focus, query: String::new(), selected_all: false, confirmed: false }
     }
 
     pub fn query(&self) -> &str {
@@ -75,6 +77,12 @@ impl FindBar {
         cx.notify();
     }
 
+    /// Vim `/` while the bar is already open: start over with an empty query and the input focused.
+    pub fn reset_blank(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.query.clear();
+        self.refocus(window, cx);
+    }
+
     pub fn submit(&mut self, backwards: bool, window: &mut Window, cx: &mut Context<Self>) {
         if backwards {
             self.step(false, cx);
@@ -85,6 +93,7 @@ impl FindBar {
             if let Some(editor) = active_editor(cx) {
                 editor.update(cx, |e, cx| e.confirm_find(cx));
             }
+            self.confirmed = true;
             self.close(window, cx);
         } else {
             self.step(true, cx);
@@ -113,9 +122,12 @@ impl FindBar {
     fn on_close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.query.clear();
         self.selected_all = false;
+        let keep_highlights = std::mem::take(&mut self.confirmed);
         if let Some(editor) = active_editor(cx) {
             let fh = editor.focus_handle(cx);
-            editor.update(cx, |e, cx| e.close_find(cx));
+            if !keep_highlights {
+                editor.update(cx, |e, cx| e.close_find(cx));
+            }
             window.focus(&fh, cx);
         }
         cx.notify();

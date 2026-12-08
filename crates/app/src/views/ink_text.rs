@@ -55,6 +55,9 @@ pub struct LocatedSymbol {
     pub height: f32,
 }
 
+/// Height of the symbol tip: 12.5px text at 1.4 line height plus 4px padding top and bottom.
+const SYMBOL_TIP_HEIGHT: f32 = 26.0;
+
 /// Follow-up prompt when the writer clicks an explained formula symbol (`symbolTip.ts:129`).
 pub fn ask_about_symbol(symbol: &Symbol) -> String {
     format!("Explain ${}$ in more detail: what does it represent here?", symbol.tex)
@@ -1002,7 +1005,14 @@ fn render_math_element(
         if hovered {
             hit = hit.bg(t.c.riddle_wash);
             if let Some(tip) = ui::tooltip((sym_id, "tip"), true, sym.meaning.clone(), window, cx) {
-                hit = hit.child(div().absolute().bottom(px(sym.height + 6.0)).left_0().child(tip));
+                // The tip flips below when there is no room above it (`symbolTip.ts` `place`); the pointer stands in for the anchor's top.
+                let room_above = f32::from(window.mouse_position().y) - sym.height * 0.5 - 6.0 - SYMBOL_TIP_HEIGHT >= 8.0;
+                let holder = div().absolute().left_0();
+                hit = hit.child(if room_above {
+                    holder.bottom(px(sym.height + 6.0)).child(tip)
+                } else {
+                    holder.top(px(sym.height + 6.0)).child(tip)
+                });
             }
         }
         box_el = box_el.child(hit);
