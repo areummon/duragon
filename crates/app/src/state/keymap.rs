@@ -6,7 +6,7 @@
 use std::collections::BTreeMap;
 use std::path::Path;
 
-use gpui_kit::{App, Context, EventEmitter, Keystroke, Window};
+use gpui_kit::{App, Context, EventEmitter, Focusable, Keystroke, Window};
 use serde::{Deserialize, Serialize};
 
 use super::layers::{CustomizePage, Layer, Modal};
@@ -236,11 +236,20 @@ pub fn is_modifier_only_key(key: &str) -> bool {
 #[derive(Clone, Copy, Debug)]
 pub struct DispatchedAction(pub AppAction);
 
-#[derive(Default)]
 pub struct Keymap {
     overrides: BTreeMap<AppAction, Chord>,
+    /// The chord in force per `APP_ACTIONS` entry, rebuilt whenever `overrides` changes so matching a keystroke parses nothing.
+    effective: Vec<(AppAction, Chord)>,
     last_dispatched: Option<AppAction>,
     capturing: bool,
+}
+
+impl Default for Keymap {
+    fn default() -> Self {
+        let mut keymap = Self { overrides: BTreeMap::new(), effective: Vec::new(), last_dispatched: None, capturing: false };
+        keymap.rebuild();
+        keymap
+    }
 }
 
 impl EventEmitter<DispatchedAction> for Keymap {}
@@ -266,11 +275,19 @@ impl Keymap {
             }
             self.overrides.insert(action, chord);
         }
+        self.rebuild();
         cx.notify();
     }
 
+    fn rebuild(&mut self) {
+        self.effective = APP_ACTIONS
+            .iter()
+            .map(|spec| (spec.action, self.overrides.get(&spec.action).cloned().unwrap_or_else(|| default_chord(spec.action))))
+            .collect();
+    }
+
     pub fn chord_for(&self, action: AppAction) -> Chord {
-        self.overrides.get(&action).cloned().unwrap_or_else(|| default_chord(action))
+        self.effective.iter().find(|(a, _)| *a == action).map_or_else(|| default_chord(action), |(_, c)| c.clone())
     }
 
     pub fn label_for(&self, action: AppAction) -> String {
@@ -279,7 +296,7 @@ impl Keymap {
 
     pub fn match_keystroke(&self, keystroke: &Keystroke) -> Option<AppAction> {
         let chord = Chord::from_keystroke(keystroke);
-        APP_ACTIONS.iter().find(|spec| self.chord_for(spec.action) == chord).map(|spec| spec.action)
+        self.effective.iter().find(|(_, c)| *c == chord).map(|(a, _)| *a)
     }
 
     pub fn set_override(&mut self, action: AppAction, chord: Chord, cx: &mut Context<Self>) -> Result<(), String> {
@@ -294,6 +311,7 @@ impl Keymap {
         } else {
             self.overrides.insert(action, chord);
         }
+        self.rebuild();
         self.persist(cx);
         cx.notify();
         Ok(())
@@ -301,6 +319,7 @@ impl Keymap {
 
     pub fn reset(&mut self, action: AppAction, cx: &mut Context<Self>) {
         if self.overrides.remove(&action).is_some() {
+            self.rebuild();
             self.persist(cx);
             cx.notify();
         }
@@ -309,6 +328,7 @@ impl Keymap {
     pub fn reset_all(&mut self, cx: &mut Context<Self>) {
         if !self.overrides.is_empty() {
             self.overrides.clear();
+            self.rebuild();
             self.persist(cx);
             cx.notify();
         }
@@ -378,6 +398,9 @@ pub fn install(cx: &mut App) {
         }
         if models.voice.read(cx).is_alt_down() && !event.keystroke.key.eq_ignore_ascii_case("alt") {
             models.voice.update(cx, |v, cx| v.on_other_key(window, cx));
+        }
+        if event.keystroke.key.eq_ignore_ascii_case("escape") {
+            models.voice.update(cx, |v, cx| v.stop_hands_free(cx));
         }
         if models.keymap.read(cx).is_capturing() {
             return;
@@ -462,12 +485,19 @@ pub fn dispatch(action: AppAction, window: &mut Window, cx: &mut App) -> bool {
             true
         }
         AppAction::RiddleSelection => {
-            // Consume mod+enter ONLY when the selection toolbar is active (and not in Ask input mode),
-            // so TellCard/MindDialog/Editor can handle mod+enter otherwise.
-            let fired = cx
-                .try_global::<crate::editor::toolbar::ActiveToolbar>()
-                .and_then(|g| g.0.upgrade())
-                .is_some_and(|tb| tb.update(cx, |t, cx| !t.is_asking() && t.fire("riddle", window, cx)));
+            // Consume mod+enter ONLY while the note editor holds focus and the toolbar is up (not in Ask
+            // mode), so a dialog's own Mod+Enter (Mind Save, TellCard) is never stolen.
+            let editor_focused = models
+                .session
+                .read(cx)
+                .scope()
+                .and_then(|s| s.editor.clone())
+                .is_some_and(|ed| ed.read(cx).focus_handle(cx).is_focused(window));
+            let fired = editor_focused
+                && cx
+                    .try_global::<crate::editor::toolbar::ActiveToolbar>()
+                    .and_then(|g| g.0.upgrade())
+                    .is_some_and(|tb| tb.update(cx, |t, cx| !t.is_asking() && t.fire("riddle", window, cx)));
             if fired {
                 models.keymap.update(cx, |k, cx| k.record_dispatch(action, cx));
             }

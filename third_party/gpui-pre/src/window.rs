@@ -2767,6 +2767,11 @@ impl Window {
         })
     }
 
+    /// Whether `handle` belongs to an element in the last rendered frame, so focusing it takes effect.
+    pub fn is_focusable_now(&self, handle: &FocusHandle) -> bool {
+        self.rendered_frame.dispatch_tree.focusable_node_id(handle.id).is_some()
+    }
+
     /// Move focus to the element associated with the given [`FocusHandle`].
     pub fn focus(&mut self, handle: &FocusHandle, cx: &mut App) {
         if !self.focus_enabled || self.focus == Some(handle.id) {

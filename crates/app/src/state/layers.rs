@@ -1,8 +1,8 @@
 //! The single owner of which surfaces are open and in what order (design 3.3, spec 4.1 & 8.2).
 //!
 //! Modals, the sidebar, chat, tell card, find bar and thread folds all open and close through `Layers`.
-//! Escape pops the newest layer and restores focus to what had it before that layer opened (falling back
-//! to the workspace's default focus handle).
+//! Escape pops the newest layer. The focus that layer displaced is remembered here; `Workspace` hands it back
+//! only if closing left focus nowhere usable (`escape.ts` `giveBack`).
 use gpui_kit::{Context, EventEmitter, FocusHandle, Window};
 
 #[derive(Clone, PartialEq, Eq, Debug)]
@@ -131,15 +131,15 @@ pub enum LayersEvent {
 pub struct Layers {
     /// Oldest first, newest last. Each entry keeps the focus handle active when it opened.
     stack: Vec<(Layer, Option<FocusHandle>)>,
-    /// Fallback focus handle (the workspace/editor) when restoring focus after a close.
-    default_focus: Option<FocusHandle>,
+    /// What had focus when the newest closed layer opened; consumed by the workspace if focus ends up lost.
+    pending_focus: Option<FocusHandle>,
 }
 
 impl EventEmitter<LayersEvent> for Layers {}
 
 impl Layers {
-    pub fn set_default_focus(&mut self, handle: FocusHandle) {
-        self.default_focus = Some(handle);
+    pub fn take_pending_focus(&mut self) -> Option<FocusHandle> {
+        self.pending_focus.take()
     }
 
     /// Seeds the sidebar as pinned at startup (before a window exists).
@@ -151,7 +151,7 @@ impl Layers {
     }
 
     /// Opens `layer`. Idempotent: if an equivalent slot is already open, refreshes its payload in place
-    /// (e.g. changing Customize page or promoting Peek to Pinned). Records current focus to restore on close.
+    /// (e.g. changing Customize page or promoting Peek to Pinned). Records current focus for handing back on close.
     pub fn open(&mut self, layer: Layer, window: &mut Window, cx: &mut Context<Self>) {
         if let Some((existing, _)) = self.stack.iter_mut().find(|(l, _)| l.same_slot(&layer)) {
             if *existing != layer {
@@ -167,8 +167,8 @@ impl Layers {
         cx.notify();
     }
 
-    /// Closes every layer matching `pred`, newest first, restoring focus from the newest closed entry.
-    pub fn close(&mut self, pred: impl Fn(&Layer) -> bool, window: &mut Window, cx: &mut Context<Self>) -> bool {
+    /// Closes every layer matching `pred`, newest first, remembering the focus of the newest closed entry.
+    pub fn close(&mut self, pred: impl Fn(&Layer) -> bool, _window: &mut Window, cx: &mut Context<Self>) -> bool {
         let mut closed = Vec::new();
         let mut restore: Option<FocusHandle> = None;
         let mut i = self.stack.len();
@@ -188,7 +188,7 @@ impl Layers {
         for layer in closed {
             cx.emit(LayersEvent::Closed(layer));
         }
-        self.restore_focus(restore, window, cx);
+        self.pending_focus = restore;
         cx.notify();
         true
     }
@@ -206,21 +206,15 @@ impl Layers {
         true
     }
 
-    /// Pops the newest layer and restores focus. Returns `true` if a layer was closed.
-    pub fn close_top(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+    /// Pops the newest layer. Returns `true` if a layer was closed.
+    pub fn close_top(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> bool {
         let Some((layer, saved)) = self.stack.pop() else {
             return false;
         };
         cx.emit(LayersEvent::Closed(layer));
-        self.restore_focus(saved, window, cx);
+        self.pending_focus = saved;
         cx.notify();
         true
-    }
-
-    fn restore_focus(&self, saved: Option<FocusHandle>, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(handle) = saved.or_else(|| self.default_focus.clone()) {
-            window.focus(&handle, cx);
-        }
     }
 
     /// The newest open modal, if any.

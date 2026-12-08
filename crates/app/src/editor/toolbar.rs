@@ -1,6 +1,6 @@
 //! Floating selection toolbar (`src/lib/components/SelectionMenu.svelte`, spec 4.11 & 7.5).
 //!
-//! Appears for non-empty text selections outside `Title` and `CodeBlock` (hidden while dragging).
+//! Appears for non-empty text selections outside `Title` (hidden while dragging).
 //! Positioned in the right margin when margin room exists (`pageWidth + 40`), or below the
 //! selection end line (`+10px`) when narrow. Provides block toggles, inline marks, all 7 text
 //! colors + default, and `Riddle` / `Ask` / `Visualize` actions.
@@ -163,6 +163,13 @@ impl SelectionToolbar {
         was_open
     }
 
+    /// A press outside the editor and the toolbar hides it, as `SelectionMenu.svelte`'s window `mousedown` does.
+    pub fn on_outside_press(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.asking || self.visible_selection(cx).is_some() {
+            self.hide(window, cx);
+        }
+    }
+
     /// Fires Riddle, Ask, or Visualize on the current selection. Returns `true` if fired.
     pub fn fire(&mut self, kind: &str, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let Some((from, to, text)) = self.visible_selection(cx) else { return false };
@@ -243,7 +250,7 @@ impl SelectionToolbar {
         }
         let resolved = doc.resolve(from).ok()?;
         let parent = resolved.parent();
-        if !parent.is_textblock() || matches!(parent.ty(), NodeType::Title | NodeType::CodeBlock { .. }) {
+        if !parent.is_textblock() || matches!(parent.ty(), NodeType::Title) {
             return None;
         }
         let text = selected_plain_text(doc, from, to);
