@@ -152,11 +152,12 @@ impl Saves {
         cx.spawn(async move |_, _| done_rx.await.unwrap_or_else(|_| Err(anyhow::anyhow!("the app closed").into())))
     }
 
-    /// Drops what waits for a note that is gone, so nothing retries a write to it.
+    /// Drops what waits for a note that is gone, so nothing retries a write to it and a write still out lands nowhere.
     pub fn forget(&mut self, note_id: &str) {
         if let Some(slot) = self.notes.get_mut(note_id) {
             slot.pending = None;
             slot.retry = None;
+            slot.in_flight = false;
             slot.tell_flushed(false);
         }
         self.tidy(note_id);
