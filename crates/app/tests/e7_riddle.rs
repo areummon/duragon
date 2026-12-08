@@ -343,7 +343,7 @@ fn inline_answer_reply_enter_and_backspace_submit_without_editing_note() {
     });
 
     // Type a reply with a typo, fix it with Backspace, and submit with Enter.
-    h.cx.update_window(h.window.into(), |_, window, cx| {
+    h.cx.update_window(h.window, |_, window, cx| {
         for key in ["o", "k", "x", "backspace", "enter"] {
             let mut ks = gpui_kit::Keystroke::parse(key).expect("parse keystroke");
             if key.len() == 1 {
