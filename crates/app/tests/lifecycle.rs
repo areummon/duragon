@@ -35,7 +35,7 @@ fn palette_creates_and_opens_note_against_real_db() {
     // Type a new title that does not match any existing note and press Enter.
     h.type_text("Groceries");
     h.settle();
-    let palette_query = h.cx.update(|cx| ws.read(cx).palette.read(cx).query().to_string());
+    let palette_query = h.cx.update(|cx| ws.read(cx).palette.read(cx).query(cx).to_string());
     assert_eq!(palette_query, "Groceries");
 
     h.keys("enter");

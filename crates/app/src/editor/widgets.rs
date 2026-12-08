@@ -173,7 +173,14 @@ impl Render for InlineAnswerView {
                     this.close_menu(cx);
                 }),
             )
-            .on_key_down(|_, _, cx| cx.stop_propagation())
+            // Keys stay inside the answer, except typed text, which goes on to the reply field's input handler.
+            .on_key_down(|e: &KeyDownEvent, _, cx| {
+                let m = e.keystroke.modifiers;
+                let typed = e.keystroke.key_char.as_deref().is_some_and(|c| !c.chars().all(char::is_control));
+                if !typed || m.control || m.platform || m.alt {
+                    cx.stop_propagation();
+                }
+            })
             .child(div().absolute().left(px(-2.)).top(px(blot_top)).child(blot_el));
 
         if is_open {

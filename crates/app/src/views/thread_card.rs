@@ -13,6 +13,7 @@ use crate::state::chat::ink_window_ms;
 use crate::state::threads::Threads;
 use crate::state::{Layer, Modal, Models};
 use crate::theme::{theme, Theme, ThemeState};
+use crate::ui::text_field::{EnterKey, TextField, TextFieldEvent};
 use crate::ui::{self, icon_with_stroke, r, Icon, Stroke};
 use crate::views::drawing::{render_drawing_card, DrawingSize, OnLarger};
 use crate::views::ink_text::{ask_about_symbol, render_ink_text, InkTextProps, OnAskSymbol};
@@ -117,7 +118,7 @@ pub fn render_sources(sources: &[Source], t: &Theme) -> Option<AnyElement> {
 
     for (i, src) in sources.iter().take(3).enumerate() {
         if i > 0 {
-            row = row.child(div().text_color(t.c.faint).child("·"));
+            row = row.child(div().text_color(t.c.faint).child("Â·"));
         }
         let url = src.url.clone();
         let label = host_of(&src.url);
@@ -291,9 +292,7 @@ pub struct ThreadCard {
     pub thread_id: String,
     pub variant: ThreadVariant,
     threads: Entity<Threads>,
-    draft: String,
-    focus: FocusHandle,
-    caret: ui::CaretBlink,
+    reply: Entity<TextField>,
     scroll: ScrollHandle,
     menu_open: bool,
     leaving: bool,
@@ -312,13 +311,24 @@ impl ThreadCard {
             cx.observe(&voice, |_, _, cx| cx.notify()).detach();
         }
         cx.observe_global::<ThemeState>(|_, cx| cx.notify()).detach();
+        let reply = cx.new(|cx| {
+            TextField::new(cx)
+                .multi_line(EnterKey::SubmitShiftNewline)
+                .max_len(4000)
+                .placeholder("Write back…")
+                .placeholder_color(|t| Hsla::from(t.c.faint).opacity(0.7))
+        });
+        cx.subscribe(&reply, |this, _, event, cx| match event {
+            TextFieldEvent::Changed => cx.notify(),
+            TextFieldEvent::Submit { .. } => this.submit(cx),
+            TextFieldEvent::Focus | TextFieldEvent::Blur => cx.notify(),
+        })
+        .detach();
         Self {
             thread_id,
             variant,
             threads,
-            draft: String::new(),
-            focus: cx.focus_handle(),
-            caret: ui::CaretBlink::default(),
+            reply,
             scroll: ScrollHandle::new(),
             menu_open: false,
             leaving: false,
@@ -329,12 +339,12 @@ impl ThreadCard {
         }
     }
 
-    pub fn focus_handle(&self) -> FocusHandle {
-        self.focus.clone()
+    pub fn focus_handle(&self, cx: &App) -> FocusHandle {
+        self.reply.read(cx).focus_handle()
     }
 
-    pub fn caret_visible(&self) -> bool {
-        self.caret.visible()
+    pub fn caret_visible(&self, cx: &App) -> bool {
+        self.reply.read(cx).caret_visible()
     }
 
     pub fn set_variant(&mut self, variant: ThreadVariant, cx: &mut Context<Self>) {
@@ -370,21 +380,22 @@ impl ThreadCard {
         }
     }
 
-    pub fn draft(&self) -> &str {
-        &self.draft
+    pub fn draft<'a>(&self, cx: &'a App) -> &'a str {
+        self.reply.read(cx).text()
     }
 
     pub fn set_draft(&mut self, text: impl Into<String>, cx: &mut Context<Self>) {
-        self.draft = text.into();
+        let text = text.into();
+        self.reply.update(cx, |f, cx| f.set_text(&text, cx));
         cx.notify();
     }
 
     pub fn submit(&mut self, cx: &mut Context<Self>) {
-        let trimmed = self.draft.trim().to_string();
+        let trimmed = self.draft(cx).trim().to_string();
         if trimmed.is_empty() {
             return;
         }
-        self.draft.clear();
+        self.reply.update(cx, |f, cx| f.set_text("", cx));
         let tid = self.thread_id.clone();
         self.threads.update(cx, |th, cx| th.reply(tid, trimmed, cx));
         cx.notify();
@@ -405,58 +416,6 @@ impl ThreadCard {
         .detach();
     }
 
-    fn on_reply_key_down(&mut self, e: &KeyDownEvent, _window: &mut Window, cx: &mut Context<Self>) {
-        let k = &e.keystroke;
-        let mod_key = k.modifiers.control || k.modifiers.platform;
-        if k.key.eq_ignore_ascii_case("escape") {
-            return;
-        }
-        if matches!(k.key.as_str(), "enter" | "return") {
-            cx.stop_propagation();
-            if k.modifiers.shift {
-                self.draft.push('\n');
-                cx.notify();
-            } else {
-                self.submit(cx);
-            }
-            return;
-        }
-        if k.key == "backspace" {
-            cx.stop_propagation();
-            self.draft.pop();
-            self.caret.reset(cx, |this| &mut this.caret);
-            cx.notify();
-            return;
-        }
-        if mod_key && k.key.eq_ignore_ascii_case("v") {
-            cx.stop_propagation();
-            if let Some(item) = cx.read_from_clipboard() {
-                if let Some(txt) = item.text() {
-                    self.draft.push_str(&txt);
-                    self.caret.reset(cx, |this| &mut this.caret);
-                    cx.notify();
-                }
-            }
-            return;
-        }
-        if !mod_key && !k.modifiers.alt {
-            if let Some(ch) = &k.key_char {
-                if !ch.is_empty() && !ch.chars().all(|c| c.is_control()) {
-                    cx.stop_propagation();
-                    self.draft.push_str(ch);
-                    self.caret.reset(cx, |this| &mut this.caret);
-                    cx.notify();
-                    return;
-                }
-            }
-            if k.key == "space" {
-                cx.stop_propagation();
-                self.draft.push(' ');
-                self.caret.reset(cx, |this| &mut this.caret);
-                cx.notify();
-            }
-        }
-    }
 
     fn render_message(
         &self,
@@ -673,7 +632,7 @@ impl Render for ThreadCard {
         // Inline variant autofocuses the reply field once when opened (`Thread.svelte:96-98`).
         if matches!(self.variant, ThreadVariant::Inline) && !self.autofocused_inline {
             self.autofocused_inline = true;
-            window.focus(&self.focus, cx);
+            TextField::focus(&self.reply, window, cx);
         }
 
         let note_size = f32::from(t.size.note);
@@ -957,7 +916,7 @@ impl Render for ThreadCard {
 
         let mut body = div().w_full().flex().flex_col();
 
-        // The "↑ Earlier" row is reserved as soon as the thread overflows, so it never shifts the text; the
+        // The "â Earlier" row is reserved as soon as the thread overflows, so it never shifts the text; the
         // pill itself only shows once scrolled.
         if self.overflows {
             let scroll_handle = self.scroll.clone();
@@ -984,7 +943,7 @@ impl Render for ThreadCard {
                 pill.opacity(0.0)
             };
             body = body.child(
-                div().w_full().h(px(24.)).mb(px(6.)).flex().justify_center().items_center().child(pill.child("↑ Earlier")),
+                div().w_full().h(px(24.)).mb(px(6.)).flex().justify_center().items_center().child(pill.child("â Earlier")),
             );
         }
 
@@ -1009,10 +968,8 @@ impl Render for ThreadCard {
         body = body.child(scroller_wrap);
 
         // Reply composer with focused underline gradient (`Thread.svelte:341-383`).
-        let input_focused = self.focus.is_focused(window);
-        self.caret.sync(input_focused, t.reduced_motion, cx, |this| &mut this.caret);
-        let has_draft = !self.draft.trim().is_empty();
-        let placeholder_color = Hsla::from(t.c.faint).opacity(0.7);
+        let input_focused = self.reply.read(cx).is_focused(window);
+        let has_draft = !self.draft(cx).trim().is_empty();
         let underline_scale = crate::motion::transition_visual(
             SharedString::from(format!("thread-reply-line-{}", self.thread_id)),
             if input_focused {
@@ -1027,34 +984,22 @@ impl Render for ThreadCard {
 
         let reply_input = div()
             .id(SharedString::from(format!("thread-reply-input-{}", self.thread_id)))
-            .track_focus(&self.focus)
             .flex_1()
             .min_w_0()
             .pb(px(6.))
             .font_family(t.font.sans)
             .text_size(px(15.))
             .line_height(relative(1.55))
+            .text_color(t.c.ink)
             .cursor_text()
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|this, _, window, cx| {
                     cx.stop_propagation();
-                    window.focus(&this.focus, cx);
-                    this.caret.reset(cx, |t| &mut t.caret);
-                    cx.notify();
+                    TextField::focus(&this.reply, window, cx);
                 }),
             )
-            .on_key_down(cx.listener(Self::on_reply_key_down))
-            .child(ui::composer_content(
-                &self.draft,
-                "Write back…",
-                input_focused,
-                self.caret.visible(),
-                18.0,
-                t.c.riddle,
-                t.c.ink,
-                placeholder_color,
-            ));
+            .child(self.reply.clone());
 
         let send_btn = div()
             .id(SharedString::from(format!("thread-send-{}", self.thread_id)))
@@ -1085,9 +1030,7 @@ impl Render for ThreadCard {
                 MouseButton::Left,
                 cx.listener(|this, _, window, cx| {
                     cx.stop_propagation();
-                    window.focus(&this.focus, cx);
-                    this.caret.reset(cx, |t| &mut t.caret);
-                    cx.notify();
+                    TextField::focus(&this.reply, window, cx);
                 }),
             )
             .child(reply_input)

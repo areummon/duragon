@@ -326,7 +326,7 @@ fn vim_slash_clears_and_refocuses_an_open_find_bar() {
     h.keys("/");
     h.settle();
     h.draw();
-    assert_eq!(h.cx.update(|cx| bar.read(cx).query().to_string()), "", "/ starts a fresh search");
+    assert_eq!(h.cx.update(|cx| bar.read(cx).query(cx).to_string()), "", "/ starts a fresh search");
     assert_eq!(find_query(&mut h).0, "");
     let focused = h.cx.update_window(h.window, |_, window, cx| bar.read(cx).focus_handle(cx).is_focused(window)).expect("window");
     assert!(focused, "the find input has focus again");

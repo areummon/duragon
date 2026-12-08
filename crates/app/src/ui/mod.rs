@@ -11,6 +11,7 @@ pub mod gallery;
 mod icon;
 mod list;
 mod overlay;
+pub mod text_field;
 
 use gpui_kit::*;
 
@@ -184,78 +185,6 @@ impl CaretBlink {
             }
         }));
     }
-}
-
-/// Renders a 1.5px text caret bar when focused (hidden via opacity during off-phase so layout never shifts).
-pub fn caret_bar(visible: bool, height: f32, color: Rgba) -> Div {
-    div()
-        .flex_none()
-        .w(px(1.5))
-        .h(px(height))
-        .rounded(px(0.75))
-        .bg(color)
-        .opacity(if visible { 1.0 } else { 0.0 })
-}
-
-/// Renders a plain-text composer body with a visible blinking caret when `focused`:
-/// - Empty + focused: caret immediately before the placeholder text.
-/// - Non-empty + focused: caret at the end of the last line of `draft`.
-/// - Unfocused: plain placeholder or draft text with no caret.
-#[allow(clippy::too_many_arguments)]
-pub fn composer_content(
-    draft: &str,
-    placeholder: &str,
-    focused: bool,
-    caret_visible: bool,
-    caret_height: f32,
-    caret_color: Rgba,
-    text_color: Rgba,
-    placeholder_color: Hsla,
-) -> AnyElement {
-    if draft.is_empty() {
-        if focused {
-            return div()
-                .flex()
-                .items_center()
-                .child(caret_bar(caret_visible, caret_height, caret_color).mr(px(1.)))
-                .child(div().text_color(placeholder_color).child(placeholder.to_string()))
-                .into_any_element();
-        }
-        return div().text_color(placeholder_color).child(placeholder.to_string()).into_any_element();
-    }
-    if !focused {
-        return div().text_color(text_color).child(draft.to_string()).into_any_element();
-    }
-    let lines: Vec<&str> = draft.split('\n').collect();
-    if lines.len() == 1 {
-        return div()
-            .flex()
-            .flex_wrap()
-            .items_center()
-            .text_color(text_color)
-            .child(draft.to_string())
-            .child(caret_bar(caret_visible, caret_height, caret_color).ml(px(0.5)))
-            .into_any_element();
-    }
-    let mut col = div().flex().flex_col().w_full().text_color(text_color);
-    let last_idx = lines.len() - 1;
-    for (i, line) in lines.into_iter().enumerate() {
-        if i < last_idx {
-            col = col.child(if line.is_empty() {
-                div().h(px(caret_height)).into_any_element()
-            } else {
-                div().child(line.to_string()).into_any_element()
-            });
-        } else {
-            let mut row = div().flex().flex_wrap().items_center();
-            if !line.is_empty() {
-                row = row.child(line.to_string());
-            }
-            row = row.child(caret_bar(caret_visible, caret_height, caret_color).ml(px(0.5)));
-            col = col.child(row);
-        }
-    }
-    col.into_any_element()
 }
 
 pub(crate) fn theme_of(cx: &App) -> std::sync::Arc<Theme> {

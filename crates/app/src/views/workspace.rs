@@ -109,7 +109,7 @@ impl Workspace {
         .detach();
 
         let find_bar = cx.new(|cx| FindBar::new(window, cx));
-        let selection_toolbar = cx.new(SelectionToolbar::new);
+        let selection_toolbar = cx.new(|cx| SelectionToolbar::new(window, cx));
         cx.set_global(ActiveFindBar(find_bar.downgrade()));
         cx.set_global(ActiveToolbar(selection_toolbar.downgrade()));
 

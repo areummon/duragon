@@ -72,7 +72,7 @@ fn find_bar_seeds_steps_wraps_and_restores_focus_on_escape() {
         .update_window(h.window, |_, _, cx| {
             let ed = Models::get(cx).session.read(cx).scope().and_then(|s| s.editor.clone()).expect("editor");
             let fb = ws.read(cx).find_bar.clone();
-            let q = fb.read(cx).query().to_string();
+            let q = fb.read(cx).query(cx).to_string();
             let f = ed.read(cx).find_state().clone();
             (q, f.matches.len(), f.index)
         })
