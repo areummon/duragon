@@ -20,6 +20,7 @@ use crate::motion::{presence, tokens, Enter, VisualExt};
 use crate::state::keymap::{is_modifier_only_key, AppAction, Chord};
 use crate::state::{CustomizePage, KeyDone, KeyOp, Layer, LayersEvent, Modal, Models, SaveDone};
 use crate::theme::{theme, with_alpha, ThemeState};
+use crate::ui::text_field::{EnterKey, TextField, TextFieldEvent};
 use crate::ui::{self, icon_with_stroke, r, Icon, Stroke};
 use crate::verify::test_id::{TestId, TestIdExt};
 
@@ -48,6 +49,16 @@ const NAV: &[NavItem] = &[
     NavItem { page: CustomizePage::Help, label: "Help", title: "Help", icon: Icon::CircleHelp, gap_top: false, push_bottom: true },
 ];
 
+/// What choosing an option of an open picker does.
+#[derive(Clone, Debug)]
+pub enum Pick {
+    Model { job: providers::JobKind, pid: String, model: String, current: bool },
+    Voice { id: String, current: bool },
+    Listen { id: String, current: bool },
+    /// The note that a model name has to be typed: it cannot be chosen.
+    Nothing,
+}
+
 pub struct CustomizeDialog {
     focus: FocusHandle,
     scroll: ScrollHandle,
@@ -55,11 +66,13 @@ pub struct CustomizeDialog {
     /// Active Keyboard rebinding state.
     rebinding: Option<AppAction>,
     rebind_error: Option<(AppAction, String)>,
-    /// About You draft & debounce timer.
-    about_draft: Option<String>,
-    about_focused: bool,
+    about: Entity<TextField>,
+    /// The writer's own words until they are stored (`AboutPage.svelte` `edit`).
+    about_edit: Option<String>,
     about_save_task: Option<Task<()>>,
-    /// Providers sub-UI state (open model/thinking picker, expanded rows, key drafts).
+    /// The filter of whichever picker is open.
+    picker_query: Entity<TextField>,
+    /// Providers sub-UI state (open model/thinking picker, expanded rows, fields).
     pub providers_ui: ProvidersUiState,
 }
 
@@ -67,9 +80,21 @@ impl CustomizeDialog {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let models = Models::get(cx).clone();
         let focus = cx.focus_handle();
+        let about = cx.new(|cx| {
+            TextField::new(cx)
+                .multi_line(EnterKey::Newline)
+                .max_len(about::ABOUT_LIMIT)
+                .placeholder("Nothing yet. Write what Duragon should know: what you do, what you’re working toward, how you like feedback.")
+                .placeholder_color(fields::faint_placeholder)
+        });
+        let picker_query = cx.new(|cx| TextField::new(cx).placeholder_color(fields::faint_placeholder));
 
         cx.observe(&models.layers, |_, _, cx| cx.notify()).detach();
-        cx.observe(&models.settings, |_, _, cx| cx.notify()).detach();
+        cx.observe_in(&models.settings, window, |this, _, window, cx| {
+            this.sync_stored_fields(window, cx);
+            cx.notify();
+        })
+        .detach();
         cx.observe(&models.library, |_, _, cx| cx.notify()).detach();
         cx.observe(&models.keymap, |_, _, cx| cx.notify()).detach();
         cx.observe(&models.voice, |_, _, cx| cx.notify()).detach();
@@ -77,6 +102,25 @@ impl CustomizeDialog {
         cx.observe_window_activation(window, |this, window, cx| {
             if !window.is_window_active() {
                 this.cancel_rebind(cx);
+            }
+        })
+        .detach();
+        cx.subscribe(&about, |this, _, event, cx| match event {
+            TextFieldEvent::Changed => {
+                this.about_edit = Some(this.about.read(cx).text().to_string());
+                this.schedule_about_save(cx);
+                cx.notify();
+            }
+            TextFieldEvent::Blur => this.flush_about(cx),
+            TextFieldEvent::Focus => this.cancel_rebind(cx),
+            TextFieldEvent::Submit { .. } => {}
+        })
+        .detach();
+        cx.subscribe(&picker_query, |this, _, event, cx| {
+            if *event == TextFieldEvent::Changed {
+                this.providers_ui.picker_index = None;
+                this.providers_ui.picker_scroll.set_offset(point(px(0.), px(0.)));
+                cx.notify();
             }
         })
         .detach();
@@ -105,8 +149,7 @@ impl CustomizeDialog {
                 this.providers_ui.open_picker = None;
                 this.providers_ui.add_menu_open = false;
                 this.providers_ui.search_menu_open = false;
-                this.providers_ui.active_field = None;
-                this.about_focused = false;
+                this.drop_fields(cx);
             }
             _ => {}
         })
@@ -118,9 +161,10 @@ impl CustomizeDialog {
             last_page: None,
             rebinding: None,
             rebind_error: None,
-            about_draft: None,
-            about_focused: false,
+            about,
+            about_edit: None,
             about_save_task: None,
+            picker_query,
             providers_ui: ProvidersUiState::default(),
         }
     }
@@ -145,7 +189,6 @@ impl CustomizeDialog {
     pub fn begin_rebind(&mut self, action: AppAction, window: &mut Window, cx: &mut Context<Self>) {
         self.rebinding = Some(action);
         self.rebind_error = None;
-        self.blur_fields(cx);
         Models::cloned(cx).keymap.update(cx, |k, _| k.set_capturing(true));
         window.focus(&self.focus, cx);
         cx.notify();
@@ -177,57 +220,163 @@ impl CustomizeDialog {
     }
 
     pub fn open_model_picker(&mut self, job: providers::JobKind, window: &mut Window, cx: &mut Context<Self>) {
-        self.providers_ui.open_picker = Some(OpenJobPicker::Model(job));
-        self.providers_ui.model_query.clear();
-        window.focus(&self.focus, cx);
+        self.open_picker(OpenJobPicker::Model(job), window, cx);
+    }
+
+    fn open_picker(&mut self, picker: OpenJobPicker, window: &mut Window, cx: &mut Context<Self>) {
+        self.providers_ui.open_picker = Some(picker);
+        self.providers_ui.picker_index = None;
+        self.picker_query.update(cx, |f, cx| f.set_text("", cx));
+        if matches!(picker, OpenJobPicker::Model(_) | OpenJobPicker::Voice | OpenJobPicker::Listen) {
+            TextField::focus(&self.picker_query, window, cx);
+        } else {
+            window.focus(&self.focus, cx);
+        }
         cx.notify();
     }
 
     pub fn toggle_job_picker(&mut self, picker: OpenJobPicker, window: &mut Window, cx: &mut Context<Self>) {
         if self.providers_ui.open_picker == Some(picker) {
             self.providers_ui.open_picker = None;
-        } else {
-            self.providers_ui.open_picker = Some(picker);
-            self.providers_ui.model_query.clear();
             window.focus(&self.focus, cx);
+        } else {
+            self.open_picker(picker, window, cx);
         }
         self.providers_ui.add_menu_open = false;
         self.providers_ui.search_menu_open = false;
         cx.notify();
     }
 
-    pub fn focus_about(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.blur_fields(cx);
-        self.about_focused = true;
-        window.focus(&self.focus, cx);
+    /// The filter text of the open picker.
+    pub fn picker_query<'a>(&self, cx: &'a App) -> &'a str {
+        self.picker_query.read(cx).text()
+    }
+
+    pub fn highlight_option(&mut self, index: usize, cx: &mut Context<Self>) {
+        if self.providers_ui.picker_index != Some(index) {
+            self.providers_ui.picker_index = Some(index);
+            cx.notify();
+        }
+    }
+
+    /// Arrows, Home, End and Enter inside a picker (`ModelPicker.svelte`, `VoicePicker.svelte` `onkeydown`).
+    /// `rows` gives each option's child index in the list, to scroll it into view.
+    pub fn picker_key(&mut self, e: &KeyDownEvent, picks: &[Pick], rows: &[usize], active: usize, cx: &mut Context<Self>) {
+        let m = e.keystroke.modifiers;
+        if picks.is_empty() || m.shift || m.control || m.alt || m.platform || self.picker_query.read(cx).is_composing() {
+            return;
+        }
+        let n = picks.len();
+        let to = match e.keystroke.key.as_str() {
+            "down" => (active + 1) % n,
+            "up" => (active + n - 1) % n,
+            "home" => 0,
+            "end" => n - 1,
+            "enter" => {
+                cx.stop_propagation();
+                self.pick(&picks[active.min(n - 1)], cx);
+                return;
+            }
+            _ => return,
+        };
+        cx.stop_propagation();
+        self.providers_ui.picker_index = Some(to);
+        if to == 0 {
+            self.providers_ui.picker_scroll.set_offset(point(px(0.), px(0.)));
+        } else if let Some(&row) = rows.get(to) {
+            self.providers_ui.picker_scroll.scroll_to_item(row);
+        }
         cx.notify();
     }
 
-    /// Stops typing into whatever field was taking keys. A text field's edit is stored; About you is saved.
-    pub fn blur_fields(&mut self, cx: &mut Context<Self>) {
-        if let Some(id) = self.providers_ui.active_field.take() {
-            self.commit_field(id, cx);
-            cx.notify();
+    /// Chooses an option and closes the picker. Choosing what is already in use stores nothing.
+    pub fn pick(&mut self, pick: &Pick, cx: &mut Context<Self>) {
+        type Change = Box<dyn FnOnce(&mut duragon_core::model::Settings)>;
+        let update: Option<Change> = match pick.clone() {
+            Pick::Nothing => return,
+            Pick::Model { current: true, .. } | Pick::Voice { current: true, .. } | Pick::Listen { current: true, .. } => None,
+            Pick::Model { job, pid, model, .. } => Some(Box::new(move |s| match job {
+                providers::JobKind::Read => {
+                    s.read_provider = pid;
+                    s.read_model = model;
+                }
+                providers::JobKind::Chat => {
+                    s.chat_provider = pid;
+                    s.chat_model = model;
+                }
+                providers::JobKind::Draw => {
+                    s.draw_provider = pid;
+                    s.draw_model = model;
+                }
+            })),
+            Pick::Voice { id, .. } => Some(Box::new(move |s| s.voice_name = id)),
+            Pick::Listen { id, .. } => Some(Box::new(move |s| s.listen_model = id)),
+        };
+        self.providers_ui.open_picker = None;
+        self.picker_query.update(cx, |f, cx| f.set_text("", cx));
+        if let Some(update) = update {
+            Models::cloned(cx).settings.update(cx, |st, cx| st.update(update, cx));
         }
-        if std::mem::take(&mut self.about_focused) {
-            self.flush_about(cx);
+        cx.notify();
+    }
+
+    pub fn focus_about(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        TextField::focus(&self.about, window, cx);
+        cx.notify();
+    }
+
+    /// The About you field, for tests and parity states.
+    pub fn about_field(&self) -> Entity<TextField> {
+        self.about.clone()
+    }
+
+    /// Takes focus off whatever field has it, so its edit is stored (the field's blur does that).
+    pub fn blur_fields(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let focused = window.focused(cx);
+        let in_field = focused.as_ref().is_some_and(|h| {
+            *h == self.about.read(cx).focus_handle()
+                || self.providers_ui.fields.input_handles(cx).iter().any(|f| f == h)
+        });
+        if in_field {
+            window.focus(&self.focus, cx);
             cx.notify();
         }
     }
 
     pub fn focus_field(&mut self, id: FieldId, window: &mut Window, cx: &mut Context<Self>) {
-        if self.providers_ui.active_field.as_ref() != Some(&id) {
-            self.blur_fields(cx);
-            self.cancel_rebind(cx);
-            let initial = self.committed_text(&id, cx);
-            self.providers_ui.fields.entry(id.clone()).or_default().draft.get_or_insert(initial);
-            self.providers_ui.active_field = Some(id);
-        }
-        window.focus(&self.focus, cx);
+        let initial = self.committed_text(&id, cx);
+        let input = self.providers_ui.fields.ensure(&id, || initial, window, cx);
+        TextField::focus(&input, window, cx);
         cx.notify();
     }
 
-    fn committed_text(&self, id: &FieldId, cx: &Context<Self>) -> String {
+    /// The text of a field made so far, for tests and parity states.
+    pub fn field_text(&self, id: &FieldId, cx: &App) -> Option<String> {
+        self.providers_ui.fields.text(id, cx)
+    }
+
+    pub fn on_field_event(&mut self, id: FieldId, event: TextFieldEvent, window: &mut Window, cx: &mut Context<Self>) {
+        match event {
+            TextFieldEvent::Changed => cx.notify(),
+            TextFieldEvent::Focus => {
+                self.cancel_rebind(cx);
+                cx.notify();
+            }
+            TextFieldEvent::Blur => {
+                if id.is_stored() {
+                    self.commit_field(id, cx);
+                }
+                cx.notify();
+            }
+            TextFieldEvent::Submit { .. } => match id {
+                FieldId::Key(target) => self.submit_key(target, cx),
+                FieldId::New(_) => self.submit_new_provider(window, cx),
+                stored => self.commit_field(stored, cx),
+            },
+        }
+    }
+
+    fn committed_text(&self, id: &FieldId, cx: &App) -> String {
         let settings = Models::get(cx).settings.read(cx);
         let provider = |pid: &str| settings.value().resolved_providers().into_iter().find(|p| p.id == pid);
         match id {
@@ -238,42 +387,68 @@ impl CustomizeDialog {
         }
     }
 
-    /// Stores a text field's edit. A blank goes back to what the provider came with.
+    /// Shows the stored value in every stored-value field that is not being edited.
+    fn sync_stored_fields(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let stored: Vec<(FieldId, Entity<TextField>)> = self
+            .providers_ui
+            .fields
+            .get_mut()
+            .iter()
+            .filter(|(id, _)| id.is_stored())
+            .map(|(id, f)| (id.clone(), f.input.clone()))
+            .collect();
+        for (id, input) in stored {
+            if !input.read(cx).is_focused(window) {
+                let text = self.committed_text(&id, cx);
+                input.update(cx, |f, cx| f.set_text(&text, cx));
+            }
+        }
+    }
+
+    /// Stores a stored-value field's edit when it differs from what is stored (`<input onchange>`).
+    /// A blank goes back to what the provider came with; the field then shows what was stored.
     fn commit_field(&mut self, id: FieldId, cx: &mut Context<Self>) {
-        if matches!(id, FieldId::Key(_) | FieldId::New(_)) {
+        let Some(text) = self.providers_ui.fields.text(&id, cx) else { return };
+        let committed = self.committed_text(&id, cx);
+        if text == committed {
             return;
         }
-        let Some(text) = self.providers_ui.fields.get_mut(&id).and_then(|f| f.draft.take()) else {
-            return;
-        };
         let text = text.trim().to_string();
         let preset = |pid: &str| default_providers().into_iter().find(|p| p.id == pid);
-        let patch: Box<dyn FnOnce(&mut ProviderConfig)>;
         let pid;
-        match id {
+        let shown;
+        let patch: Box<dyn FnOnce(&mut ProviderConfig)>;
+        match id.clone() {
             FieldId::Address(p) => {
-                let fallback = preset(&p).and_then(|d| d.base_url);
+                let value = Some(text).filter(|t| !t.is_empty()).or_else(|| preset(&p).and_then(|d| d.base_url));
+                shown = value.clone().unwrap_or(committed);
                 pid = p;
                 patch = Box::new(move |c| {
-                    if let Some(v) = Some(text).filter(|t| !t.is_empty()).or(fallback).or_else(|| c.base_url.clone()) {
+                    if let Some(v) = value {
                         c.base_url = Some(v);
                     }
                 });
             }
             FieldId::Command(p) => {
-                let fallback = preset(&p).and_then(|d| d.command);
+                let value = Some(text).filter(|t| !t.is_empty()).or_else(|| preset(&p).and_then(|d| d.command));
+                shown = value.clone().unwrap_or(committed);
                 pid = p;
                 patch = Box::new(move |c| {
-                    if let Some(v) = Some(text).filter(|t| !t.is_empty()).or(fallback).or_else(|| c.command.clone()) {
+                    if let Some(v) = value {
                         c.command = Some(v);
                     }
                 });
             }
             FieldId::Options(p) => {
+                let args: Vec<String> = text.split_whitespace().map(String::from).collect();
+                shown = args.join(" ");
                 pid = p;
-                patch = Box::new(move |c| c.args = text.split_whitespace().map(String::from).collect());
+                patch = Box::new(move |c| c.args = args);
             }
             FieldId::Key(_) | FieldId::New(_) => return,
+        }
+        if let Some(input) = self.providers_ui.fields.input(&id) {
+            input.update(cx, |f, cx| f.set_text(&shown, cx));
         }
         Models::cloned(cx).settings.update(cx, |st, cx| {
             st.update(
@@ -290,10 +465,19 @@ impl CustomizeDialog {
         cx.notify();
     }
 
-    pub fn begin_new_provider(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        for f in [NewField::Name, NewField::Address, NewField::Command, NewField::Options, NewField::Models] {
-            self.providers_ui.fields.remove(&FieldId::New(f));
+    /// Closing the dialog stores what the stored-value fields hold and forgets every draft, keys included.
+    fn drop_fields(&mut self, cx: &mut Context<Self>) {
+        let stored: Vec<FieldId> = self.providers_ui.fields.get_mut().keys().filter(|id| id.is_stored()).cloned().collect();
+        for id in stored {
+            self.commit_field(id, cx);
         }
+        self.providers_ui.fields.get_mut().clear();
+        self.providers_ui.creating = false;
+        self.picker_query.update(cx, |f, cx| f.set_text("", cx));
+    }
+
+    pub fn begin_new_provider(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.providers_ui.fields.get_mut().retain(|id, _| !matches!(id, FieldId::New(_)));
         self.providers_ui.creating = true;
         self.providers_ui.new_kind = Some(ProviderKind::OpenAi);
         self.focus_field(FieldId::New(NewField::Name), window, cx);
@@ -301,9 +485,7 @@ impl CustomizeDialog {
 
     pub fn cancel_new_provider(&mut self, cx: &mut Context<Self>) {
         if std::mem::take(&mut self.providers_ui.creating) {
-            if matches!(self.providers_ui.active_field, Some(FieldId::New(_))) {
-                self.providers_ui.active_field = None;
-            }
+            self.providers_ui.fields.get_mut().retain(|id, _| !matches!(id, FieldId::New(_)));
             cx.notify();
         }
     }
@@ -313,30 +495,26 @@ impl CustomizeDialog {
         cx.notify();
     }
 
-    fn new_text(&self, f: NewField) -> String {
-        self.providers_ui
-            .fields
-            .get(&FieldId::New(f))
-            .map(|s| s.text().to_string())
-            .unwrap_or_default()
+    fn new_text(&self, f: NewField, cx: &App) -> String {
+        self.providers_ui.fields.text(&FieldId::New(f), cx).unwrap_or_default()
     }
 
     /// Whether the New provider form has what it needs: a name, and an address or a command.
-    pub fn new_provider_ready(&self) -> bool {
-        self.providers_ui.new_ready()
+    pub fn new_provider_ready(&self, cx: &App) -> bool {
+        self.providers_ui.new_ready(cx)
     }
 
     pub fn submit_new_provider(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.providers_ui.creating || !self.new_provider_ready() {
+        if !self.providers_ui.creating || !self.new_provider_ready(cx) {
             return;
         }
         let kind = self.providers_ui.new_kind.unwrap_or(ProviderKind::OpenAi);
         let http = new_needs_address(kind);
-        let name = self.new_text(NewField::Name).trim().to_string();
+        let name = self.new_text(NewField::Name, cx).trim().to_string();
         let words = |text: String, split: &dyn Fn(char) -> bool| -> Vec<String> {
             text.split(split).map(|w| w.trim().to_string()).filter(|w| !w.is_empty()).collect()
         };
-        let mut models = words(self.new_text(NewField::Models), &|c| c == ',');
+        let mut models = words(self.new_text(NewField::Models, cx), &|c| c == ',');
         models.dedup();
         let slug: String = {
             let mut s = String::new();
@@ -357,15 +535,15 @@ impl CustomizeDialog {
             id: id.clone(),
             name,
             kind,
-            base_url: http.then(|| self.new_text(NewField::Address).trim().to_string()),
-            command: (!http).then(|| self.new_text(NewField::Command).trim().to_string()),
-            args: if http { vec![] } else { words(self.new_text(NewField::Options), &char::is_whitespace) },
+            base_url: http.then(|| self.new_text(NewField::Address, cx).trim().to_string()),
+            command: (!http).then(|| self.new_text(NewField::Command, cx).trim().to_string()),
+            args: if http { vec![] } else { words(self.new_text(NewField::Options, cx), &char::is_whitespace) },
             env_var: None,
             models,
             builtin: false,
         };
         self.providers_ui.creating = false;
-        self.providers_ui.active_field = None;
+        self.providers_ui.fields.get_mut().retain(|id, _| !matches!(id, FieldId::New(_)));
         self.providers_ui.pinned_providers.insert(id.clone());
         self.providers_ui.expanded_providers.insert(id);
         Models::cloned(cx).settings.update(cx, |st, cx| {
@@ -393,8 +571,8 @@ impl CustomizeDialog {
     pub fn submit_key(&mut self, target: KeyTarget, cx: &mut Context<Self>) {
         let saved = self.key_saved(&target, cx);
         let id = FieldId::Key(target.clone());
-        let field = self.providers_ui.fields.entry(id.clone()).or_default();
-        let key = field.text().trim().to_string();
+        let key = self.providers_ui.fields.text(&id, cx).unwrap_or_default().trim().to_string();
+        let Some(field) = self.providers_ui.fields.get_mut().get_mut(&id) else { return };
         if field.busy || key.is_empty() {
             return;
         }
@@ -412,12 +590,13 @@ impl CustomizeDialog {
 
     pub fn remove_key(&mut self, target: KeyTarget, cx: &mut Context<Self>) {
         let id = FieldId::Key(target.clone());
-        let field = self.providers_ui.fields.entry(id.clone()).or_default();
-        if field.busy {
-            return;
+        if let Some(field) = self.providers_ui.fields.get_mut().get_mut(&id) {
+            if field.busy {
+                return;
+            }
+            field.busy = true;
+            field.error = None;
         }
-        field.busy = true;
-        field.error = None;
         let op = match &target {
             KeyTarget::Provider(id) => KeyOp::DeleteProvider { id: id.clone() },
             KeyTarget::Search(engine) => KeyOp::DeleteSearch { engine: *engine },
@@ -426,6 +605,8 @@ impl CustomizeDialog {
         cx.notify();
     }
 
+    /// Runs a key operation. Its outcome lands on the field if the field is still there; closing the dialog
+    /// forgets it, as unmounting `ApiKeyField` does.
     fn run_key_op(
         &mut self,
         id: FieldId,
@@ -437,10 +618,13 @@ impl CustomizeDialog {
         let saving = save_failed.is_some();
         let done: KeyDone = Box::new(move |res, cx| {
             let _ = weak.update(cx, |d, cx| {
-                let field = d.providers_ui.fields.entry(id).or_default();
+                let Some(field) = d.providers_ui.fields.get_mut().get_mut(&id) else { return };
                 field.busy = false;
                 match res {
-                    Ok(()) if saving => field.draft = None,
+                    Ok(()) if saving => {
+                        let input = field.input.clone();
+                        input.update(cx, |f, cx| f.set_text("", cx));
+                    }
                     Ok(()) => {}
                     Err(reason) => {
                         field.error = Some(match &save_failed {
@@ -458,7 +642,7 @@ impl CustomizeDialog {
 
     fn flush_about(&mut self, cx: &mut Context<Self>) {
         self.about_save_task = None;
-        let Some(text) = self.about_draft.clone() else {
+        let Some(text) = self.about_edit.clone() else {
             return;
         };
         let weak = cx.weak_entity();
@@ -466,8 +650,8 @@ impl CustomizeDialog {
         let done: SaveDone = Box::new(move |stored, cx| {
             if stored {
                 let _ = weak.update(cx, |d, cx| {
-                    if d.about_draft.as_deref() == Some(sent.as_str()) {
-                        d.about_draft = None;
+                    if d.about_edit.as_deref() == Some(sent.as_str()) {
+                        d.about_edit = None;
                         cx.notify();
                     }
                 });
@@ -513,160 +697,31 @@ impl CustomizeDialog {
         });
     }
 
-    fn on_key_down(&mut self, e: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+    /// Live keyboard shortcut rebinding: the next chord becomes the binding.
+    fn on_key_down(&mut self, e: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
         let k = &e.keystroke;
-        // 1. Live keyboard shortcut rebinding takes priority.
-        if let Some(target) = self.rebinding {
-            cx.stop_propagation();
-            if k.key.eq_ignore_ascii_case("escape") {
-                self.cancel_rebind(cx);
-                return;
-            }
-            if is_modifier_only_key(&k.key) {
-                return;
-            }
-            let chord = Chord::from_keystroke(k);
-            let res = Models::cloned(cx)
-                .keymap
-                .update(cx, |km, cx| km.set_override(target, chord, cx));
-            match res {
-                Ok(()) => {
-                    self.rebinding = None;
-                    self.rebind_error = None;
-                    Models::cloned(cx).keymap.update(cx, |km, _| km.set_capturing(false));
-                }
-                Err(msg) => {
-                    self.rebind_error = Some((target, msg));
-                }
-            }
-            cx.notify();
+        let Some(target) = self.rebinding else { return };
+        cx.stop_propagation();
+        if k.key.eq_ignore_ascii_case("escape") {
+            self.cancel_rebind(cx);
             return;
         }
-
-        // 2. Typing into ModelPicker search input.
-        if matches!(
-            self.providers_ui.open_picker,
-            Some(OpenJobPicker::Model(_) | OpenJobPicker::Voice | OpenJobPicker::Listen)
-        ) {
-            if k.modifiers.control || k.modifiers.platform || k.modifiers.alt {
-                return;
-            }
-            match k.key.as_str() {
-                "backspace" => {
-                    if self.providers_ui.model_query.pop().is_some() {
-                        cx.notify();
-                    }
-                    cx.stop_propagation();
-                }
-                "space" => {
-                    self.providers_ui.model_query.push(' ');
-                    cx.stop_propagation();
-                    cx.notify();
-                }
-                _ => {
-                    if let Some(ch) = &k.key_char {
-                        if !ch.is_empty() && !ch.chars().all(|c| c.is_control()) {
-                            self.providers_ui.model_query.push_str(ch);
-                            cx.stop_propagation();
-                            cx.notify();
-                        }
-                    }
-                }
-            }
+        if is_modifier_only_key(&k.key) {
             return;
         }
-
-        // 3. Typing into the focused provider or key field.
-        if let Some(id) = self.providers_ui.active_field.clone() {
-            if k.modifiers.control || k.modifiers.platform || k.modifiers.alt {
-                return;
+        let chord = Chord::from_keystroke(k);
+        let res = Models::cloned(cx).keymap.update(cx, |km, cx| km.set_override(target, chord, cx));
+        match res {
+            Ok(()) => {
+                self.rebinding = None;
+                self.rebind_error = None;
+                Models::cloned(cx).keymap.update(cx, |km, _| km.set_capturing(false));
             }
-            match k.key.as_str() {
-                "backspace" => {
-                    if let Some(buf) = self.providers_ui.fields.get_mut(&id).and_then(|f| f.draft.as_mut()) {
-                        buf.pop();
-                        cx.notify();
-                    }
-                    cx.stop_propagation();
-                }
-                "enter" | "return" => {
-                    match &id {
-                        FieldId::Key(target) => self.submit_key(target.clone(), cx),
-                        FieldId::New(_) => self.submit_new_provider(window, cx),
-                        _ => {
-                            self.providers_ui.active_field = None;
-                            self.commit_field(id, cx);
-                        }
-                    }
-                    cx.stop_propagation();
-                    cx.notify();
-                }
-                "space" => {
-                    self.providers_ui.fields.entry(id).or_default().draft.get_or_insert_with(String::new).push(' ');
-                    cx.stop_propagation();
-                    cx.notify();
-                }
-                _ => {
-                    if let Some(ch) = &k.key_char {
-                        if !ch.is_empty() && !ch.chars().all(|c| c.is_control()) {
-                            self.providers_ui.fields.entry(id).or_default().draft.get_or_insert_with(String::new).push_str(ch);
-                            cx.stop_propagation();
-                            cx.notify();
-                        }
-                    }
-                }
-            }
-            return;
-        }
-
-        // 4. Typing into About You textarea.
-        if self.about_focused {
-            if k.modifiers.control || k.modifiers.platform || k.modifiers.alt {
-                return;
-            }
-            let current = self
-                .about_draft
-                .clone()
-                .unwrap_or_else(|| Models::get(cx).settings.read(cx).value().about_you.clone());
-            let mut next = current;
-            let mut changed = false;
-            match k.key.as_str() {
-                "backspace" => {
-                    changed = next.pop().is_some();
-                }
-                "enter" | "return" => {
-                    if next.chars().count() < about::ABOUT_LIMIT {
-                        next.push('\n');
-                        changed = true;
-                    }
-                }
-                "space" => {
-                    if next.chars().count() < about::ABOUT_LIMIT {
-                        next.push(' ');
-                        changed = true;
-                    }
-                }
-                _ => {
-                    if let Some(ch) = &k.key_char {
-                        if !ch.is_empty() && !ch.chars().all(|c| c.is_control()) {
-                            for c in ch.chars() {
-                                if next.chars().count() >= about::ABOUT_LIMIT {
-                                    break;
-                                }
-                                next.push(c);
-                                changed = true;
-                            }
-                        }
-                    }
-                }
-            }
-            if changed {
-                self.about_draft = Some(next);
-                self.schedule_about_save(cx);
-                cx.stop_propagation();
-                cx.notify();
+            Err(msg) => {
+                self.rebind_error = Some((target, msg));
             }
         }
+        cx.notify();
     }
 }
 
@@ -689,7 +744,7 @@ impl Render for CustomizeDialog {
         let card_v = presence("customize-card", open, Enter::Pop { from: 0.98, ms: 200 }, window, cx);
         let page = active_page.or(self.last_page).unwrap_or(CustomizePage::General);
         if self.last_page != Some(page) {
-            self.blur_fields(cx);
+            self.blur_fields(window, cx);
             self.last_page = Some(page);
             self.scroll.set_offset(point(px(0.), px(0.)));
             self.providers_ui.open_picker = None;
@@ -823,6 +878,10 @@ impl Render for CustomizeDialog {
                 nav = nav.child(btn);
             }
 
+            if self.about_edit.is_none() && !self.about.read(cx).is_focused(window) {
+                let stored = settings_val.about_you.clone();
+                self.about.update(cx, |f, cx| f.set_text(&stored, cx));
+            }
             let current_title = NAV.iter().find(|n| n.page == page).map(|n| n.title).unwrap_or("General");
             let page_body: AnyElement = match page {
                 CustomizePage::General => general::render(&settings_val, &t, window, cx),
@@ -842,6 +901,7 @@ impl Render for CustomizeDialog {
                     search_status.as_ref(),
                     search_error.as_deref(),
                     &self.providers_ui,
+                    &self.picker_query,
                     &t,
                     window,
                     cx,
@@ -852,8 +912,7 @@ impl Render for CustomizeDialog {
                 }
                 CustomizePage::About => about::render(
                     &settings_val,
-                    self.about_draft.as_deref(),
-                    self.about_focused,
+                    &self.about,
                     &t,
                     window,
                     cx,
@@ -864,7 +923,9 @@ impl Render for CustomizeDialog {
                         &settings_val,
                         &view,
                         self.providers_ui.open_picker,
-                        &self.providers_ui.model_query,
+                        &self.picker_query,
+                        self.providers_ui.picker_index,
+                        &self.providers_ui.picker_scroll,
                         &t,
                         window,
                         cx,
@@ -971,9 +1032,9 @@ impl Render for CustomizeDialog {
                 .on_scroll(|_, _, cx| cx.stop_propagation())
                 .on_mouse_down(
                     MouseButton::Left,
-                    cx.listener(|this, _, _, cx| {
+                    cx.listener(|this, _, window, cx| {
                         cx.stop_propagation();
-                        this.blur_fields(cx);
+                        this.blur_fields(window, cx);
                         this.cancel_rebind(cx);
                     }),
                 )

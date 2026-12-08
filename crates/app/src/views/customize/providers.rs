@@ -11,10 +11,12 @@ use gpui_kit::*;
 use crate::motion::tokens;
 use crate::state::{Models, ServerState};
 use crate::theme::{with_alpha, TextColor, Theme};
+use crate::ui::text_field::TextField;
 use crate::ui::{self, icon_with_stroke, r, Icon, Stroke};
 
 use super::controls::section_head;
-use super::fields::{field_input, FieldId, FieldState, FieldView, KeyTarget};
+use super::fields::{field_input, FieldId, FieldView, Fields, KeyTarget};
+use super::Pick;
 use super::CustomizeDialog;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -107,9 +109,9 @@ impl Access {
             Self::Saved(masked) => masked.clone(),
             Self::System(_) => "Key from your system".into(),
             Self::Missing => "Needs a key".into(),
-            Self::Unknown => "Key can’t be read".into(),
-            Self::Checking => "Checking…".into(),
-            Self::Stopped(_) => "Can’t be reached".into(),
+            Self::Unknown => "Key canât be read".into(),
+            Self::Checking => "Checkingâ¦".into(),
+            Self::Stopped(_) => "Canât be reached".into(),
             Self::Running(models) => match models.len() {
                 0 => "No models yet".into(),
                 1 => "1 model".into(),
@@ -146,8 +148,8 @@ impl ProviderView {
     pub fn problem(&self) -> Option<String> {
         match &self.access {
             Access::Missing => Some(format!("{} needs a key", self.provider.name)),
-            Access::Stopped(_) => Some(format!("{} can’t be reached", self.provider.name)),
-            Access::Unknown => Some(format!("{}’s key can’t be read", self.provider.name)),
+            Access::Stopped(_) => Some(format!("{} canât be reached", self.provider.name)),
+            Access::Unknown => Some(format!("{}âs key canât be read", self.provider.name)),
             _ => None,
         }
     }
@@ -241,7 +243,9 @@ pub enum OpenJobPicker {
 #[derive(Default)]
 pub struct ProvidersUiState {
     pub open_picker: Option<OpenJobPicker>,
-    pub model_query: String,
+    /// The highlighted option of the open picker; `None` starts on the current choice (or the typed one).
+    pub picker_index: Option<usize>,
+    pub picker_scroll: ScrollHandle,
     pub add_menu_open: bool,
     pub expanded_providers: HashSet<String>,
     pub changing_address: HashSet<String>,
@@ -249,18 +253,17 @@ pub struct ProvidersUiState {
     pub creating: bool,
     pub new_kind: Option<ProviderKind>,
     pub pinned_providers: HashSet<String>,
-    pub fields: HashMap<FieldId, FieldState>,
-    pub active_field: Option<FieldId>,
+    pub fields: Fields,
     pub search_menu_open: bool,
     pub expanded_search: HashSet<SearchEngine>,
 }
 
 impl ProvidersUiState {
     /// The New provider form has a name, and an address or a command.
-    pub fn new_ready(&self) -> bool {
+    pub fn new_ready(&self, cx: &App) -> bool {
         let kind = self.new_kind.unwrap_or(ProviderKind::OpenAi);
         let reach = if super::new_needs_address(kind) { super::fields::NewField::Address } else { super::fields::NewField::Command };
-        let filled = |f| self.fields.get(&FieldId::New(f)).is_some_and(|s| !s.text().trim().is_empty());
+        let filled = |f| self.fields.text(&FieldId::New(f), cx).is_some_and(|s| !s.trim().is_empty());
         filled(super::fields::NewField::Name) && filled(reach)
     }
 }
@@ -273,6 +276,7 @@ pub fn render(
     search_status: Option<&SearchStatus>,
     search_error: Option<&str>,
     ui_state: &ProvidersUiState,
+    query: &Entity<TextField>,
     t: &Theme,
     window: &mut Window,
     cx: &mut Context<CustomizeDialog>,
@@ -351,7 +355,7 @@ pub fn render(
 
         let mut model_ctrl = div().relative().w(r(172.)).flex_none().child(model_trigger);
         if model_open {
-            model_ctrl = model_ctrl.child(render_model_picker(job, current, views, model, &ui_state.model_query, t, window, cx));
+            model_ctrl = model_ctrl.child(render_model_picker(job, current, views, model, query, ui_state.picker_index, ui_state, t, window, cx));
         }
 
         let think_trigger = ui::select_trigger(
@@ -518,7 +522,7 @@ pub fn render(
                         this.begin_new_provider(window, cx);
                     }),
                 )
-                .child("Something else…"),
+                .child("Something elseâ¦"),
         );
         if let Some(pop) = ui::popover("providers-add-pop", true, false, menu_content, window, cx) {
             adder = adder.child(deferred(div().absolute().right_0().top(r(36.)).child(pop)).with_priority(35));
@@ -535,7 +539,8 @@ pub fn render(
 
     let creating = ui_state.creating;
     if creating {
-        prov_list = prov_list.child(render_new_provider(ui_state, ui_state.new_ready(), t, cx));
+        let ready = ui_state.new_ready(cx);
+        prov_list = prov_list.child(render_new_provider(ui_state, ready, t, window, cx));
     }
 
     for (i, v) in shown.iter().enumerate() {
@@ -610,7 +615,7 @@ pub fn render(
         item = item.child(head);
 
         if expanded {
-            item = item.child(render_provider_body(v, search_status, ui_state, t, cx));
+            item = item.child(render_provider_body(v, search_status, ui_state, t, window, cx));
         }
 
         prov_list = prov_list.child(item);
@@ -659,26 +664,95 @@ pub fn render(
         .into_any_element()
 }
 
+pub struct ModelOption {
+    pub pid: String,
+    /// Empty only for the note that a model name has to be typed.
+    pub model: String,
+    pub text: String,
+}
+
+pub struct ModelGroup {
+    pub label: String,
+    pub options: Vec<ModelOption>,
+}
+
+/// The model picker's groups for `typed` (`ModelPicker.svelte` `groups`): each provider's matching models, then
+/// "Use âtypedâ with" every ready provider that does not list it.
+pub fn model_groups(current: &ProviderView, views: &[ProviderView], current_model: &str, typed: &str) -> Vec<ModelGroup> {
+    let q = typed.to_lowercase();
+    let mut choices: Vec<&ProviderView> = vec![current];
+    choices.extend(views.iter().filter(|v| v.provider.id != current.provider.id && v.access.is_ready()));
+    let mut groups: Vec<ModelGroup> = choices
+        .iter()
+        .map(|v| {
+            let mut models = v.models();
+            if v.provider.id == current.provider.id && !current_model.is_empty() && !models.iter().any(|m| m == current_model) {
+                models.insert(0, current_model.to_string());
+            }
+            let matches: Vec<String> = if v.provider.name.to_lowercase().contains(&q) {
+                if models.is_empty() { vec![String::new()] } else { models }
+            } else {
+                models.into_iter().filter(|m| m.to_lowercase().contains(&q)).collect()
+            };
+            let options = matches
+                .into_iter()
+                .map(|m| ModelOption {
+                    pid: v.provider.id.clone(),
+                    text: if m.is_empty() { "Type the name of its model".to_string() } else { m.clone() },
+                    model: m,
+                })
+                .collect();
+            ModelGroup { label: v.provider.name.clone(), options }
+        })
+        .collect();
+    let free: Vec<ModelOption> = choices
+        .iter()
+        .filter(|v| {
+            !typed.is_empty()
+                && v.access.is_ready()
+                && !groups.iter().any(|g| g.options.iter().any(|o| o.pid == v.provider.id && o.model == typed))
+        })
+        .map(|v| ModelOption { pid: v.provider.id.clone(), model: typed.to_string(), text: v.provider.name.clone() })
+        .collect();
+    groups.push(ModelGroup { label: format!("Use â{typed}â with"), options: free });
+    groups.retain(|g| !g.options.is_empty());
+    groups
+}
+
+/// Where the highlight starts: the option named exactly as typed, else the model in use (`start`).
+pub fn model_start(groups: &[ModelGroup], current_pid: &str, current_model: &str, typed: &str, views: &[ProviderView]) -> usize {
+    let name_of = |pid: &str| views.iter().find(|v| v.provider.id == pid).map(|v| v.provider.name.as_str()).unwrap_or("");
+    groups
+        .iter()
+        .flat_map(|g| &g.options)
+        .position(|o| {
+            if typed.is_empty() {
+                o.pid == current_pid && o.model == current_model
+            } else {
+                o.text != name_of(&o.pid) && o.text.to_lowercase() == typed.to_lowercase()
+            }
+        })
+        .unwrap_or(0)
+}
+
 #[allow(clippy::too_many_arguments)]
 fn render_model_picker(
     job: JobKind,
     current: &ProviderView,
     views: &[ProviderView],
     current_model: &str,
-    query: &str,
+    query: &Entity<TextField>,
+    picked: Option<usize>,
+    ui_state: &ProvidersUiState,
     t: &Theme,
     window: &mut Window,
     cx: &mut Context<CustomizeDialog>,
 ) -> AnyElement {
-    let typed = query.trim();
-    let q = typed.to_ascii_lowercase();
-
-    let mut choices: Vec<&ProviderView> = vec![current];
-    for v in views {
-        if v.provider.id != current.provider.id && v.access.is_ready() {
-            choices.push(v);
-        }
-    }
+    query.update(cx, |f, cx| f.set_placeholder("Filter or type model…", cx));
+    let typed = query.read(cx).text().trim().to_string();
+    let groups = model_groups(current, views, current_model, &typed);
+    let count: usize = groups.iter().map(|g| g.options.len()).sum();
+    let active = picked.unwrap_or_else(|| model_start(&groups, &current.provider.id, current_model, &typed, views)).min(count.saturating_sub(1));
 
     let vh = f32::from(window.viewport_size().height);
     let list_max_h = (vh - 200.0).clamp(120.0, 280.0);
@@ -686,56 +760,30 @@ fn render_model_picker(
         .id("model-picker-list")
         .max_h(px(list_max_h))
         .overflow_y_scroll()
+        .track_scroll(&ui_state.picker_scroll)
         .on_scroll(|_, _, cx| cx.stop_propagation())
         .flex()
         .flex_col()
         .p(r(4.));
-    type Group = (String, String, Vec<(String, String)>);
-    let mut groups: Vec<Group> = Vec::new();
-    for v in &choices {
-        let mut models = v.models();
-        if v.provider.id == current.provider.id && !current_model.is_empty() && !models.iter().any(|m| m == current_model) {
-            models.insert(0, current_model.to_string());
-        }
-        let matches: Vec<String> = if q.is_empty() || v.provider.name.to_ascii_lowercase().contains(&q) {
-            models
-        } else {
-            models.into_iter().filter(|m| m.to_ascii_lowercase().contains(&q)).collect()
-        };
-        if !matches.is_empty() {
-            groups.push((v.provider.name.clone(), v.provider.id.clone(), matches.into_iter().map(|m| (m.clone(), m)).collect()));
-        }
-    }
-    if !typed.is_empty() {
-        let free: Vec<(String, String)> = choices
-            .iter()
-            .filter(|v| !groups.iter().any(|(_, pid, ms)| *pid == v.provider.id && ms.iter().any(|(m, _)| m == typed)))
-            .map(|v| (typed.to_string(), v.provider.name.clone()))
-            .collect();
-        if !free.is_empty() {
-            groups.push((format!("Use “{typed}” with"), String::new(), free));
-        }
-    }
-    for (label, group_pid, entries) in groups {
-        list = list.child(div().px(r(10.)).pt(r(8.)).pb(r(4.)).text_size(r(12.)).text_color(t.c.faint).child(label.clone()));
-        for (m, text) in entries {
-            let free_group = group_pid.is_empty();
-            let pid = if free_group {
-                choices.iter().find(|v| v.provider.name == text).map(|v| v.provider.id.clone()).unwrap_or_default()
-            } else {
-                group_pid.clone()
-            };
-            let is_cur = pid == current.provider.id && m == current_model;
-            let model_name = m.clone();
-            let opt_id = ElementId::Name(format!("mp-{}-{pid}-{m}", job.name()).into());
-            let (hov, on_hov) = ui::hover(&opt_id, window, cx);
+    let mut picks = Vec::with_capacity(count);
+    let mut rows = Vec::with_capacity(count);
+    let mut child = 0;
+    for group in groups {
+        list = list.child(div().px(r(10.)).pt(r(8.)).pb(r(4.)).text_size(r(12.)).text_color(t.c.faint).child(group.label));
+        child += 1;
+        for o in group.options {
+            let i = picks.len();
+            let is_cur = o.pid == current.provider.id && o.model == current_model;
+            let pick = if o.model.is_empty() { Pick::Nothing } else { Pick::Model { job, pid: o.pid.clone(), model: o.model.clone(), current: is_cur } };
+            let opt_id = ElementId::Name(format!("mp-{}-{}-{}", job.name(), o.pid, o.model).into());
             let bg = ui::color(
                 (opt_id.clone(), "bg"),
-                if hov || is_cur { t.c.riddle_wash } else { with_alpha(t.c.riddle_wash, 0.0) },
+                if i == active { t.c.riddle_wash } else { with_alpha(t.c.riddle_wash, 0.0) },
                 tokens::UI_FAST,
                 window,
                 cx,
             );
+            let on_pick = pick.clone();
             let mut opt = div()
                 .id(opt_id)
                 .flex()
@@ -747,56 +795,26 @@ fn render_model_picker(
                 .rounded(r(7.))
                 .bg(bg)
                 .text_size(r(13.))
-                .text_color(t.c.ink)
+                .text_color(if o.model.is_empty() { t.c.faint } else { t.c.ink })
                 .cursor(crate::cursors::hand())
-                .on_hover(on_hov)
+                .on_mouse_move(cx.listener(move |this, _, _, cx| this.highlight_option(i, cx)))
                 .on_mouse_down(
                     MouseButton::Left,
                     cx.listener(move |this, _, _, cx| {
                         cx.stop_propagation();
-                        this.providers_ui.open_picker = None;
-                        this.providers_ui.model_query.clear();
-                        if is_cur || pid.is_empty() {
-                            cx.notify();
-                            return;
-                        }
-                        let pid = pid.clone();
-                        let model_name = model_name.clone();
-                        Models::cloned(cx).settings.update(cx, |st, cx| {
-                            st.update(
-                                move |s| match job {
-                                    JobKind::Read => {
-                                        s.read_provider = pid;
-                                        s.read_model = model_name;
-                                    }
-                                    JobKind::Chat => {
-                                        s.chat_provider = pid;
-                                        s.chat_model = model_name;
-                                    }
-                                    JobKind::Draw => {
-                                        s.draw_provider = pid;
-                                        s.draw_model = model_name;
-                                    }
-                                },
-                                cx,
-                            );
-                        });
-                        cx.notify();
+                        this.pick(&on_pick, cx);
                     }),
                 )
-                .child(div().overflow_hidden().whitespace_nowrap().text_ellipsis().child(text));
+                .child(div().overflow_hidden().whitespace_nowrap().text_ellipsis().child(o.text));
             if is_cur {
                 opt = opt.child(icon_with_stroke(Icon::Check, r(14.), Stroke::W16).text_color(t.c.graphite));
             }
             list = list.child(opt);
+            picks.push(pick);
+            rows.push(child);
+            child += 1;
         }
     }
-
-    let search_text = if query.is_empty() {
-        div().text_color(with_alpha(t.c.faint, 0.8)).child("Filter or type model…")
-    } else {
-        div().text_color(t.c.ink).child(query.to_string())
-    };
 
     let card = div()
         .id("model-picker-card")
@@ -810,26 +828,31 @@ fn render_model_picker(
         .shadow(ui::shadows(&t.shadow.lift))
         .flex()
         .flex_col()
+        .capture_key_down(cx.listener(move |this, e, _, cx| this.picker_key(e, &picks, &rows, active, cx)))
         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
         .on_scroll(|_, _, cx| cx.stop_propagation())
-        .child(
-            div()
-                .flex()
-                .items_center()
-                .gap(r(8.))
-                .h(r(38.))
-                .px(r(12.))
-                .border_b_1()
-                .border_color(t.c.rule)
-                .text_size(r(13.))
-                .child(icon_with_stroke(Icon::Search, r(14.), Stroke::W15).text_color(t.c.faint))
-                .child(search_text),
-        )
+        .child(search_line(query, t))
         .child(list);
 
     deferred(div().absolute().right_0().top(r(38.)).child(card))
         .with_priority(40)
         .into_any_element()
+}
+
+/// The filter line at the top of a picker.
+pub fn search_line(query: &Entity<TextField>, t: &Theme) -> Div {
+    div()
+        .flex()
+        .items_center()
+        .gap(r(8.))
+        .h(r(38.))
+        .px(r(12.))
+        .border_b_1()
+        .border_color(t.c.rule)
+        .text_size(r(13.))
+        .text_color(t.c.ink)
+        .child(icon_with_stroke(Icon::Search, r(14.), Stroke::W15).text_color(t.c.faint))
+        .child(div().flex_1().min_w_0().child(query.clone()))
 }
 
 fn render_thinking_picker(
@@ -955,6 +978,7 @@ fn host_of(address: &str) -> String {
 }
 
 /// The API-key input with its Save button, error line, and the system-key note.
+#[allow(clippy::too_many_arguments)]
 pub fn key_field(
     target: KeyTarget,
     saved: bool,
@@ -962,11 +986,11 @@ pub fn key_field(
     env_var: Option<&str>,
     ui_state: &ProvidersUiState,
     t: &Theme,
+    window: &mut Window,
     cx: &mut Context<CustomizeDialog>,
 ) -> Div {
     let id = FieldId::Key(target.clone());
-    let state = ui_state.fields.get(&id);
-    let draft = state.map(|f| f.text().to_string()).unwrap_or_default();
+    let draft = ui_state.fields.text(&id, cx).unwrap_or_default();
     let can_save = !draft.trim().is_empty();
     let save_target = target.clone();
     let mut save = solid_button(SharedString::from(format!("{id:?}-save")), "Save", can_save, t);
@@ -977,20 +1001,9 @@ pub fn key_field(
         Some(h) => format!("API key  {h}"),
         None => "API key".to_string(),
     };
-    let mut out = div().flex().flex_col().child(field_input(
-        FieldView {
-            id: id.clone(),
-            label: &label,
-            placeholder: if saved { "Paste a new key to replace it" } else { "Paste a key" },
-            shown: draft,
-            masked: true,
-            focused: ui_state.active_field.as_ref() == Some(&id),
-            error: state.and_then(|f| f.error.as_deref()),
-        },
-        Some(save.into_any_element()),
-        t,
-        cx,
-    ));
+    let placeholder = if saved { "Paste a new key to replace it" } else { "Paste a key" };
+    let view = FieldView { id, label: &label, placeholder, initial: String::new(), error: None };
+    let mut out = div().flex().flex_col().child(field_input(view, &ui_state.fields, Some(save.into_any_element()), t, window, cx));
     if let Some(var) = env_var {
         out = out.child(help_line(format!("Using the one in {var}. A key saved here is used instead."), t));
     }
@@ -1002,29 +1015,15 @@ fn render_provider_body(
     search_status: Option<&SearchStatus>,
     ui_state: &ProvidersUiState,
     t: &Theme,
+    window: &mut Window,
     cx: &mut Context<CustomizeDialog>,
 ) -> Div {
     use duragon_core::model::ProviderKind as K;
     let p = &v.provider;
     let pid = p.id.clone();
     let key_target = KeyTarget::Provider(pid.clone());
-    let text_field = |id: FieldId, label: &str, committed: String, error: Option<String>, after: Option<AnyElement>, cx: &mut Context<CustomizeDialog>| {
-        let state = ui_state.fields.get(&id);
-        let shown = state.and_then(|f| f.draft.clone()).unwrap_or(committed);
-        field_input(
-            FieldView {
-                focused: ui_state.active_field.as_ref() == Some(&id),
-                id,
-                label,
-                placeholder: "",
-                shown,
-                masked: false,
-                error: error.as_deref(),
-            },
-            after,
-            t,
-            cx,
-        )
+    let text_field = |id: FieldId, label: &str, committed: String, error: Option<String>, after: Option<AnyElement>, window: &mut Window, cx: &mut Context<CustomizeDialog>| {
+        field_input(FieldView { id, label, placeholder: "", initial: committed, error }, &ui_state.fields, after, t, window, cx)
     };
     let env_var = match &v.access {
         Access::System(var) => var.as_deref(),
@@ -1035,7 +1034,7 @@ fn render_provider_body(
 
     let mut body = div().px(r(16.)).pt(r(2.)).pb(r(16.)).flex().flex_col();
     if http {
-        body = body.child(key_field(key_target.clone(), v.saved, None, env_var, ui_state, t, cx));
+        body = body.child(key_field(key_target.clone(), v.saved, None, env_var, ui_state, t, window, cx));
         if changing || p.base_url.is_none() {
             body = body.child(div().pt(r(14.)).child(text_field(
                 FieldId::Address(pid.clone()),
@@ -1043,16 +1042,18 @@ fn render_provider_body(
                 p.base_url.clone().unwrap_or_default(),
                 None,
                 None,
+                window,
                 cx,
             )));
         }
     } else if p.kind.is_local_server() {
         let check_pid = pid.clone();
         let check = solid_button(SharedString::from(format!("prov-check-{pid}")), "Check", true, t)
-            .on_click(cx.listener(move |this, _, _, cx| {
+            .on_click(cx.listener(move |this, _, window, cx| {
+                this.commit_field(FieldId::Address(check_pid.clone()), cx);
+                this.blur_fields(window, cx);
                 let pid = check_pid.clone();
                 Models::cloned(cx).settings.update(cx, |st, cx| st.check_servers(Some(pid), cx));
-                this.blur_fields(cx);
             }))
             .into_any_element();
         let error = match &v.access {
@@ -1065,6 +1066,7 @@ fn render_provider_body(
             p.base_url.clone().unwrap_or_default(),
             error,
             Some(check),
+            window,
             cx,
         ));
         let tip = match pid.as_str() {
@@ -1076,7 +1078,7 @@ fn render_provider_body(
         let web = if search_status.is_some_and(|s| s.available) {
             "Uses your web search engine when Web is on."
         } else {
-            "It can’t search the web."
+            "It canât search the web."
         };
         body = body.child(help_line(format!("{tip} {web}"), t));
         if p.kind == K::Local {
@@ -1087,6 +1089,7 @@ fn render_provider_body(
                 None,
                 ui_state,
                 t,
+                window,
                 cx,
             )));
         }
@@ -1097,6 +1100,7 @@ fn render_provider_body(
             p.command.clone().unwrap_or_default(),
             None,
             None,
+            window,
             cx,
         )));
         if p.kind != K::ClaudeCli {
@@ -1106,6 +1110,7 @@ fn render_provider_body(
                 p.args.join(" "),
                 None,
                 None,
+                window,
                 cx,
             )));
         }
@@ -1131,7 +1136,7 @@ fn render_provider_body(
             );
             if !changing {
                 let change_pid = pid.clone();
-                to = to.child(div().text_color(t.c.faint).child("·")).child(
+                to = to.child(div().text_color(t.c.faint).child("Â·")).child(
                     quiet_button(SharedString::from(format!("prov-change-{pid}")), "Change", false, t).on_click(cx.listener(
                         move |this, _, window, cx| {
                             this.providers_ui.changing_address.insert(change_pid.clone());
@@ -1169,26 +1174,13 @@ fn render_provider_body(
     body
 }
 
-fn render_new_provider(ui_state: &ProvidersUiState, ready: bool, t: &Theme, cx: &mut Context<CustomizeDialog>) -> Div {
+fn render_new_provider(ui_state: &ProvidersUiState, ready: bool, t: &Theme, window: &mut Window, cx: &mut Context<CustomizeDialog>) -> Div {
     use super::fields::NewField;
     let kind = ui_state.new_kind.unwrap_or(ProviderKind::OpenAi);
     let http = super::new_needs_address(kind);
-    let field = |f: NewField, label: &str, placeholder: &str, cx: &mut Context<CustomizeDialog>| {
-        let id = FieldId::New(f);
-        field_input(
-            FieldView {
-                focused: ui_state.active_field.as_ref() == Some(&id),
-                shown: ui_state.fields.get(&id).map(|s| s.text().to_string()).unwrap_or_default(),
-                id,
-                label,
-                placeholder,
-                masked: false,
-                error: None,
-            },
-            None,
-            t,
-            cx,
-        )
+    let field = |f: NewField, label: &str, placeholder: &str, window: &mut Window, cx: &mut Context<CustomizeDialog>| {
+        let view = FieldView { id: FieldId::New(f), label, placeholder, initial: String::new(), error: None };
+        field_input(view, &ui_state.fields, None, t, window, cx)
     };
     let mut pills = div().flex().flex_wrap().gap(r(6.));
     for (k, name) in [
@@ -1247,18 +1239,18 @@ fn render_new_provider(ui_state: &ProvidersUiState, ready: bool, t: &Theme, cx: 
             ProviderKind::Local => "http://localhost:1234/v1",
             _ => "https://api.example.com",
         };
-        form = form.child(two(field(NewField::Name, "Name", name_ph, cx), field(NewField::Address, "Address", addr_ph, cx)));
+        form = form.child(two(field(NewField::Name, "Name", name_ph, window, cx), field(NewField::Address, "Address", addr_ph, window, cx)));
         if kind == ProviderKind::Local {
-            form = form.child(help_line("It speaks OpenAI’s API, and lists its own models.", t));
+            form = form.child(help_line("It speaks OpenAIâs API, and lists its own models.", t));
         } else {
-            form = form.child(field(NewField::Models, "Models  Optional, separated by commas", "llama-3.3-70b-versatile, openai/gpt-oss-120b", cx));
+            form = form.child(field(NewField::Models, "Models  Optional, separated by commas", "llama-3.3-70b-versatile, openai/gpt-oss-120b", window, cx));
         }
     } else {
         form = form
-            .child(two(field(NewField::Name, "Name", name_ph, cx), field(NewField::Command, "Command", "my-agent", cx)))
+            .child(two(field(NewField::Name, "Name", name_ph, window, cx), field(NewField::Command, "Command", "my-agent", window, cx)))
             .child(two(
-                field(NewField::Options, "Options", "acp", cx),
-                field(NewField::Models, "Models  Optional, separated by commas", "llama-3.3-70b-versatile", cx),
+                field(NewField::Options, "Options", "acp", window, cx),
+                field(NewField::Models, "Models  Optional, separated by commas", "llama-3.3-70b-versatile", window, cx),
             ));
     }
     let mut add = solid_button("new-provider-add".into(), "Add provider", ready, t);
@@ -1415,7 +1407,7 @@ fn render_web_search(
         let key_text = match eng_status {
             Some(e) if e.has_stored_key => e.masked_key.clone().unwrap_or_else(|| "Key saved".into()),
             Some(e) if e.has_env_key => "Key from your system".into(),
-            Some(e) if e.error.is_some() => "Key can’t be read".into(),
+            Some(e) if e.error.is_some() => "Key canât be read".into(),
             _ => "Not set".into(),
         };
 
@@ -1492,7 +1484,7 @@ fn render_web_search(
                     .pb(r(16.))
                     .flex()
                     .flex_col()
-                    .child(key_field(target, saved, None, env, ui_state, t, cx))
+                    .child(key_field(target, saved, None, env, ui_state, t, window, cx))
                     .child(foot),
             );
         }

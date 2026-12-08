@@ -8,6 +8,12 @@ use gpui_kit::{
     point, px, Modifiers, MouseButton, MouseDownEvent, MouseUpEvent, PlatformInput,
 };
 
+/// Focus and blur only reach listeners in an active window, as on a desktop.
+fn activate(h: &mut Harness) {
+    h.cx.update_window(h.window, |_, w, _| w.activate_window()).expect("activate");
+    h.settle();
+}
+
 fn open_page(h: &mut Harness, page: CustomizePage) {
     h.cx.update_window(h.window, |_, window, cx| {
         Models::cloned(cx)
@@ -71,6 +77,7 @@ fn escape_after_a_rebind_conflict_clears_the_error_too() {
         cust.update(cx, |c, cx| c.begin_rebind(AppAction::FindNote, window, cx));
     })
     .expect("begin");
+    h.draw();
     h.keys("ctrl-n");
     assert!(h.cx.update(|cx| ws.read(cx).customize.read(cx).rebind_error().is_some()));
     h.keys("escape");
@@ -109,18 +116,19 @@ fn a_key_the_core_refuses_stays_typed_with_the_reason_inline_and_no_toast() {
         let cust = ws.read(cx).customize.clone();
         cust.update(cx, |c, cx| {
             c.focus_field(id.clone(), window, cx);
+            let input = c.providers_ui.fields.input(&id).expect("field");
+            input.update(cx, |f, cx| f.set_text("sk-secret", cx));
         });
     })
     .expect("focus");
-    h.type_text("sk-secret");
     h.cx.update(|cx| {
         let cust = ws.read(cx).customize.clone();
         cust.update(cx, |c, cx| c.submit_key(target.clone(), cx));
     });
     h.settle();
     let (draft, error) = h.cx.update(|cx| {
-        let f = &ws.read(cx).customize.read(cx).providers_ui.fields[&id];
-        (f.draft.clone(), f.error.clone())
+        let c = ws.read(cx).customize.read(cx);
+        (c.field_text(&id, cx), c.providers_ui.fields.error(&id))
     });
     assert_eq!(draft.as_deref(), Some("sk-secret"), "the typed key must stay");
     assert!(error.expect("inline error").starts_with("The key wasn’t saved:"));
@@ -135,23 +143,28 @@ fn a_saved_key_clears_the_draft_and_shows_as_stored() {
     let target = KeyTarget::Provider("openai".into());
     let id = FieldId::Key(target.clone());
     h.cx.update_window(h.window, |_, window, cx| {
-        ws.read(cx).customize.clone().update(cx, |c, cx| c.focus_field(id.clone(), window, cx));
+        ws.read(cx).customize.clone().update(cx, |c, cx| {
+            c.providers_ui.pinned_providers.insert("openai".into());
+            c.providers_ui.expanded_providers.insert("openai".into());
+            c.focus_field(id.clone(), window, cx);
+        });
     })
     .expect("focus");
+    h.draw();
     h.type_text("sk-abcdef123456");
     h.keys("enter");
     h.settle();
     let (draft, stored) = h.cx.update(|cx| {
-        let f = &ws.read(cx).customize.read(cx).providers_ui.fields[&id];
+        let draft = ws.read(cx).customize.read(cx).field_text(&id, cx);
         let stored = Models::get(cx)
             .settings
             .read(cx)
             .credential_statuses()
             .iter()
             .any(|c| c.provider_id == "openai" && c.has_stored_key);
-        (f.draft.clone(), stored)
+        (draft, stored)
     });
-    assert_eq!(draft, None);
+    assert_eq!(draft.as_deref(), Some(""), "a stored key leaves the field empty");
     assert!(stored, "the key must show as saved after the lane finishes");
 }
 
@@ -162,12 +175,20 @@ fn keys_typed_into_a_field_stop_when_the_page_changes() {
     open_page(&mut h, CustomizePage::Providers);
     let id = FieldId::Key(KeyTarget::Provider("openai".into()));
     h.cx.update_window(h.window, |_, window, cx| {
-        ws.read(cx).customize.clone().update(cx, |c, cx| c.focus_field(id.clone(), window, cx));
+        ws.read(cx).customize.clone().update(cx, |c, cx| {
+            c.providers_ui.pinned_providers.insert("openai".into());
+            c.providers_ui.expanded_providers.insert("openai".into());
+            c.focus_field(id.clone(), window, cx);
+        });
     })
     .expect("focus");
+    h.draw();
+    h.type_text("a");
     open_page(&mut h, CustomizePage::General);
-    let active = h.cx.update(|cx| ws.read(cx).customize.read(cx).providers_ui.active_field.clone());
-    assert_eq!(active, None);
+    h.draw();
+    h.type_text("zz");
+    let text = h.cx.update(|cx| ws.read(cx).customize.read(cx).field_text(&id, cx));
+    assert_eq!(text.as_deref(), Some("a"), "the hidden key field must not take keys");
 }
 
 #[test]
@@ -185,14 +206,18 @@ fn opening_providers_probes_the_local_servers() {
 #[test]
 fn about_you_saves_when_it_loses_focus_and_the_draft_goes_once_stored() {
     let mut h = launch(Fixture::default());
+    activate(&mut h);
     let ws = h.workspace.clone().expect("workspace");
     open_page(&mut h, CustomizePage::About);
     h.cx.update_window(h.window, |_, window, cx| {
         ws.read(cx).customize.clone().update(cx, |c, cx| c.focus_about(window, cx));
     })
     .expect("focus");
+    h.draw();
     h.type_text("I study moss");
-    h.cx.update(|cx| ws.read(cx).customize.clone().update(cx, |c, cx| c.blur_fields(cx)));
+    h.cx.update_window(h.window, |_, window, cx| ws.read(cx).customize.clone().update(cx, |c, cx| c.blur_fields(window, cx)))
+        .expect("blur");
+    h.draw();
     h.settle();
     assert_eq!(h.db().get_settings().unwrap().about_you, "I study moss");
 }
@@ -212,12 +237,13 @@ fn something_else_adds_a_provider_from_the_form() {
         ws.read(cx).customize.clone().update(cx, |c, cx| c.begin_new_provider(window, cx));
     })
     .expect("begin");
-    assert!(!h.cx.update(|cx| ws.read(cx).customize.read(cx).new_provider_ready()));
+    assert!(!h.cx.update(|cx| ws.read(cx).customize.read(cx).new_provider_ready(cx)));
     h.type_text("Groq");
     h.cx.update_window(h.window, |_, window, cx| {
         ws.read(cx).customize.clone().update(cx, |c, cx| c.focus_field(FieldId::New(NewField::Address), window, cx));
     })
     .expect("focus address");
+    h.draw();
     h.type_text("https://api.groq.com/openai/v1");
     h.keys("enter");
     h.settle();
