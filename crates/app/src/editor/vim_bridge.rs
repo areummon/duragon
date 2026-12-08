@@ -69,6 +69,11 @@ impl NoteEditor {
         cx.try_global::<Models>().is_some_and(|m| m.settings.read(cx).value().vim_mode)
     }
 
+    /// Whether an IME composition is underway; Escape then belongs to the IME (`App.svelte`: `!e.isComposing`).
+    pub fn is_composing(&self) -> bool {
+        self.marked_range.is_some()
+    }
+
     pub fn vim_mode(&self) -> VimMode {
         self.vim.mode
     }

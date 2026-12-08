@@ -170,6 +170,10 @@ impl Workspace {
 
     /// Bubble-phase Escape: stops hands-free/hold voice, then cancels active inline menus/toolbar/drag/popovers/confirmations/rebinding before popping `Layers`.
     pub fn handle_escape(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let composing = Models::get(cx).session.read(cx).scope().and_then(|s| s.editor.clone()).is_some_and(|e| e.read(cx).is_composing());
+        if composing {
+            return false;
+        }
         let stopped_voice = Models::cloned(cx).voice.update(cx, |v, cx| v.on_escape(window, cx));
         // The toolbar and inline menus sit below any modal, so a modal on top closes first.
         if Models::get(cx).layers.read(cx).top_modal().is_none() {

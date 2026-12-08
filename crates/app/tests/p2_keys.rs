@@ -364,3 +364,24 @@ fn escape_in_vim_insert_with_an_open_slash_menu_keeps_insert_mode() {
     assert!(!h.cx.update(|cx| ed.read(cx).inline_menu().is_open()), "Escape closes the menu");
     assert_eq!(h.cx.update(|cx| ed.read(cx).vim_mode()), VimMode::Insert, "and leaves Insert mode alone");
 }
+
+#[test]
+fn escape_during_ime_composition_leaves_layers_alone() {
+    use gpui_kit::EntityInputHandler;
+    let mut h = one_note(&["Alpha"]);
+    focus_editor(&mut h);
+    h.cx.update_window(h.window, |_, window, cx| {
+        Models::cloned(cx).layers.update(cx, |l, cx| l.open(Layer::Modal(Modal::Trash), window, cx));
+    })
+    .expect("open trash");
+    let ed = editor(&mut h);
+    h.cx.update_window(h.window, |_, window, cx| {
+        ed.update(cx, |e, cx| e.replace_and_mark_text_in_range(None, "ni", None, window, cx));
+    })
+    .expect("compose");
+    assert!(h.cx.update(|cx| ed.read(cx).is_composing()));
+    let ws = h.workspace.clone().expect("workspace");
+    let closed = h.cx.update_window(h.window, |_, window, cx| ws.update(cx, |w, cx| w.handle_escape(window, cx))).expect("esc");
+    assert!(!closed);
+    assert!(h.snapshot().layers.iter().any(|l| l == "modal:trash"), "Escape belongs to the IME while composing");
+}

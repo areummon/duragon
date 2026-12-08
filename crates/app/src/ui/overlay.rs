@@ -272,3 +272,30 @@ pub fn toast_with_action(
     }
     Some(body.visual((id, "visual"), v))
 }
+
+/// What a `title` attribute shows on hover: a small paper card in the symbol tip's style.
+struct TitleTip(SharedString);
+
+impl Render for TitleTip {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let t = theme_of(cx);
+        div()
+            .px(r(8.))
+            .py(r(4.))
+            .rounded(r(6.))
+            .bg(t.c.paper)
+            .border_1()
+            .border_color(t.c.rule)
+            .shadow(shadows(&t.shadow.lift))
+            .text_color(t.c.ink)
+            .text_size(r(12.5))
+            .line_height(relative(1.4))
+            .child(self.0.clone())
+    }
+}
+
+/// A builder for `.tooltip(...)` that stands in for the browser's `title` hover text.
+pub fn title_tip(text: impl Into<SharedString>) -> impl Fn(&mut Window, &mut App) -> AnyView + 'static {
+    let text: SharedString = text.into();
+    move |_, cx| cx.new(|_| TitleTip(text.clone())).into()
+}

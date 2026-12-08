@@ -98,11 +98,37 @@ pub struct RenderedDrawing {
     pub rgba: Arc<[u8]>,
 }
 
+/// Instrument Sans and Newsreader lack arrows, math operators and non-Latin scripts. WebKit let fontconfig pick a
+/// face per missing glyph; usvg only looks inside its own database, so the faces fontconfig would pick are added to it.
+#[cfg(target_os = "linux")]
+fn load_symbol_fallbacks(db: &mut resvg::usvg::fontdb::Database) {
+    const COVERAGE: &[&str] = &["2190-21ff", "2200-22ff", "2000-206f", "25a0-25ff", "4e00-9fff"];
+    let mut loaded = std::collections::HashSet::new();
+    for charset in COVERAGE {
+        let Ok(out) = std::process::Command::new("fc-match")
+            .args(["--format=%{file}", &format!("sans-serif:charset={charset}")])
+            .output()
+        else {
+            return;
+        };
+        let file = String::from_utf8_lossy(&out.stdout).trim().to_string();
+        if out.status.success() && !file.is_empty() && loaded.insert(file.clone()) {
+            let _ = db.load_font_file(&file);
+        }
+    }
+}
+
+#[cfg(not(target_os = "linux"))]
+fn load_symbol_fallbacks(db: &mut resvg::usvg::fontdb::Database) {
+    db.load_system_fonts();
+}
+
 static FONT_DB: LazyLock<Arc<resvg::usvg::fontdb::Database>> = LazyLock::new(|| {
     let mut db = resvg::usvg::fontdb::Database::new();
     for bytes in fonts::FILES {
         db.load_font_data(bytes.to_vec());
     }
+    load_symbol_fallbacks(&mut db);
     db.set_serif_family(fonts::SERIF);
     db.set_sans_serif_family(fonts::SANS);
     db.set_monospace_family(fonts::mono());
@@ -1245,5 +1271,21 @@ mod tests {
         // Step 1 hides step 2 so pixel output differs from step 2.
         let r_step1 = render_drawing(SAMPLE_SVG, &light, Some(1)).expect("step 1 render");
         assert_ne!(r_step1.rgba.as_ref(), r_light.rgba.as_ref(), "step 1 and step 2 must differ");
+    }
+
+    fn lettered(glyph: &str) -> Vec<u8> {
+        let svg = format!(
+            r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 80 30"><text x="4" y="22" font-size="20" fill="#000000" style="font-family:var(--font-sans)">{glyph}</text></svg>"##
+        );
+        let light = Theme::resolve(&ThemeInputs { appearance: Appearance::Light, ..Default::default() }, false);
+        render_drawing(&svg, &light, None).expect("render").rgba.to_vec()
+    }
+
+    #[test]
+    fn symbols_missing_from_the_bundled_fonts_fall_back_instead_of_rendering_tofu() {
+        let tofu = lettered("\u{e000}");
+        for glyph in ["\u{2192}", "\u{2260}", "\u{2022}"] {
+            assert_ne!(lettered(glyph), tofu, "{glyph} must draw a real glyph, not the missing-glyph box");
+        }
     }
 }
