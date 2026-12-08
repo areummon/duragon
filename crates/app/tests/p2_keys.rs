@@ -190,3 +190,177 @@ fn keymap_matches_after_rebinding_and_reset() {
         });
     });
 }
+
+fn enable_vim(h: &mut Harness) {
+    let settings = h.cx.update(|cx| Models::get(cx).settings.clone());
+    h.cx.update(|cx| settings.update(cx, |s, cx| s.update(|v| v.vim_mode = true, cx)));
+    focus_editor(h);
+}
+
+fn head(h: &mut Harness) -> u32 {
+    let ed = editor(h);
+    h.cx.update(|cx| {
+        let e = ed.read(cx);
+        e.state().selection.head(&e.state().doc).get()
+    })
+}
+
+fn body_start(h: &mut Harness) -> u32 {
+    let ed = editor(h);
+    h.cx.update(|cx| ed.read(cx).state().doc.children()[0].size() + 1)
+}
+
+fn put_cursor(h: &mut Harness, pos: u32) {
+    let ed = editor(h);
+    h.cx.update(|cx| {
+        ed.update(cx, |e, cx| {
+            let mut tr = e.state().tr(Origin::Command, e.now_ms());
+            tr.set_selection(Selection::cursor(Pos::new(pos)));
+            e.dispatch(tr, cx);
+        });
+    });
+}
+
+fn find_bar(h: &mut Harness) -> Entity<duragon_app::editor::find_bar::FindBar> {
+    let ws = h.workspace.clone().expect("workspace");
+    h.cx.update(|cx| ws.read(cx).find_bar.clone())
+}
+
+fn open_find_layer(h: &mut Harness) {
+    h.cx.update_window(h.window, |_, window, cx| {
+        Models::cloned(cx).layers.update(cx, |l, cx| l.open(Layer::FindBar, window, cx));
+    })
+    .expect("open find");
+    h.settle();
+    h.draw();
+}
+
+fn find_query(h: &mut Harness) -> (String, usize) {
+    let ed = editor(h);
+    h.cx.update(|cx| {
+        let f = ed.read(cx).find_state();
+        (f.query.clone(), f.matches.len())
+    })
+}
+
+#[test]
+fn vim_n_moves_the_caret_onto_the_next_match() {
+    let mut h = one_note(&["cat dog cat bird cat"]);
+    enable_vim(&mut h);
+    let base = body_start(&mut h);
+    put_cursor(&mut h, base);
+    let ed = editor(&mut h);
+    h.cx.update(|cx| ed.update(cx, |e, cx| e.set_find_query("cat", cx)));
+    h.keys("n");
+    assert_eq!(head(&mut h), base + 8, "n lands on the second cat");
+    h.keys("n");
+    assert_eq!(head(&mut h), base + 17, "and the third");
+    h.keys("shift-n");
+    assert_eq!(head(&mut h), base + 8, "N goes back");
+}
+
+#[test]
+fn find_scrolls_an_offscreen_match_into_view() {
+    let filler: Vec<String> = (0..60).map(|i| format!("Filler paragraph number {i} with a few words in it.")).collect();
+    let mut paragraphs: Vec<&str> = filler.iter().map(String::as_str).collect();
+    paragraphs.push("the needle is down here");
+    let mut h = one_note(&paragraphs);
+    focus_editor(&mut h);
+    let ws = h.workspace.clone().expect("workspace");
+    let scroll = |h: &mut Harness| h.cx.update(|cx| ws.read(cx).page.read(cx).scroll_y());
+    assert!(scroll(&mut h) < 1.0);
+    open_find_layer(&mut h);
+    let ed = editor(&mut h);
+    h.cx.update(|cx| ed.update(cx, |e, cx| e.set_find_query("needle", cx)));
+    for _ in 0..4 {
+        h.draw();
+        h.advance(std::time::Duration::from_millis(50));
+    }
+    assert!(scroll(&mut h) > 500.0, "the match at the bottom was scrolled to, got {}", scroll(&mut h));
+}
+
+#[test]
+fn find_bar_closes_when_the_note_changes() {
+    let mut h = launch(Fixture {
+        notes: vec![("One".into(), doc("One", &["alpha"])), ("Two".into(), doc("Two", &["beta"]))],
+        replace_default_note: true,
+        ..Fixture::default()
+    });
+    focus_editor(&mut h);
+    open_find_layer(&mut h);
+    assert!(h.snapshot().layers.iter().any(|l| l == "find-bar"));
+    let other = h.snapshot().notes.iter().find(|n| Some(n.title.as_str()) != h.snapshot().open_note_title.as_deref()).map(|n| n.id.clone()).expect("other note");
+    h.cx.update(|cx| Models::get(cx).session.clone().update(cx, |s, cx| s.open_note(other, cx)));
+    h.settle();
+    h.draw();
+    h.settle();
+    assert!(!h.snapshot().layers.iter().any(|l| l == "find-bar"), "find belongs to one note");
+}
+
+#[test]
+fn vim_enter_in_find_keeps_highlights_until_escape() {
+    let mut h = one_note(&["cat dog cat"]);
+    enable_vim(&mut h);
+    let base = body_start(&mut h);
+    put_cursor(&mut h, base);
+    open_find_layer(&mut h);
+    let bar = find_bar(&mut h);
+    h.cx.update(|cx| bar.update(cx, |b, cx| b.set_query("cat", cx)));
+    h.keys("enter");
+    h.settle();
+    assert!(!h.snapshot().layers.iter().any(|l| l == "find-bar"), "Enter closes the bar");
+    assert_eq!(find_query(&mut h), ("cat".to_string(), 2), "and keeps the matches highlighted");
+    assert!(editor_focused(&mut h));
+    h.keys("escape");
+    assert_eq!(find_query(&mut h).0, "", "Escape in Normal mode clears them");
+}
+
+#[test]
+fn vim_slash_clears_and_refocuses_an_open_find_bar() {
+    let mut h = one_note(&["cat dog cat"]);
+    enable_vim(&mut h);
+    open_find_layer(&mut h);
+    let bar = find_bar(&mut h);
+    h.cx.update(|cx| bar.update(cx, |b, cx| b.set_query("cat", cx)));
+    focus_editor(&mut h);
+    h.keys("/");
+    h.settle();
+    h.draw();
+    assert_eq!(h.cx.update(|cx| bar.read(cx).query().to_string()), "", "/ starts a fresh search");
+    assert_eq!(find_query(&mut h).0, "");
+    let focused = h.cx.update_window(h.window, |_, window, cx| bar.read(cx).focus_handle(cx).is_focused(window)).expect("window");
+    assert!(focused, "the find input has focus again");
+}
+
+#[test]
+fn turning_vim_on_resets_to_normal_mode() {
+    use duragon_editor::vim::VimMode;
+    let mut h = one_note(&["alpha"]);
+    let settings = h.cx.update(|cx| Models::get(cx).settings.clone());
+    h.cx.update(|cx| settings.update(cx, |s, cx| s.update(|v| v.vim_mode = true, cx)));
+    focus_editor(&mut h);
+    h.keys("i");
+    let ed = editor(&mut h);
+    assert_eq!(h.cx.update(|cx| ed.read(cx).vim_mode()), VimMode::Insert);
+    h.cx.update(|cx| settings.update(cx, |s, cx| s.update(|v| v.vim_mode = false, cx)));
+    h.cx.update(|cx| settings.update(cx, |s, cx| s.update(|v| v.vim_mode = true, cx)));
+    h.settle();
+    assert_eq!(h.cx.update(|cx| ed.read(cx).vim_mode()), VimMode::Normal);
+}
+
+#[test]
+fn escape_in_vim_insert_with_an_open_slash_menu_keeps_insert_mode() {
+    use duragon_editor::vim::VimMode;
+    let mut h = one_note(&[""]);
+    enable_vim(&mut h);
+    let base = body_start(&mut h);
+    put_cursor(&mut h, base);
+    h.keys("i");
+    h.type_text("/");
+    h.draw();
+    let ed = editor(&mut h);
+    assert!(h.cx.update(|cx| ed.read(cx).inline_menu().is_open()), "slash menu is open");
+    h.keys("escape");
+    assert!(!h.cx.update(|cx| ed.read(cx).inline_menu().is_open()), "Escape closes the menu");
+    assert_eq!(h.cx.update(|cx| ed.read(cx).vim_mode()), VimMode::Insert, "and leaves Insert mode alone");
+}

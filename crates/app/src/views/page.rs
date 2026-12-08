@@ -8,6 +8,9 @@ use std::rc::Rc;
 use gpui_kit::*;
 
 const MARGIN_BOTTOM_PAD: f32 = 64.0;
+/// A find match inside `[80, viewport - 40]` is left where it is (`find.svelte.ts` `scrollCurrentIntoView`).
+const FIND_TOP_MARGIN: f32 = 80.0;
+const FIND_BOTTOM_MARGIN: f32 = 40.0;
 
 use crate::motion::{tokens, transition_visual, Visual};
 use crate::state::layout::{PAGE_WIDTH_DEFAULT, PAGE_WIDTH_MAX, PAGE_WIDTH_MIN};
@@ -392,12 +395,18 @@ impl Render for Page {
                 self.scroll.set_offset(point(px(0.), px(-effective_scroll_y)));
             }
             // Scroll caret into view when typing or navigating outside the viewport.
-            if let Some(caret_b) = editor.read(cx).take_caret_scroll_bounds() {
+            if let Some(request) = editor.read(cx).take_scroll_request() {
                 let top_margin = 72.0;
                 let bottom_margin = 48.0;
-                let ct = f32::from(caret_b.top());
-                let cb = f32::from(caret_b.bottom());
-                let adjust = if ct < top_margin {
+                let ct = f32::from(request.bounds.top());
+                let cb = f32::from(request.bounds.bottom());
+                let adjust = if request.center {
+                    if ct >= FIND_TOP_MARGIN && cb <= vh - FIND_BOTTOM_MARGIN {
+                        0.0
+                    } else {
+                        (ct + cb) * 0.5 - vh * 0.5
+                    }
+                } else if ct < top_margin {
                     ct - top_margin
                 } else if cb > vh - bottom_margin {
                     cb - (vh - bottom_margin)

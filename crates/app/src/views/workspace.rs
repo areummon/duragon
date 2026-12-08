@@ -14,7 +14,7 @@ use crate::editor::find_bar::{ActiveFindBar, FindBar};
 use crate::editor::menus::render_inline_menu;
 use crate::editor::toolbar::{ActiveToolbar, SelectionToolbar};
 use crate::motion::tokens;
-use crate::state::{LayersEvent, Models, VoiceMode};
+use crate::state::{Layer, LayersEvent, Models, VoiceMode};
 use crate::theme::{theme, ThemeState, SWITCH_MS};
 use crate::ui;
 use crate::verify::test_id::{TestId, TestIdExt};
@@ -241,6 +241,13 @@ impl Render for Workspace {
         let active_editor = session.scope().and_then(|s| s.editor.clone());
         let active_editor_id = active_editor.as_ref().map(Entity::entity_id);
         if self.observed_editor.as_ref().map(|(id, _)| *id) != active_editor_id {
+            // Find belongs to one note: `Editor.svelte` resets it whenever a note mounts or tears down.
+            if models.layers.read(cx).is_open(&Layer::FindBar) {
+                let layers = models.layers.clone();
+                cx.defer_in(window, move |_, window, cx| {
+                    layers.update(cx, |l, cx| l.close(|layer| matches!(layer, Layer::FindBar), window, cx));
+                });
+            }
             let tb = self.selection_toolbar.clone();
             let fb = self.find_bar.clone();
             self.observed_editor = active_editor.as_ref().map(|ed| {
