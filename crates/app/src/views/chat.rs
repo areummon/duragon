@@ -63,7 +63,7 @@ impl ChatPanel {
         let models = Models::get(cx).clone();
         let composer = cx.new(ChatComposer::new);
         let composer_focus = composer.read(cx).input.read(cx).focus_handle();
-        let summary = cx.new(|cx| TextField::new(cx).multi_line(EnterKey::Newline).max_len(SUMMARY_MAX_CHARS));
+        let summary = cx.new(|cx| TextField::new(cx).multi_line(EnterKey::Newline).rows(6).max_len(SUMMARY_MAX_CHARS));
         cx.subscribe_in(&summary, window, |this, _, event, _, cx| match event {
             TextFieldEvent::Focus => {
                 this.summary_base = Self::stored_summary(cx);

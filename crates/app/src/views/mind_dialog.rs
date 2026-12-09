@@ -97,7 +97,7 @@ impl MindDialog {
         let ph = &MIND_PRESETS[0];
         let name = text_input(cx, |f| f.max_len(40).placeholder(ph.name));
         let description = text_input(cx, |f| f.max_len(120).placeholder(ph.description));
-        let how_it_thinks = text_input(cx, |f| f.multi_line(EnterKey::Newline).placeholder("Read like a senior engineer reviewing a design doc. Ask about scale and failure. Ignore style."));
+        let how_it_thinks = text_input(cx, |f| f.multi_line(EnterKey::Newline).rows(5).placeholder("Read like a senior engineer reviewing a design doc. Ask about scale and failure. Ignore style."));
 
         cx.observe(&models.layers, |_, _, cx| cx.notify()).detach();
         cx.observe(&models.library, |_, _, cx| cx.notify()).detach();
