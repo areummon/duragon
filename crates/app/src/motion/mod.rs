@@ -331,6 +331,11 @@ pub mod probe {
         SEEN.with(|s| s.borrow_mut().insert(key, Box::new(value.clone())));
     }
 
+    /// The ids that have drawn, for finding the one a test wants.
+    pub fn keys() -> Vec<String> {
+        SEEN.with(|s| s.borrow().keys().cloned().collect())
+    }
+
     /// What the motion keyed `id` drew last, if it drew a `T`.
     pub fn get<T: Clone + 'static>(id: &str) -> Option<T> {
         SEEN.with(|s| s.borrow().get(id).and_then(|v| v.downcast_ref::<T>()).cloned())

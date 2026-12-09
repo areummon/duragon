@@ -1460,6 +1460,7 @@ impl Draw<'_, '_> {
                     raw_code,
                     self.code_tools,
                     t,
+                    self.window,
                     self.cx,
                 );
                 div()
@@ -1752,10 +1753,13 @@ impl Render for NoteEditor {
                 InlineStyle::ReadingTarget => {
                     // Painted by `ReadingPencil` in `MarginLayer` (wobbly pencil underline + breathing blot).
                 }
-                InlineStyle::Anchor { active, kind, .. } => {
+                InlineStyle::Anchor { thread, active, kind, .. } => {
                     if *kind == AnchorKind::Question {
-                        if *active {
-                            push_range(&mut decorations, d.range.clone(), t.c.riddle_wash.into());
+                        let wash_id = ElementId::from((ElementId::from(SharedString::from(format!("anchor-{thread}"))), "wash"));
+                        let clear = crate::theme::with_alpha(t.c.riddle_wash, 0.0);
+                        let wash = crate::ui::color(wash_id, if *active { t.c.riddle_wash } else { clear }, motion::tokens::QUOTE, window, cx);
+                        if wash.a > 0.004 {
+                            push_range(&mut decorations, d.range.clone(), wash.into());
                         }
                         dotted_underlines.push(super::element::DottedUnderline {
                             range: d.range.clone(),

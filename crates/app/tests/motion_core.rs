@@ -122,3 +122,113 @@ fn the_switch_frame_shows_the_old_picture_over_open_popovers() {
         .unwrap_or(0);
     assert!(worst <= 3, "the switch frame differs from the old one by {worst} in some channel");
 }
+
+use duragon_app::state::Layer;
+use gpui_kit::Rgba;
+
+fn open_layer(h: &mut Harness, layer: Layer) {
+    h.cx.update_window(h.window, |_, window, cx| {
+        Models::cloned(cx).layers.update(cx, |l, cx| l.open(layer, window, cx));
+    })
+    .expect("open layer");
+    h.settle();
+    h.advance(Duration::from_millis(500));
+}
+
+fn lerp(a: f32, b: f32, t: f32) -> f32 {
+    a + (b - a) * t
+}
+
+/// Master `.i { transition: color var(--dur-ui) var(--ease-ui) }`, `.i:hover { color: var(--ink) }`: a chat control's
+/// ink moves from faint to ink over 150ms rather than jumping.
+fn move_mouse(h: &mut Harness, x: f32, y: f32) {
+    use gpui_kit::{px, point, Modifiers, MouseMoveEvent, PlatformInput};
+    h.cx.update_window(h.window, |_, window, cx| {
+        window.dispatch_event(PlatformInput::MouseMove(MouseMoveEvent { position: point(px(x), px(y)), pressed_button: None, modifiers: Modifiers::default() }), cx);
+    })
+    .expect("mouse move");
+}
+
+/// Sweeps the pointer over the window until `key`'s motion leaves its rest value, and returns the time since the draw
+/// that started it, so a test can sample the transition from its start.
+fn hover_until_moving(h: &mut Harness, key: &str, area: (std::ops::Range<u32>, std::ops::Range<u32>)) -> Duration {
+    let rest = h.motion::<Rgba>(key).unwrap_or_else(|| panic!("no motion for {key}"));
+    for y in area.1.step_by(6) {
+        for x in area.0.clone().step_by(6) {
+            move_mouse(h, x as f32, y as f32);
+            h.draw();
+            h.advance(Duration::from_millis(16));
+            if h.motion::<Rgba>(key) != Some(rest) {
+                return Duration::from_millis(16);
+            }
+        }
+    }
+    panic!("hovering nothing in the area moved {key}");
+}
+
+/// Master `.i { transition: color var(--dur-ui) var(--ease-ui) }`, `.i:hover { color: var(--ink) }`: a chat control's
+/// ink moves from faint to ink over 150ms rather than jumping.
+#[test]
+fn a_chat_control_eases_to_ink_while_hovered() {
+    let mut h = launch(Fixture::default());
+    open_layer(&mut h, Layer::Chat);
+    let key = "\"ChatClose\"-fg";
+    let rest = h.motion::<Rgba>(key).expect("drawn");
+    let start = hover_until_moving(&mut h, key, (700..1000, 0..120));
+    let ink = h.cx.update(|cx| duragon_app::theme::theme(cx).c.ink);
+    let times = [32, 80, 128, 176];
+    let seen = h.sample(&times, |h| h.motion::<Rgba>(key).expect("drawn"));
+    for (ms, c) in times.iter().zip(seen) {
+        let t = (start.as_millis() as f32 + *ms as f32) / 150.0;
+        close(c.r, lerp(rest.r, ink.r, Ease::Ui.sample(t.min(1.0))), &format!("red at {ms}ms"));
+    }
+}
+
+/// Master `.find-bar { transition: border-color var(--dur-ui) var(--ease-ui) }`, `:focus-within` border.
+#[test]
+fn the_find_bar_border_eases_when_focus_leaves_it() {
+    let mut h = launch(Fixture::default());
+    open_layer(&mut h, Layer::FindBar);
+    let key = "find-bar-border";
+    let focused = h.motion::<Rgba>(key).expect("drawn");
+    h.cx.update_window(h.window, |_, window, cx| {
+        let editor = Models::get(cx).session.read(cx).scope().and_then(|s| s.editor.clone()).expect("editor");
+        let fh = gpui_kit::Focusable::focus_handle(&editor, cx);
+        window.focus(&fh, cx);
+    })
+    .expect("blur");
+    h.draw();
+    let rule = h.cx.update(|cx| duragon_app::theme::theme(cx).c.rule);
+    let times = [48, 96, 144];
+    let seen = h.sample(&times, |h| h.motion::<Rgba>(key).expect("drawn"));
+    for (ms, c) in times.iter().zip(seen) {
+        let e = Ease::Ui.sample(*ms as f32 / 150.0);
+        close(c.r, lerp(focused.r, rule.r, e), &format!("border red at {ms}ms"));
+    }
+}
+
+/// Master `.code-tools { opacity: 0; transition: opacity var(--dur-ui) var(--ease-ui) }`, shown on `.code-block:hover`.
+#[test]
+fn code_block_tools_fade_in_over_150ms_when_the_block_is_hovered() {
+    use duragon_editor::NodeType;
+    let doc = serde_json::json!({ "type": "doc", "content": [
+        { "type": "title", "content": [{ "type": "text", "text": "Code" }] },
+        { "type": "codeBlock", "attrs": { "language": "rust" }, "content": [{ "type": "text", "text": "fn main() {}" }] }
+    ]});
+    let mut h = launch(Fixture { notes: vec![("Code".into(), doc)], replace_default_note: true, ..Fixture::default() });
+    h.advance(Duration::from_millis(400));
+    let key = duragon_app::motion::probe::keys().into_iter().find(|k| k.starts_with("code-tools-opacity")).expect("the code block drew its tools");
+    assert_eq!(h.motion::<Visual>(&key).expect("drawn").opacity, 0.0);
+    h.cx.update_window(h.window, |_, _, cx| {
+        let ed = Models::get(cx).session.read(cx).scope().and_then(|s| s.editor.clone()).expect("editor");
+        let leaf = ed.read(cx).state().doc.children().iter().find(|b| matches!(b.ty(), NodeType::CodeBlock { .. })).expect("code block").key().get();
+        ed.update(cx, |e, cx| e.set_code_hover(leaf, true, cx));
+    })
+    .expect("hover");
+    h.draw();
+    let times = [48, 96, 144];
+    let seen = h.sample(&times, |h| h.motion::<Visual>(&key).expect("drawn").opacity);
+    for (ms, v) in times.iter().zip(seen) {
+        close(v, Ease::Ui.sample(*ms as f32 / 150.0), &format!("tools opacity at {ms}ms"));
+    }
+}

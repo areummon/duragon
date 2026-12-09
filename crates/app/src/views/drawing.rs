@@ -956,6 +956,8 @@ pub fn render_drawing_card(
                         14.0,
                         prev_disabled,
                         &t,
+                        window,
+                        cx,
                         move |_, window, cx| {
                             let now = cx.background_executor().now();
                             st_prev.update(cx, |s, cx| {
@@ -984,6 +986,8 @@ pub fn render_drawing_card(
                         14.0,
                         next_disabled,
                         &t,
+                        window,
+                        cx,
                         move |_, window, cx| {
                             let now = cx.background_executor().now();
                             st_next.update(cx, |s, cx| {
@@ -1006,6 +1010,8 @@ pub fn render_drawing_card(
                         13.0,
                         false,
                         &t,
+                        window,
+                        cx,
                         move |_, window, cx| {
                             let now = cx.background_executor().now();
                             st_replay.update(cx, |s, cx| {
@@ -1044,7 +1050,8 @@ pub fn render_drawing_card(
             if let Some(cb) = on_larger {
                 if size != DrawingSize::Dialog {
                     let larger_id: ElementId = (id, "larger").into();
-                    let (hovered, on_hover) = ui::hover(&larger_id, window, cx);
+                    let (larger_hot, on_hover) = ui::hot(&larger_id, window, cx);
+                    let larger_ink = larger_hot.color("fg", t.c.faint, t.c.graphite, crate::motion::tokens::UI, window, cx);
                     figure = figure.child(
                         div()
                             .id(larger_id)
@@ -1053,7 +1060,7 @@ pub fn render_drawing_card(
                             .font_family(t.font.sans)
                             .text_size(px(12.5))
                             .line_height(relative(1.55))
-                            .text_color(if hovered { t.c.graphite } else { t.c.faint })
+                            .text_color(larger_ink)
                             .cursor(cursors::hand())
                             .on_hover(on_hover)
                             .button_stop(&t).on_click(move |_, window, cx| {
@@ -1076,10 +1083,15 @@ fn step_button(
     size: f32,
     disabled: bool,
     t: &Theme,
+    window: &mut Window,
+    cx: &mut App,
     on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
 ) -> AnyElement {
+    let id: ElementId = id.into();
+    let opacity = ui::fade((id.clone(), "opacity"), if disabled { 0.35 } else { 1.0 }, crate::motion::tokens::UI, window, cx);
     let mut btn = div()
         .id(id)
+        .opacity(opacity)
         .size(px(24.))
         .rounded(px(6.))
         .flex()
@@ -1088,7 +1100,7 @@ fn step_button(
         .text_color(t.c.faint)
         .child(icon_with_stroke(ic, r(size), Stroke::W16).text_color(t.c.faint));
     if disabled {
-        btn = btn.opacity(0.35).cursor(cursors::not_allowed());
+        btn = btn.cursor(cursors::not_allowed());
     } else {
         btn = btn
             .cursor(cursors::hand())

@@ -59,6 +59,7 @@ pub fn render_code_tools(
     raw_code: Arc<str>,
     tools: &CodeToolsState,
     t: &Theme,
+    window: &mut Window,
     cx: &mut Context<NoteEditor>,
 ) -> AnyElement {
     let picker_open = tools.open_picker == Some(leaf_key);
@@ -66,17 +67,25 @@ pub fn render_code_tools(
     let is_copied = tools.copied.contains(&leaf_key);
 
     let lang_label = language.as_deref().filter(|s| !s.is_empty()).unwrap_or("Auto").to_string();
+    let ui_m = crate::motion::tokens::UI;
+    let lang_id = ElementId::from(("code-lang", leaf_key));
+    let copy_id = ElementId::from(("code-copy", leaf_key));
+    let (lang_hot, lang_hover) = crate::ui::hot(&lang_id, window, cx);
+    let (copy_hot, copy_hover) = crate::ui::hot(&copy_id, window, cx);
+    let lang_ink = lang_hot.color("fg", if picker_open { t.c.ink } else { t.c.faint }, t.c.ink, ui_m, window, cx);
+    let copy_ink = copy_hot.color("fg", if is_copied { t.c.ink } else { t.c.faint }, t.c.ink, ui_m, window, cx);
+    let strip_opacity = crate::ui::fade(ElementId::from(("code-tools-opacity", leaf_key)), if visible { 1.0 } else { 0.0 }, ui_m, window, cx);
 
     let lang_btn = div()
-        .id(("code-lang", leaf_key))
+        .id(lang_id)
         .px(px(4.))
         .py(px(2.))
         .rounded(px(6.))
         .text_size(px(12.))
         .line_height(relative(1.3))
-        .text_color(if picker_open { t.c.ink } else { t.c.faint })
+        .text_color(lang_ink)
         .cursor(crate::cursors::hand())
-        .hover(|s| s.text_color(t.c.ink))
+        .on_hover(lang_hover)
         .on_mouse_down(MouseButton::Left, cx.listener(move |this, _, _, cx| {
             cx.stop_propagation();
             this.toggle_code_lang_picker(leaf_key, cx);
@@ -84,7 +93,7 @@ pub fn render_code_tools(
         .child(lang_label);
 
     let copy_btn = div()
-        .id(("code-copy", leaf_key))
+        .id(copy_id)
         .w(px(22.))
         .h(px(22.))
         .rounded(px(6.))
@@ -92,8 +101,8 @@ pub fn render_code_tools(
         .items_center()
         .justify_center()
         .cursor(crate::cursors::hand())
-        .text_color(if is_copied { t.c.ink } else { t.c.faint })
-        .hover(|s| s.text_color(t.c.ink))
+        .text_color(copy_ink)
+        .on_hover(copy_hover)
         .on_mouse_down(MouseButton::Left, cx.listener(move |this, _, _, cx| {
             cx.stop_propagation();
             this.copy_code_block(leaf_key, raw_code.clone(), cx);
@@ -104,7 +113,7 @@ pub fn render_code_tools(
                 r(13.),
                 Stroke::W18,
             )
-            .text_color(if is_copied { t.c.ink } else { t.c.faint }),
+            .text_color(copy_ink),
         );
 
     let mut strip = div()
@@ -115,7 +124,7 @@ pub fn render_code_tools(
         .flex()
         .items_center()
         .gap(px(2.))
-        .opacity(if visible { 1.0 } else { 0.0 })
+        .opacity(strip_opacity)
         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
         .child(lang_btn)
         .child(copy_btn);

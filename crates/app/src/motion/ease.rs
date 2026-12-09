@@ -93,10 +93,12 @@ pub enum Ease {
     InOut,
     In,
     Linear,
+    /// CSS `ease`, what `transition: x 180ms` means with no timing function.
+    Css,
 }
 
 impl Ease {
-    pub const ALL: [Ease; 13] = [
+    pub const ALL: [Ease; 14] = [
         Ease::Settle,
         Ease::Tether,
         Ease::Reply,
@@ -110,6 +112,7 @@ impl Ease {
         Ease::InOut,
         Ease::In,
         Ease::Linear,
+        Ease::Css,
     ];
 
     const fn bezier(self) -> Option<Bezier> {
@@ -125,6 +128,7 @@ impl Ease {
             Ease::Drawer => Bezier::new(0.16, 1.0, 0.3, 1.0),
             Ease::InOut => Bezier::new(0.42, 0.0, 0.58, 1.0),
             Ease::In => Bezier::new(0.42, 0.0, 1.0, 1.0),
+            Ease::Css => Bezier::new(0.25, 0.1, 0.25, 1.0),
             Ease::QuintOut | Ease::Linear => return None,
         })
     }
@@ -202,7 +206,7 @@ mod tests {
             }
         }
         for ease in Ease::ALL {
-            let covered = curves.keys().any(|k| k != "quint_out" && ease_named(k) == ease) || matches!(ease, Ease::Linear | Ease::QuintOut);
+            let covered = curves.keys().any(|k| k != "quint_out" && ease_named(k) == ease) || matches!(ease, Ease::Linear | Ease::QuintOut | Ease::Css);
             assert!(covered, "{ease:?} has no golden vector");
         }
     }
@@ -219,6 +223,11 @@ mod tests {
         assert!(max > 1.02, "max {max}");
         assert_eq!(Ease::Splat.sample(1.0), 1.0);
         assert_eq!(Ease::Splat.sample(0.0), 0.0);
+    }
+
+    #[test]
+    fn css_ease_matches_the_browser_midpoint() {
+        assert!((Ease::Css.sample(0.5) - 0.8024).abs() < 1e-3);
     }
 
     #[test]
