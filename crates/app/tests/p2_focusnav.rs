@@ -745,3 +745,37 @@ fn a_row_that_swaps_the_menu_keeps_it_open_with_focus_on_its_first_row() {
     settle_frames(&mut h);
     assert!(!settings_menu_open(&mut h), "focus was on the folder list's first row");
 }
+
+#[test]
+fn a_mouse_opened_menu_that_swaps_its_rows_takes_focus_on_the_first_new_row() {
+    let mut h = one_note(&["Words."]);
+    let ws = workspace(&h);
+    let note_id = h.cx.update(|cx| {
+        Models::get(cx).session.read(cx).scope().expect("scope").note.read(cx).note.meta.id.clone()
+    });
+    h.cx.update_window(h.window, |_, window, cx| {
+        Models::cloned(cx).session.update(cx, |s, cx| s.set_sidebar(true, window, cx));
+    })
+    .expect("open sidebar");
+    h.settle();
+    h.advance(std::time::Duration::from_millis(500));
+    let ed = editor(&mut h);
+    let ed_focus = h.cx.update(|cx| ed.read(cx).focus_handle(cx));
+    focus(&mut h, &ed_focus);
+    h.cx.update_window(h.window, |_, window, cx| {
+        let sidebar = ws.read(cx).sidebar.clone();
+        sidebar.update(cx, |s, cx| s.open_note_menu_for(&note_id, window, cx));
+    })
+    .expect("open note menu");
+    settle_frames(&mut h);
+    assert!(focused_is(&mut h, &ed_focus), "a mouse-opened menu leaves focus in the note");
+    press(&mut h, "down");
+    press(&mut h, "down");
+    press(&mut h, "enter");
+    settle_frames(&mut h);
+    assert!(settings_menu_open(&mut h), "the swapped menu stays open");
+    assert!(!focused_is(&mut h, &ed_focus), "focus left the note for the folder list");
+    press(&mut h, "enter");
+    settle_frames(&mut h);
+    assert!(!settings_menu_open(&mut h), "focus was on the folder list's first row, No folder");
+}
