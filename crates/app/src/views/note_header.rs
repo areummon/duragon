@@ -37,6 +37,7 @@ impl NoteHeaderRow {
         cx.observe(&models.library, |_, _, cx| cx.notify()).detach();
         cx.observe(&models.layers, |_, _, cx| cx.notify()).detach();
         cx.observe(&models.layout, |_, _, cx| cx.notify()).detach();
+        cx.observe(&models.settings, |_, _, cx| cx.notify()).detach();
         cx.observe_global::<ThemeState>(|_, cx| cx.notify()).detach();
         Self { open_menu: None }
     }

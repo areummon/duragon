@@ -16,6 +16,7 @@ pub struct ThreadDialog {
     last_thread_id: Option<String>,
     card: Option<(String, Entity<ThreadCard>)>,
     scroll: ScrollHandle,
+    observed_threads: Option<(EntityId, Subscription)>,
 }
 
 impl ThreadDialog {
@@ -28,6 +29,7 @@ impl ThreadDialog {
             last_thread_id: None,
             card: None,
             scroll: ScrollHandle::new(),
+            observed_threads: None,
         }
     }
 
@@ -77,6 +79,9 @@ impl Render for ThreadDialog {
         let Some(threads) = models.session.read(cx).scope().map(|s| s.threads.clone()) else {
             return div().into_any_element();
         };
+        if self.observed_threads.as_ref().map(|(id, _)| *id) != Some(threads.entity_id()) {
+            self.observed_threads = Some((threads.entity_id(), cx.observe(&threads, |_, _, cx| cx.notify())));
+        }
         let Some(thread) = threads.read(cx).find(&tid).cloned() else {
             return div().into_any_element();
         };

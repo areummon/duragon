@@ -258,6 +258,20 @@ impl<T: Render> Entity<T> {
     pub fn cached(self, style: StyleRefinement) -> ViewElement<Entity<T>> {
         ViewElement::with_type_name(self, type_name::<T>()).cached(style)
     }
+
+    /// Embed this entity as a cached [`ViewElement`] in a box of `style` that takes the
+    /// height of its contents.
+    ///
+    /// While the entity is not notified, its last frame is reused in a box of the height
+    /// it last measured. Once notified it renders and lays out inside the box like an
+    /// uncached view, so it may sit in flow and change size. A box whose bounds moved
+    /// without a notify renders again at those bounds.
+    #[track_caller]
+    pub fn cached_flow(self, style: StyleRefinement) -> ViewElement<Entity<T>> {
+        let mut element = ViewElement::with_type_name(self, type_name::<T>()).cached(style);
+        element.flow = true;
+        element
+    }
 }
 
 /// The element type for [`View`] implementations. Wraps a `View` and hooks it
@@ -267,6 +281,7 @@ pub struct ViewElement<V: View> {
     view: Option<V>,
     entity_id: Option<EntityId>,
     cached_style: Option<StyleRefinement>,
+    flow: bool,
     #[cfg(feature = "profiler")]
     view_type_name: &'static str,
     #[cfg(debug_assertions)]
@@ -289,6 +304,7 @@ impl<V: View> ViewElement<V> {
         ViewElement {
             entity_id,
             cached_style: None,
+            flow: false,
             #[cfg(feature = "profiler")]
             view_type_name,
             view: Some(view),
@@ -313,6 +329,9 @@ impl<V: View> ViewElement<V> {
 }
 
 struct ViewElementState {
+    /// The draw these ranges were recorded in. Ranges kept by an ancestor that reused its own
+    /// frame are older than the last draw and no longer index it.
+    drawn_at: u64,
     prepaint_range: Range<PrepaintStateIndex>,
     paint_range: Range<PaintIndex>,
     cache_key: ViewElementCacheKey,
@@ -364,7 +383,7 @@ impl<V: View> Element for ViewElement<V> {
 
     fn request_layout(
         &mut self,
-        _id: Option<&GlobalElementId>,
+        global_id: Option<&GlobalElementId>,
         _inspector_id: Option<&InspectorElementId>,
         window: &mut Window,
         cx: &mut App,
@@ -377,6 +396,8 @@ impl<V: View> Element for ViewElement<V> {
             let layout = request_layout_view(
                 entity_id,
                 self.cached_style.as_ref(),
+                self.flow,
+                global_id,
                 window,
                 cx,
                 &mut |window, cx| render_view(view.take().unwrap(), window, cx),
@@ -412,6 +433,7 @@ impl<V: View> Element for ViewElement<V> {
             let prepainted = prepaint_view(
                 entity_id,
                 global_id,
+                self.cached_style.as_ref().filter(|_| self.flow),
                 bounds,
                 element,
                 window,
@@ -475,10 +497,32 @@ impl Render for EmptyView {
     }
 }
 
+/// What a flow-cached view kept from the frame it last rendered in.
+#[derive(Default)]
+struct FlowState {
+    /// Its box's height when it was last prepainted.
+    height: Option<Pixels>,
+    /// Element states its render and layout touched, which happen outside its prepaint
+    /// range, carried into frames that reuse it.
+    layout_states: Vec<(GlobalElementId, TypeId)>,
+    /// Entities its render read, for the same reason.
+    layout_entities: FxHashSet<EntityId>,
+    /// The draw it last laid out in.
+    drawn_at: u64,
+}
+
+fn flow_box_style(style: &StyleRefinement) -> Style {
+    let mut box_style = Style::default();
+    box_style.refine(style);
+    box_style
+}
+
 #[inline(never)]
 fn request_layout_view(
     entity_id: EntityId,
     cached_style: Option<&StyleRefinement>,
+    flow: bool,
+    global_id: Option<&GlobalElementId>,
     window: &mut Window,
     cx: &mut App,
     render: &mut dyn FnMut(&mut Window, &mut App) -> AnyElement,
@@ -486,6 +530,42 @@ fn request_layout_view(
     window.with_rendered_view(entity_id, |window| {
         let caching_disabled = window.is_inspector_picking(cx);
         match cached_style {
+            Some(style) if flow => {
+                let clean = !caching_disabled
+                    && !window.dirty_views.contains(&entity_id)
+                    && !window.refreshing;
+                let mut box_style = flow_box_style(style);
+                window.with_element_state::<FlowState, _>(
+                    global_id.unwrap(),
+                    |state, window| {
+                        let mut state = state.unwrap_or_default();
+                        let fresh = state.drawn_at + 1 == window.draw_number;
+                        state.drawn_at = window.draw_number;
+                        if clean && fresh && let Some(height) = state.height {
+                            window
+                                .next_frame
+                                .accessed_element_states
+                                .extend(state.layout_states.iter().cloned());
+                            cx.entities
+                                .extend_accessed(state.layout_entities.iter().copied());
+                            box_style.size.height = height.into();
+                            let layout_id = window.request_layout(box_style, None, cx);
+                            return ((layout_id, None), state);
+                        }
+                        let states_start = window.next_frame.accessed_element_states.len();
+                        let ((element, child), entities) = cx.detect_accessed_entities(|cx| {
+                            let mut element = render(window, cx);
+                            let child = element.request_layout(window, cx);
+                            (element, child)
+                        });
+                        state.layout_states =
+                            window.next_frame.accessed_element_states[states_start..].to_vec();
+                        state.layout_entities = entities;
+                        let layout_id = window.request_layout(box_style, Some(child), cx);
+                        ((layout_id, Some(element)), state)
+                    },
+                )
+            }
             Some(style) if !caching_disabled => {
                 let mut root_style = Style::default();
                 root_style.refine(style);
@@ -519,6 +599,7 @@ fn request_layout_component(
 fn prepaint_view(
     entity_id: EntityId,
     global_id: Option<&GlobalElementId>,
+    flow_style: Option<&StyleRefinement>,
     bounds: Bounds<Pixels>,
     element: &mut Option<AnyElement>,
     window: &mut Window,
@@ -527,12 +608,53 @@ fn prepaint_view(
 ) -> Option<AnyElement> {
     window.set_view_id(entity_id);
     window.with_rendered_view(entity_id, |window| {
+        let flow_style = flow_style.filter(|_| !window.is_inspector_picking(cx));
         if let Some(mut element) = element.take() {
-            element.prepaint(window, cx);
+            let Some(_) = flow_style else {
+                element.prepaint(window, cx);
+                return Some(element);
+            };
+            // Rendered in flow this frame: record what reusing it needs.
+            let global_id = global_id.unwrap();
+            let layout_entities = window.with_element_state::<FlowState, _>(global_id, |state, _| {
+                let mut state = state.unwrap_or_default();
+                state.height = Some(bounds.size.height);
+                (mem::take(&mut state.layout_entities), state)
+            });
+            let content_mask = window.content_mask();
+            let text_style = window.text_style();
+            let opacity = window.element_opacity();
+            window.with_element_state::<ViewElementState, _>(global_id, |_, window| {
+                let prepaint_start = window.prepaint_index();
+                let (_, mut accessed_entities) =
+                    cx.detect_accessed_entities(|cx| element.prepaint(window, cx));
+                let prepaint_end = window.prepaint_index();
+                accessed_entities.extend(layout_entities.iter().copied());
+                window.with_element_state::<FlowState, _>(global_id, |state, _| {
+                    let mut state = state.unwrap_or_default();
+                    state.layout_entities = layout_entities;
+                    ((), state)
+                });
+                (
+                    (),
+                    ViewElementState {
+                        drawn_at: window.draw_number,
+                        accessed_entities,
+                        prepaint_range: prepaint_start..prepaint_end,
+                        paint_range: PaintIndex::default()..PaintIndex::default(),
+                        cache_key: ViewElementCacheKey {
+                            bounds,
+                            content_mask,
+                            text_style,
+                            opacity,
+                        },
+                    },
+                )
+            });
             return Some(element);
         }
 
-        window.with_element_state::<ViewElementState, _>(
+        let element = window.with_element_state::<ViewElementState, _>(
             global_id.unwrap(),
             |element_state, window| {
                 let content_mask = window.content_mask();
@@ -546,9 +668,11 @@ fn prepaint_view(
                     && element_state.cache_key.content_mask == content_mask
                     && element_state.cache_key.text_style == text_style
                     && element_state.cache_key.opacity.to_bits() == opacity.to_bits()
+                    && element_state.drawn_at + 1 == window.draw_number
                     && !window.dirty_views.contains(&entity_id)
                     && !window.refreshing
                 {
+                    element_state.drawn_at = window.draw_number;
                     let prepaint_start = window.prepaint_index();
                     window.reuse_prepaint(element_state.prepaint_range.clone());
                     cx.entities
@@ -563,8 +687,35 @@ fn prepaint_view(
                 let prepaint_start = window.prepaint_index();
                 let (element, accessed_entities) = cx.detect_accessed_entities(|cx| {
                     let mut element = render(window, cx);
-                    element.layout_as_root(Size::<AvailableSpace>::from(bounds.size), window, cx);
-                    element.prepaint_at(bounds.origin, window, cx);
+                    match flow_style {
+                        // The box was laid out at its last height, so lay the contents out in
+                        // a box of these bounds, as the flow layout would have.
+                        Some(style) => {
+                            let mut box_style = flow_box_style(style);
+                            box_style.position = crate::Position::Relative;
+                            box_style.inset = Default::default();
+                            box_style.margin = Default::default();
+                            box_style.size = bounds.size.map(Into::into);
+                            let child = element.request_layout(window, cx);
+                            let root = window.request_layout(box_style, Some(child), cx);
+                            window.compute_layout(
+                                root,
+                                Size::<AvailableSpace>::from(bounds.size),
+                                cx,
+                            );
+                            window.with_absolute_element_offset(bounds.origin, |window| {
+                                element.prepaint(window, cx)
+                            });
+                        }
+                        None => {
+                            element.layout_as_root(
+                                Size::<AvailableSpace>::from(bounds.size),
+                                window,
+                                cx,
+                            );
+                            element.prepaint_at(bounds.origin, window, cx);
+                        }
+                    }
                     element
                 });
 
@@ -574,6 +725,7 @@ fn prepaint_view(
                 (
                     Some(element),
                     ViewElementState {
+                        drawn_at: window.draw_number,
                         accessed_entities,
                         prepaint_range: prepaint_start..prepaint_end,
                         paint_range: PaintIndex::default()..PaintIndex::default(),
@@ -586,7 +738,23 @@ fn prepaint_view(
                     },
                 )
             },
-        )
+        );
+        if element.is_some()
+            && let Some(global_id) = global_id.filter(|_| flow_style.is_some())
+        {
+            // Its render and layout now sit inside the prepaint range.
+            window.with_element_state::<FlowState, _>(global_id, |state, window| {
+                let mut state = state.unwrap_or_default();
+                if state.height.is_some_and(|h| h != bounds.size.height) {
+                    state.height = None;
+                    window.request_animation_frame();
+                }
+                state.layout_states.clear();
+                state.layout_entities.clear();
+                ((), state)
+            });
+        }
+        element
     })
 }
 

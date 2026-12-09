@@ -35,6 +35,7 @@ impl FindBar {
 
         cx.observe(&models.layers, |_, _, cx| cx.notify()).detach();
         cx.observe(&models.session, |_, _, cx| cx.notify()).detach();
+        cx.observe(&models.settings, |_, _, cx| cx.notify()).detach();
         cx.observe_global::<ThemeState>(|_, cx| cx.notify()).detach();
 
         cx.subscribe_in(&models.layers, window, |this, _, event, window, cx| match event {

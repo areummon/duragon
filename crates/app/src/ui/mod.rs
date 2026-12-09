@@ -190,3 +190,13 @@ impl CaretBlink {
 pub(crate) fn theme_of(cx: &App) -> std::sync::Arc<Theme> {
     theme::theme(cx)
 }
+
+/// Draws `view` over its parent's whole box, reusing its last frame until the view or a view inside it is notified.
+pub fn layer<V: Render>(view: &Entity<V>) -> impl IntoElement {
+    view.clone().cached_flow(StyleRefinement::default().absolute().inset_0())
+}
+
+/// Draws `view` in flow, reusing its last frame and height until the view or a view inside it is notified.
+pub fn cached<V: Render>(view: &Entity<V>) -> impl IntoElement {
+    view.clone().cached_flow(StyleRefinement::default())
+}

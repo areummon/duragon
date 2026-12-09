@@ -366,7 +366,7 @@ impl Render for Workspace {
                 }),
             )
             // 1. Page stage (z auto)
-            .child(self.page.clone());
+            .child(self.page.clone().cached_flow(StyleRefinement::default().size_full()));
 
         // 2. Vim mode pill (z 5, hidden while an overlay is open).
         if vim_mode {
@@ -394,16 +394,16 @@ impl Render for Workspace {
                     .child("Hold Alt to speak · tap twice for hands-free"),
             );
         }
-        root = root.child(self.listening_pill.clone());
+        root = root.child(ui::layer(&self.listening_pill));
 
         // 4. Sidebar (scrim z 9, drawer z 10, peek strip z 30, popovers, drag ghost z 40).
-        root = root.child(self.sidebar.clone());
+        root = root.child(ui::layer(&self.sidebar));
 
         // 5. TopBar (z 20, sits above sidebar's top padding so hamburger/wordmark stay visible).
-        root = root.child(self.top_bar.clone());
+        root = root.child(ui::layer(&self.top_bar));
 
         // 5b. Editor floating surfaces: SelectionToolbar (z 25), FindBar (z 35), InlineMenuPopup (z 40).
-        root = root.child(self.selection_toolbar.clone()).child(self.find_bar.clone());
+        root = root.child(ui::layer(&self.selection_toolbar)).child(ui::layer(&self.find_bar));
         if let Some(ref ed) = active_editor {
             if let Some(menu_el) = render_inline_menu(ed, vw, vh, &t, window, cx) {
                 root = root.child(menu_el);
@@ -411,18 +411,18 @@ impl Render for Workspace {
         }
 
         // 5c. Chat panel (scrim z 38, drawer z 40).
-        root = root.child(self.chat.clone());
+        root = root.child(ui::layer(&self.chat));
 
         // 6. Modals in spec 4 Z-order: Command Palette (z 50), ThreadDialog & Trash (z 55), History (z 60),
         //    DrawingDialog (z 60), Customize (z 70), Mind Dialog (z 75).
         root = root
-            .child(self.palette.clone())
-            .child(self.thread_dialog.clone())
-            .child(self.trash.clone())
-            .child(self.history.clone())
-            .child(self.drawing_dialog.clone())
-            .child(self.customize.clone())
-            .child(self.mind_dialog.clone());
+            .child(ui::layer(&self.palette))
+            .child(ui::layer(&self.thread_dialog))
+            .child(ui::layer(&self.trash))
+            .child(ui::layer(&self.history))
+            .child(ui::layer(&self.drawing_dialog))
+            .child(ui::layer(&self.customize))
+            .child(ui::layer(&self.mind_dialog));
 
         // 7. Page-width drag cursor cover (z 1000).
         if dragging_width {

@@ -1053,7 +1053,7 @@ pub(crate) struct Frame {
     pub(crate) focus: Option<FocusId>,
     pub(crate) window_active: bool,
     pub(crate) element_states: FxHashMap<(GlobalElementId, TypeId), ElementStateBox>,
-    accessed_element_states: Vec<(GlobalElementId, TypeId)>,
+    pub(crate) accessed_element_states: Vec<(GlobalElementId, TypeId)>,
     pub(crate) mouse_listeners: Vec<Option<AnyMouseListener>>,
     pub(crate) dispatch_tree: DispatchTree,
     pub(crate) scene: Scene,
@@ -1305,6 +1305,8 @@ pub struct Window {
     long_press_timer: Option<Task<()>>,
     long_press_capture: Option<EntityId>,
     pub(crate) refreshing: bool,
+    /// Counts draws, so a cached view can tell whether its saved ranges are from the last frame.
+    pub(crate) draw_number: u64,
     pub(crate) activation_observers: SingleSubscriberSet<AnyObserver>,
     pub(crate) focus: Option<FocusId>,
     focus_enabled: bool,
@@ -2503,6 +2505,7 @@ impl Window {
             long_press_timer: None,
             long_press_capture: None,
             refreshing: false,
+            draw_number: 0,
             activation_observers: SingleSubscriberSet::new(),
             focus: None,
             focus_enabled: true,
@@ -3871,6 +3874,7 @@ impl Window {
     /// the contents of the new [`Scene`], use [`Self::present`].
     #[profiling::function]
     pub fn draw(&mut self, cx: &mut App) -> ArenaClearNeeded {
+        self.draw_number += 1;
         // Drain every draw in profiler builds so a previous frame's
         // first-invalidation timestamp can't be attributed to this one.
         #[cfg(feature = "profiler")]
@@ -4776,7 +4780,7 @@ impl Window {
     /// Obtain the current element opacity. This method should only be called during the
     /// prepaint phase of element drawing.
     #[inline]
-    pub(crate) fn element_opacity(&self) -> f32 {
+    pub fn element_opacity(&self) -> f32 {
         self.invalidator.debug_assert_paint_or_prepaint();
         self.element_opacity
     }
@@ -11027,6 +11031,77 @@ mod tests {
                 );
             })
             .unwrap();
+    }
+
+    #[gpui::test]
+    fn flow_cached_view_reuses_its_frame_until_notified(cx: &mut TestAppContext) {
+        struct Child {
+            rows: usize,
+            renders: usize,
+        }
+
+        impl Render for Child {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                self.renders += 1;
+                div().mx(px(-6.)).children(
+                    (0..self.rows).map(|_| div().h(px(10.)).bg(crate::rgb(0xff0000))),
+                )
+            }
+        }
+
+        struct Root {
+            renders: usize,
+            child: crate::Entity<Child>,
+        }
+
+        impl Render for Root {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                self.renders += 1;
+                div()
+                    .w(px(200.))
+                    .flex()
+                    .flex_col()
+                    .child(self.child.clone().cached_flow(crate::StyleRefinement::default()))
+                    .child(div().h(px(5.)).bg(crate::rgb(0x00ff00)))
+            }
+        }
+
+        let child = cx.new(|_| Child { rows: 1, renders: 0 });
+        let window = cx.add_window(|_, _| Root {
+            renders: 0,
+            child: child.clone(),
+        });
+        // Returns child renders, the green footer's top, and the first red quad's bounds.
+        let draw = |cx: &mut TestAppContext| {
+            cx.update_window(window.into(), |_, window, cx| {
+                window.draw(cx).clear(cx);
+                let quads = &window.rendered_frame.scene.quads;
+                let green = quads
+                    .iter()
+                    .find(|q| (q.background.solid.h - 1. / 3.).abs() < 0.01)
+                    .expect("footer")
+                    .bounds;
+                let red = quads
+                    .iter()
+                    .find(|q| q.background.solid.h < 0.01)
+                    .expect("row")
+                    .bounds;
+                let scale = window.scale_factor();
+                (child.read(cx).renders, green.origin.y.0 / scale, red.size.width.0 / scale)
+            })
+            .expect("draw")
+        };
+
+        assert_eq!(draw(cx), (1, 10., 212.));
+        window.update(cx, |_, _, cx| cx.notify()).unwrap();
+        assert_eq!(draw(cx), (1, 10., 212.), "a parent notify reuses the child");
+        child.update(cx, |c, cx| {
+            c.rows = 3;
+            cx.notify();
+        });
+        assert_eq!(draw(cx), (2, 30., 212.), "a notified child renders in flow at its new height");
+        window.update(cx, |_, _, cx| cx.notify()).unwrap();
+        assert_eq!(draw(cx), (2, 30., 212.), "the reused box keeps the new height");
     }
 
     #[gpui::test]

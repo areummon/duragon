@@ -239,11 +239,11 @@ impl Page {
             // Preserve the in-flow height of the header row (32px) while the sticky pill floats.
             slot = slot.child(div().h(px(32.)).flex_none());
         } else {
-            slot = slot.child(self.header.clone());
+            slot = slot.child(ui::cached(&self.header));
         }
 
         if tell_open {
-            slot = slot.child(self.tell_card.clone());
+            slot = slot.child(ui::cached(&self.tell_card));
         } else if has_brief {
             let mind_name = models
                 .library
@@ -273,7 +273,7 @@ impl Page {
                         .absolute()
                         .inset_0(),
                     )
-                    .child(editor.clone()),
+                    .child(ui::cached(editor)),
             );
         } else {
             self.editor_bounds.set(None);

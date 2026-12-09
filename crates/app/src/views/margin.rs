@@ -721,7 +721,7 @@ impl Render for MarginLayer {
                 heights: self.heights.clone(),
                 changed: self.height_changed.clone(),
                 margin: cx.entity().downgrade(),
-                child: card.into_any_element(),
+                child: crate::ui::cached(&card).into_any_element(),
             };
 
             layer = layer.child(
