@@ -207,17 +207,26 @@ struct PresenceState {
 /// the remaining distance (`duration * |target - current|`), matching Svelte 5.
 pub fn presence(id: impl Into<TransitionId>, present: bool, enter: Enter, window: &mut Window, cx: &mut App) -> Option<Visual> {
     let id: TransitionId = id.into();
-    let v = presence_visual(id.clone(), present, enter, window, cx);
+    let v = presence_visual(id.clone(), present, enter, false, window, cx);
     record(&id, &v);
     v
 }
 
-fn presence_visual(id: TransitionId, present: bool, enter: Enter, window: &mut Window, cx: &mut App) -> Option<Visual> {
+/// [`presence`] for a block whose transition is local (`{#if}` inside a parent that mounts with it): the first call
+/// adopts `present` as it is, and only a change after that plays.
+pub fn presence_local(id: impl Into<TransitionId>, present: bool, enter: Enter, window: &mut Window, cx: &mut App) -> Option<Visual> {
+    let id: TransitionId = id.into();
+    let v = presence_visual(id.clone(), present, enter, true, window, cx);
+    record(&id, &v);
+    v
+}
+
+fn presence_visual(id: TransitionId, present: bool, enter: Enter, adopt_first: bool, window: &mut Window, cx: &mut App) -> Option<Visual> {
     let key: ElementId = ElementId::NamedChild(ElementId::from(id).into(), "__motion-presence".into());
     let now = cx.background_executor().now();
     // Never shown yet: already finished hiding, so a closed element mounts nothing.
     let long_ago = now.checked_sub(Duration::from_secs(3600)).unwrap_or(now);
-    let state = window.use_keyed_state(key, cx, |_, _| PresenceState { from: 0.0, present: false, since: long_ago, duration: Duration::ZERO });
+    let state = window.use_keyed_state(key, cx, |_, _| PresenceState { from: if adopt_first && present { 1.0 } else { 0.0 }, present: adopt_first && present, since: long_ago, duration: Duration::ZERO });
     let reduced = crate::theme::sync_reduced_motion(cx);
     let full_duration = |entering: bool| -> Duration {
         let m = enter.motion(entering);

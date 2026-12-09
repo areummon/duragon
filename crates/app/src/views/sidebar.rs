@@ -12,7 +12,7 @@ use duragon_core::model::{DeleteMode, Folder, NoteMeta};
 use gpui_kit::*;
 
 use crate::effects;
-use crate::motion::{presence, tokens, transition_visual, Enter, Visual, VisualExt};
+use crate::motion::{tokens, transition_visual, Enter, Visual, VisualExt};
 use crate::state::{AppAction, CustomizePage, Layer, Modal, Models, SidebarMode};
 use crate::theme::{theme, with_alpha, TextColor, Theme, ThemeState};
 use crate::ui::text_field::{TextField, TextFieldEvent};
@@ -845,7 +845,7 @@ impl Sidebar {
         let child_folders: Vec<&Folder> = folders.iter().filter(|c| c.parent_id.as_deref() == Some(folder.id.as_str())).collect();
         let child_notes: Vec<&NoteMeta> = notes.iter().filter(|n| n.folder_id.as_deref() == Some(folder.id.as_str())).collect();
         if !child_folders.is_empty() || !child_notes.is_empty() {
-            let unfold_v = presence(
+            let unfold_v = crate::motion::presence_local(
                 SharedString::from(format!("folder-unfold-{}", folder.id)),
                 !is_collapsed,
                 Enter::Unfold { ms: 200 },

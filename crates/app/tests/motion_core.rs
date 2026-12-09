@@ -486,3 +486,42 @@ fn customize_pages_rise_on_a_page_change_and_not_when_the_dialog_opens() {
     let back = page_rises().into_iter().find(|(k, _)| k == "customize-page-view-2").map(|(_, v)| v).expect("the page rises again");
     close(back.opacity, 0.0, "going back mid-rise starts the page from nothing");
 }
+
+fn set_sidebar(h: &mut Harness, open: bool) {
+    h.cx.update_window(h.window, |_, window, cx| {
+        Models::cloned(cx).session.update(cx, |s, cx| s.set_sidebar(open, window, cx));
+    })
+    .expect("sidebar");
+    h.draw();
+}
+
+fn folder_unfolds() -> Vec<(String, f32)> {
+    duragon_app::motion::probe::keys()
+        .into_iter()
+        .filter(|k| k.starts_with("folder-unfold"))
+        .filter_map(|k| Some((k.clone(), duragon_app::motion::probe::get::<Option<Visual>>(&k)??.reveal)))
+        .collect()
+}
+
+/// Master keeps the sidebar mounted behind `visibility: hidden`, and an `{#if}` transition is local: folders that were
+/// open stay open when the drawer comes back, they do not unfold again.
+#[test]
+fn an_expanded_folder_does_not_unfold_again_each_time_the_drawer_opens() {
+    let mut h = launch(Fixture { folders: vec!["Plants".into()], ..Fixture::default() });
+    let (note, folder) = h.cx.update(|cx| {
+        let m = Models::get(cx);
+        (m.session.read(cx).open_note_id().unwrap().to_string(), m.library.read(cx).folders[0].id.clone())
+    });
+    h.cx.update(|cx| Models::cloned(cx).session.update(cx, |s, cx| s.move_note(note, Some(folder), cx)));
+    h.settle();
+    set_sidebar(&mut h, true);
+    h.advance(Duration::from_millis(600));
+    set_sidebar(&mut h, false);
+    h.advance(Duration::from_millis(600));
+    set_sidebar(&mut h, true);
+    let frames = h.sample(&[0, 32, 64, 96], |_| folder_unfolds());
+    for frame in frames {
+        assert!(!frame.is_empty(), "the folder drew its children");
+        assert!(frame.iter().all(|(_, reveal)| *reveal == 1.0), "the open folder unfolded again: {frame:?}");
+    }
+}
