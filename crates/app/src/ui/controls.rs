@@ -190,6 +190,11 @@ pub fn slider(
         })
 }
 
+/// A chevron's turn in radians (`transform: rotate()` over 160ms `ease-ui`): `to` when `open`, else 0. Instant under reduced motion.
+pub fn chevron_turn(id: impl Into<ElementId>, open: bool, to: f32, window: &mut Window, cx: &mut App) -> f32 {
+    transition_visual((id.into(), "chevron"), Visual { rotate: if open { to } else { 0.0 }, ..Visual::SHOWN }, tokens::CHEVRON, window, cx).rotate
+}
+
 /// A select trigger matching `JobRow.svelte`'s `.select` (`JobRow.svelte:58-71, 175-219`, baselines
 /// `customize-providers` / `customize-providers-model-picker`): 32px height, padding 0 9 0 11, radius 8,
 /// `paper` fill (`shelf` on hover/open), `rule` border (`job_border` hover, `job_border_strong` open),
@@ -208,7 +213,7 @@ pub fn select_trigger(id: impl Into<ElementId>, label: impl Into<SharedString>, 
     };
     let border = color((id.clone(), "border"), border_target, tokens::UI, window, cx);
     let chev_color = color((id.clone(), "chev-color"), if open { t.c.ink } else { t.c.faint }, tokens::UI, window, cx);
-    let turn = transition_visual((id.clone(), "chevron"), Visual { rotate: if open { PI } else { 0.0 }, ..Visual::SHOWN }, tokens::CHEVRON, window, cx).rotate;
+    let turn = chevron_turn(id.clone(), open, PI, window, cx);
     div()
         .id(id)
         .flex()
@@ -230,4 +235,28 @@ pub fn select_trigger(id: impl Into<ElementId>, label: impl Into<SharedString>, 
         .on_hover(on_hover)
         .child(div().flex_1().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().child(label.into()))
         .child(icon(Icon::ChevronDown, r(13.)).text_color(chev_color).with_transformation(Transformation::rotate(radians(turn))))
+}
+
+#[cfg(test)]
+mod tests {
+    use core::prelude::v1::test;
+
+    use super::*;
+    use crate::motion::testkit::{assert_close, Rig};
+    use crate::motion::Ease;
+
+    fn turn_samples(reduced: bool, to: f32) -> [f32; 4] {
+        let mut rig = Rig::new(reduced, move |open, window, cx| chevron_turn("probe", open, to, window, cx));
+        rig.quartiles(true, 160, |v| *v)
+    }
+
+    /// `EarlierInChat.svelte:70`, `ProviderRow.svelte:163`, `WebSearchPanel.svelte:170,215`: a chevron turns in 160ms `ease-ui`.
+    #[test]
+    fn a_chevron_turns_over_160ms_ease_ui_and_snaps_under_reduced_motion() {
+        let q = |f: f32| Ease::Ui.sample(f);
+        for to in [std::f32::consts::FRAC_PI_2, std::f32::consts::PI] {
+            assert_close("turn", &turn_samples(false, to), &[0.0, to * q(0.25), to * q(0.5), to]);
+            assert_close("turn rm", &turn_samples(true, to), &[to; 4]);
+        }
+    }
 }

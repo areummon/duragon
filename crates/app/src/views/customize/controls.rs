@@ -279,3 +279,36 @@ pub fn ghost_pill(
     btn = btn.cursor(crate::cursors::hand()).on_hover(on_hover).button_stop(t).on_click(on_click);
     ui::pressable(&id, 0.97, tokens::PRESS, btn, window, cx)
 }
+
+#[cfg(test)]
+mod tests {
+    use core::prelude::v1::test;
+
+    use super::*;
+    use crate::motion::testkit::{row_extent, Scene};
+    use crate::theme::theme;
+
+    fn pill(reduced: bool) -> Vec<u32> {
+        let mut scene = Scene::new(reduced, 240., 80., |window, cx| {
+            let t = theme(cx);
+            div().p(px(20.)).flex().child(ghost_pill("probe-ghost", "Reset all", false, |_, _, _| {}, &t, window, cx)).into_any_element()
+        });
+        let widths = |s: &mut Scene, ms| {
+            let (lo, hi) = row_extent(&s.shot(ms), 70);
+            hi - lo
+        };
+        let rest = widths(&mut scene, 0);
+        scene.mouse(60., 35., true);
+        let down = [widths(&mut scene, 80), widths(&mut scene, 80)];
+        vec![rest, down[0], down[1]]
+    }
+
+    /// `ui.css` `.ghost:active`: 0.97 over 160ms, removed under reduced motion (`KeyboardPage`, `Appearance`, `ProvidersPanel`, `WebSearchPanel`).
+    #[test]
+    fn the_ghost_pill_presses_to_97_percent_and_not_under_reduced_motion() {
+        let w = pill(false);
+        let rest = w[0] as f32;
+        assert!(w[1] < w[0] && (w[2] as f32 - rest * 0.97).abs() <= 2.0, "pressed widths {w:?}");
+        assert!(pill(true).iter().all(|x| *x == w[0]), "reduced motion keeps the width");
+    }
+}

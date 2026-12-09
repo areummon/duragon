@@ -542,9 +542,10 @@ pub fn render(
         .flex_col();
 
     let creating = ui_state.creating;
-    if creating {
+    if ui::unfolding_live("prov-new-fold", creating, window, cx) {
         let ready = ui_state.new_ready(cx);
-        prov_list = prov_list.child(render_new_provider(ui_state, ready, t, window, cx));
+        let form = render_new_provider(ui_state, ready, t, window, cx);
+        prov_list = prov_list.children(ui::unfolding("prov-new-fold", creating, 200, form, window, cx));
     }
 
     for (i, v) in shown.iter().enumerate() {
@@ -604,12 +605,9 @@ pub fn render(
                     .child(status_text),
             )
             .child(
-                icon_with_stroke(
-                    if expanded { Icon::ChevronDown } else { Icon::ChevronRight },
-                    r(14.),
-                    Stroke::W17,
-                )
-                .text_color(t.c.faint),
+                icon_with_stroke(Icon::ChevronRight, r(14.), Stroke::W17)
+                    .text_color(t.c.faint)
+                    .with_transformation(Transformation::rotate(radians(ui::chevron_turn(SharedString::from(format!("prov-row-chev-{pid}")), expanded, std::f32::consts::FRAC_PI_2, window, cx)))),
             );
 
         let mut item = div().flex().flex_col();
@@ -618,8 +616,10 @@ pub fn render(
         }
         item = item.child(head);
 
-        if expanded {
-            item = item.child(render_provider_body(v, search_status, ui_state, t, window, cx));
+        let fold_id = SharedString::from(format!("prov-fold-{pid}"));
+        if ui::unfolding_live(fold_id.clone(), expanded, window, cx) {
+            let body = render_provider_body(v, search_status, ui_state, t, window, cx);
+            item = item.children(ui::unfolding(fold_id, expanded, 200, body, window, cx));
         }
 
         prov_list = prov_list.child(item);
@@ -739,6 +739,11 @@ pub fn model_start(groups: &[ModelGroup], current_pid: &str, current_model: &str
         .unwrap_or(0)
 }
 
+/// `ModelPicker.svelte:105`: rise -4 / .97 / 160ms from the top-right corner.
+pub const MODEL_PICKER: ui::Rising = ui::Rising { origin: ui::Origin::TopRight, y: -4.0, ms: 160 };
+/// `JobRow.svelte:92`: the thinking-level popover, align=right, 180ms.
+pub const THINKING_PICKER: ui::Rising = ui::Rising { origin: ui::Origin::TopRight, y: -4.0, ms: 180 };
+
 #[allow(clippy::too_many_arguments)]
 fn render_model_picker(
     job: JobKind,
@@ -839,7 +844,7 @@ fn render_model_picker(
         .child(search_line(query, t))
         .child(list);
 
-    let rising = ui::rising(format!("model-picker-{}", job.name()), open, ui::Rising::popover(ui::Origin::TopRight).ms(160), card, window, cx)?;
+    let rising = ui::rising(format!("model-picker-{}", job.name()), open, MODEL_PICKER, card, window, cx)?;
     Some(deferred(div().absolute().right_0().top(r(38.)).child(rising)).with_priority(40).into_any_element())
 }
 
@@ -931,7 +936,7 @@ fn render_thinking_picker(
         .on_scroll(|_, _, cx| cx.stop_propagation())
         .child(content);
 
-    let rising = ui::rising(format!("thinking-picker-{}", job.name()), open, ui::Rising::popover(ui::Origin::TopRight), card, window, cx)?;
+    let rising = ui::rising(format!("thinking-picker-{}", job.name()), open, THINKING_PICKER, card, window, cx)?;
     Some(deferred(div().absolute().right_0().top(r(38.)).child(rising)).with_priority(40).into_any_element())
 }
 
@@ -1319,7 +1324,7 @@ fn render_web_search(
             }),
         )
         .child(pinned_label)
-        .child(icon_with_stroke(Icon::ChevronDown, r(14.), Stroke::W17).text_color(t.c.faint));
+        .child(icon_with_stroke(Icon::ChevronDown, r(14.), Stroke::W17).text_color(t.c.faint).with_transformation(Transformation::rotate(radians(ui::chevron_turn("search-engine-picker-chev", ui_state.search_menu_open, std::f32::consts::PI, window, cx)))));
 
     let picker_btn = ui::pressable(&"search-engine-picker".into(), 0.97, tokens::PRESS, picker_btn, window, cx);
     let mut picker_wrap = div().relative().flex_none().child(picker_btn);
@@ -1462,15 +1467,13 @@ fn render_web_search(
                 )
                 .child(div().text_size(r(12.5)).text_color(t.c.faint).child(key_text))
                 .child(
-                    icon_with_stroke(
-                        if expanded { Icon::ChevronDown } else { Icon::ChevronRight },
-                        r(14.),
-                        Stroke::W17,
-                    )
-                    .text_color(t.c.faint),
+                    icon_with_stroke(Icon::ChevronRight, r(14.), Stroke::W17)
+                        .text_color(t.c.faint)
+                        .with_transformation(Transformation::rotate(radians(ui::chevron_turn(SharedString::from(format!("search-row-chev-{}", eng.as_str())), expanded, std::f32::consts::FRAC_PI_2, window, cx)))),
                 ),
         );
-        if expanded {
+        let fold_id = SharedString::from(format!("search-fold-{}", eng.as_str()));
+        if ui::unfolding_live(fold_id.clone(), expanded, window, cx) {
             let target = KeyTarget::Search(eng);
             let saved = eng_status.is_some_and(|e| e.has_stored_key);
             let env = eng_status.filter(|e| e.has_env_key && !e.has_stored_key).map(|e| e.env_var.as_str());
@@ -1489,16 +1492,15 @@ fn render_web_search(
                         .button_stop(t).on_click(cx.listener(move |this, _, _, cx| this.remove_key(del.clone(), cx))),
                 );
             }
-            row = row.child(
-                div()
-                    .px(r(16.))
-                    .pt(r(2.))
-                    .pb(r(16.))
-                    .flex()
-                    .flex_col()
-                    .child(key_field(target, saved, None, env, ui_state, t, window, cx))
-                    .child(foot),
-            );
+            let body = div()
+                .px(r(16.))
+                .pt(r(2.))
+                .pb(r(16.))
+                .flex()
+                .flex_col()
+                .child(key_field(target, saved, None, env, ui_state, t, window, cx))
+                .child(foot);
+            row = row.children(ui::unfolding(fold_id, expanded, 200, body, window, cx));
         }
         list = list.child(row);
     }

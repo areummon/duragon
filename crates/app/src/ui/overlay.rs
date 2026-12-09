@@ -63,6 +63,20 @@ pub fn rising_live(id: impl Into<ElementId>, open: bool, window: &mut Window, cx
     open || crate::motion::presence_live((id, "presence"), window, cx)
 }
 
+/// `unfold(ms)` (`transitions.ts`): `quintOut` height and opacity on mount and unmount, instant under reduced motion.
+/// Build `el` only while [`unfolding_live`], and pass `open` as it is now.
+pub fn unfolding(id: impl Into<ElementId>, open: bool, ms: u32, el: impl IntoElement, window: &mut Window, cx: &mut App) -> Option<AnyElement> {
+    let id: ElementId = id.into();
+    let v = presence((id.clone(), "unfold"), open, Enter::Unfold { ms }, window, cx)?;
+    Some(el.visual((id, "unfold-visual"), v))
+}
+
+/// Whether a block under [`unfolding`] with this `id` still needs building.
+pub fn unfolding_live(id: impl Into<ElementId>, open: bool, window: &mut Window, cx: &mut App) -> bool {
+    let id: ElementId = id.into();
+    open || crate::motion::presence_live((id, "unfold"), window, cx)
+}
+
 /// A popover card (spec 4.7, `Popover.svelte`, `ui.css:1-14`): paper, 1px rule, radius 10, `lift`, padding 4,
 /// min-width 200, 14px/1.3. It rises from 4px above (below, when it opens upward) with scale 0.97 over 180ms
 /// `quintOut`, scaling around its `origin` corner. Returns nothing once it is gone.
@@ -386,7 +400,7 @@ mod tests {
     }
 
     /// The numbers every rising surface must carry, from `transitions.ts` `rise` and each Svelte call site.
-    fn expect_rise(label: &str, spec: Rising, origin: Origin, y: f32, ms: u32) {
+    pub(crate) fn expect_rise(label: &str, spec: Rising, origin: Origin, y: f32, ms: u32) {
         assert_eq!((spec.origin, spec.y, spec.ms), (origin, y, ms), "{label}: spec");
         let (o, ty, s) = rise_samples(spec, false);
         let q = |f: f32| quint(f);
@@ -406,6 +420,21 @@ mod tests {
         expect_rise("popover left", Rising::popover(Origin::TopLeft), Origin::TopLeft, -4.0, 180);
         assert_eq!(Origin::TopRight.point(), point(1.0, 0.0));
         assert_eq!(Origin::BottomLeft.point(), point(0.0, 1.0));
+    }
+
+    /// The surfaces whose Svelte call sites differ from the default popover, by their `rise` arguments.
+    #[test]
+    fn each_rising_site_carries_its_svelte_numbers() {
+        use crate::editor::toolbar::SELECTION_MENU;
+        use crate::views::customize::providers::{MODEL_PICKER, THINKING_PICKER};
+        use crate::views::customize::voice::VOICE_PICKER;
+        use crate::views::thread_card::THREAD_MENU;
+        expect_rise("thread menu", THREAD_MENU, Origin::TopRight, -4.0, 160);
+        expect_rise("model picker", MODEL_PICKER, Origin::TopRight, -4.0, 160);
+        expect_rise("voice picker", VOICE_PICKER, Origin::TopRight, -4.0, 180);
+        expect_rise("thinking picker", THINKING_PICKER, Origin::TopRight, -4.0, 180);
+        expect_rise("selection toolbar above", SELECTION_MENU, Origin::TopLeft, 0.0, 160);
+        expect_rise("selection toolbar below", SELECTION_MENU.y(-4.0), Origin::TopLeft, -4.0, 160);
     }
 
     #[test]
@@ -430,5 +459,56 @@ mod tests {
 
     fn close_to(a: f32, b: f32) -> bool {
         crate::motion::testkit::close(a, b)
+    }
+}
+
+#[cfg(test)]
+mod unfold_tests {
+    use core::prelude::v1::test;
+
+    use super::*;
+    use crate::motion::testkit::{assert_close, Rig};
+    use crate::motion::Ease;
+
+    fn sample(ms: u32, reduced: bool, opening: bool) -> ([f32; 4], [f32; 4]) {
+        let mut rig = Rig::new(reduced, move |open, window, cx| presence("probe", open, Enter::Unfold { ms }, window, cx));
+        if !opening {
+            rig.open.set(true);
+            rig.frame();
+            rig.at(ms as u64 + 10);
+        }
+        let height = rig.quartiles(opening, ms as u64, |v| v.map_or(0.0, |v| v.reveal));
+        (height, [0.0; 4])
+    }
+
+    /// `unfold` in `transitions.ts`: height and opacity follow `quintOut`; the 200/260/160ms call sites of the unfolds.
+    #[test]
+    fn unfold_sites_open_and_fold_by_quint_out_and_are_instant_under_reduced_motion() {
+        let q = |f: f32| Ease::QuintOut.sample(f);
+        for ms in [160u32, 200, 260] {
+            let (open, _) = sample(ms, false, true);
+            assert_close(&format!("unfold {ms} open"), &open, &[0.0, q(0.25), q(0.5), 1.0]);
+            let (shut, _) = sample(ms, false, false);
+            assert_close(&format!("unfold {ms} fold"), &shut, &[1.0, 1.0 - q(0.25), 1.0 - q(0.5), 0.0]);
+            let (rm, _) = sample(ms, true, true);
+            assert_close(&format!("unfold {ms} rm"), &rm, &[1.0; 4]);
+        }
+    }
+
+    #[test]
+    fn an_unfolding_block_is_built_until_its_fold_ends() {
+        let mut rig = Rig::new(false, move |open, window, cx| {
+            let live = unfolding_live("probe", open, window, cx);
+            let height = unfolding("probe", open, 200, div(), window, cx).is_some();
+            (live, height)
+        });
+        assert_eq!(rig.frame(), (false, false));
+        rig.open.set(true);
+        assert_eq!(rig.frame(), (true, true));
+        rig.at(210);
+        rig.open.set(false);
+        assert_eq!(rig.frame(), (true, true), "folding starts shown");
+        assert_eq!(rig.at(100), (true, true), "half way");
+        assert_eq!(rig.at(110), (false, false), "gone after 200ms");
     }
 }

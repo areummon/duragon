@@ -13,6 +13,9 @@ use crate::ui::text_field::{EnterKey, TextField, TextFieldEvent};
 use crate::ui::{self, icon_with_stroke, r, Icon, Stroke};
 use crate::verify::test_id::{TestId, TestIdExt};
 
+/// `TellCard.svelte:30`: the card unfolds in 260ms and folds away again.
+pub const UNFOLD_ID: &str = "tell-card-fold";
+
 pub struct TellCard {
     brief: Entity<TextField>,
     note_id: Option<String>,
@@ -115,7 +118,8 @@ impl TellCard {
 impl Render for TellCard {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let models = Models::get(cx).clone();
-        if !models.layers.read(cx).is_open(&Layer::TellCard) {
+        let open = models.layers.read(cx).is_open(&Layer::TellCard);
+        if !ui::unfolding_live(UNFOLD_ID, open, window, cx) {
             return div().into_any_element();
         }
         let Some(scope) = models.session.read(cx).scope().cloned() else {
@@ -238,7 +242,7 @@ impl Render for TellCard {
                     .child(save_btn),
             );
 
-        div().py(px(12.)).w_full().child(card).into_any_element()
+        ui::unfolding(UNFOLD_ID, open, 260, div().py(px(12.)).w_full().child(card), window, cx).unwrap_or_else(|| div().into_any_element())
     }
 }
 

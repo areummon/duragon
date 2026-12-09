@@ -16,6 +16,10 @@ use crate::verify::test_id::{TestId, TestIdExt};
 
 use super::time_fmt::{format_trash_when, local_utc_offset_secs, now_ms};
 
+use std::time::Duration;
+
+const ROW_FOLD_MS: u64 = 200;
+
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub enum TrashAsk {
     Row(NoteId),
@@ -24,6 +28,8 @@ pub enum TrashAsk {
 
 pub struct TrashDialog {
     notes: Vec<TrashedNote>,
+    /// Rows that left the list, with where they stood and when, so they can fold away (`out:unfold` 200ms).
+    leaving: Vec<(usize, TrashedNote, std::time::Instant)>,
     unreadable: usize,
     loaded: bool,
     asking: Option<TrashAsk>,
@@ -45,6 +51,7 @@ impl TrashDialog {
                 this.asking = None;
                 this.loaded = false;
                 this.notes.clear();
+                this.leaving.clear();
                 this.unreadable = 0;
                 this.load_trash(cx);
             }
@@ -65,6 +72,7 @@ impl TrashDialog {
 
         Self {
             notes: Vec::new(),
+            leaving: Vec::new(),
             unreadable: 0,
             loaded: false,
             asking: None,
@@ -132,6 +140,12 @@ impl TrashDialog {
                 }
                 match res {
                     Ok(list) => {
+                        let now = cx.background_executor().now();
+                        for (i, old) in d.notes.iter().enumerate() {
+                            if !list.notes.iter().any(|n| n.id == old.id) {
+                                d.leaving.push((i, old.clone(), now));
+                            }
+                        }
                         d.notes = list.notes;
                         d.unreadable = list.unreadable;
                         d.loaded = true;
@@ -389,7 +403,14 @@ impl Render for TrashDialog {
                     .flex()
                     .flex_col();
 
-                for note in self.notes.clone() {
+                let now_i = cx.background_executor().now();
+                let fold = Duration::from_millis(ROW_FOLD_MS);
+                self.leaving.retain(|(_, _, at)| now_i.saturating_duration_since(*at) < fold);
+                let mut rows: Vec<(TrashedNote, bool)> = self.notes.iter().cloned().map(|n| (n, true)).collect();
+                for (i, n, _) in &self.leaving {
+                    rows.insert((*i).min(rows.len()), (n.clone(), false));
+                }
+                for (note, present) in rows {
                     let asking_this = matches!(self.asking, Some(TrashAsk::Row(ref id)) if *id == note.id);
                     let id_str = note.id.to_string();
                     let title = if note.title.is_empty() { "Untitled".to_string() } else { note.title.clone() };
@@ -481,7 +502,14 @@ impl Render for TrashDialog {
                             ));
                     }
 
-                    list = list.child(row);
+                    let fold_v = crate::motion::transition_visual(
+                        SharedString::from(format!("trash-row-{}", note.id)),
+                        crate::motion::Visual::SHOWN.with_reveal(if present { 1.0 } else { 0.0 }).with_opacity(if present { 1.0 } else { 0.0 }),
+                        crate::motion::Motion::new(ROW_FOLD_MS as u32, crate::motion::Ease::QuintOut),
+                        window,
+                        cx,
+                    );
+                    list = list.child(row.visual(SharedString::from(format!("trash-row-vis-{}", note.id)), fold_v));
                 }
 
                 card = card.child(list);

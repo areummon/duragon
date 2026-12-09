@@ -42,6 +42,8 @@ impl VoiceView {
     }
 }
 
+const DOWNLOAD_BAR: crate::motion::Motion = crate::motion::Motion::new(120, crate::motion::Ease::Linear);
+
 const MODELS: [(ModelKind, &str, &str, &str); 3] = [
     (ModelKind::Stt, "Parakeet", "Speech to text", "482 MB"),
     (ModelKind::Vad, "Silero VAD", "Hands-free listening", "about 1 MB"),
@@ -292,6 +294,7 @@ pub fn render(
         model_list = model_list.child(row);
         if state == Some(ModelState::Downloading) {
             let progress = status.map_or(0.0, |st| st.progress).clamp(0.0, 1.0);
+            let progress = crate::motion::transition_value(SharedString::from(format!("voice-progress-{name}")), progress, DOWNLOAD_BAR, window, cx);
             model_list = model_list.child(
                 div().h(r(2.)).bg(t.c.rule).child(div().h_full().w(relative(progress)).bg(t.c.ink)),
             );
@@ -617,6 +620,9 @@ pub fn voice_groups<'a>(options: &'a [VoiceOption], query: &str) -> Vec<(String,
     out
 }
 
+/// `VoicePicker.svelte:93`: rise -4 / .97 / 180ms from the top-right corner.
+pub const VOICE_PICKER: ui::Rising = ui::Rising { origin: ui::Origin::TopRight, y: -4.0, ms: 180 };
+
 #[allow(clippy::too_many_arguments)]
 fn render_voice_picker(
     which: OpenJobPicker,
@@ -761,15 +767,15 @@ fn render_voice_picker(
                 .cursor(crate::cursors::hand())
                 .on_mouse_down(
                     MouseButton::Left,
-                    cx.listener(|this, _, _, cx| {
+                    cx.listener(|this, _, window, cx| {
                         cx.stop_propagation();
                         this.providers_ui.open_picker = None;
-                        this.scroll_to_end();
+                        this.scroll_to_end(window, cx);
                         cx.notify();
                     }),
                 )
                 .child(if is_voice { "Get more voices" } else { "Get more models" }),
         );
-    let rising = ui::rising(format!("voice-picker-{which:?}"), open, ui::Rising::popover(ui::Origin::TopRight), card, window, cx)?;
+    let rising = ui::rising(format!("voice-picker-{which:?}"), open, VOICE_PICKER, card, window, cx)?;
     Some(deferred(div().absolute().right_0().top(r(38.)).child(rising)).with_priority(40).into_any_element())
 }

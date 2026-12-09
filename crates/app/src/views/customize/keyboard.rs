@@ -9,7 +9,7 @@ use gpui_kit::*;
 use crate::state::keymap::{AppAction, Scope, APP_ACTIONS};
 use crate::state::Models;
 use crate::theme::{TextColor, Theme};
-use crate::ui::r;
+use crate::ui::{self, r};
 use crate::verify::test_id::{TestId, TestIdExt};
 
 use super::controls::{ghost_pill, group_head, section_head, switch_row};
@@ -68,7 +68,7 @@ pub fn render(
         cx,
     ));
 
-    if s.vim_mode {
+    if ui::unfolding_live("kbd-vim-ref", s.vim_mode, window, cx) {
         let render_col = |heading: &'static str, rows: &[(&'static str, &'static str)]| {
             let mut list = div().flex().flex_col().gap(r(7.));
             for &(keys, label) in rows {
@@ -108,20 +108,19 @@ pub fn render(
                 .child(list)
         };
 
-        editing_group = editing_group.child(
-            div()
-                .mt(r(10.))
-                .px(r(16.))
-                .py(r(14.))
-                .border_1()
-                .border_color(t.c.rule)
-                .rounded(r(12.))
-                .bg(t.c.shelf)
-                .flex()
-                .gap(r(20.))
-                .child(render_col("Motions & edits", VIM_MOTIONS))
-                .child(render_col("Duragon in Normal mode", VIM_DURAGON)),
-        );
+        let reference = div()
+            .mt(r(10.))
+            .px(r(16.))
+            .py(r(14.))
+            .border_1()
+            .border_color(t.c.rule)
+            .rounded(r(12.))
+            .bg(t.c.shelf)
+            .flex()
+                    .gap(r(20.))
+            .child(render_col("Motions & edits", VIM_MOTIONS))
+            .child(render_col("Duragon in Normal mode", VIM_DURAGON));
+        editing_group = editing_group.children(ui::unfolding("kbd-vim-ref", s.vim_mode, 200, reference, window, cx));
     }
 
     let editing_section = div()
@@ -244,18 +243,18 @@ pub fn render(
                     )
                     .child(controls),
             );
-            if let Some((err_action, msg)) = rebind_error {
-                if *err_action == action {
-                    row_wrap = row_wrap.child(
-                        div()
-                            .px(r(16.))
-                            .pb(r(10.))
-                            .text_size(r(12.5))
-                            .line_height(relative(1.35))
-                            .text_color(t.c.text(TextColor::Red))
-                            .child(msg.clone()),
-                    );
+            let err_id = SharedString::from(format!("kbd-row-error-{action:?}"));
+            let shown = rebind_error.filter(|(a, _)| *a == action).map(|(_, m)| m.clone());
+            let last = window.use_keyed_state(err_id.clone(), cx, |_, _| String::new());
+            if let Some(m) = &shown {
+                if last.read(cx) != m {
+                    last.update(cx, |l, _| l.clone_from(m));
                 }
+            }
+            if ui::unfolding_live(err_id.clone(), shown.is_some(), window, cx) {
+                let msg = last.read(cx).clone();
+                let line = div().px(r(16.)).pb(r(10.)).text_size(r(12.5)).line_height(relative(1.35)).text_color(t.c.text(TextColor::Red)).child(msg);
+                row_wrap = row_wrap.children(ui::unfolding(err_id, shown.is_some(), 160, line, window, cx));
             }
             list = list.child(row_wrap);
         }
