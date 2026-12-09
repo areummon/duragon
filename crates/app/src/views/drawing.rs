@@ -13,6 +13,8 @@ use std::hash::{DefaultHasher, Hash, Hasher};
 use std::sync::{Arc, LazyLock, Mutex};
 use std::time::Instant;
 
+pub mod stroke;
+
 use crate::ui::KeyStop;
 use duragon_core::model::DrawingState;
 use gpui_kit::base::FocusTrapElement;
@@ -571,18 +573,23 @@ pub fn render_layered_drawing(svg: &str, t: &Theme) -> Result<Arc<LayeredDrawing
     result
 }
 
-fn rasterize_layered_drawing(svg: &str, t: &Theme) -> Result<Arc<LayeredDrawing>, String> {
-    let captions = extract_step_captions(svg);
-    let opts = usvg_options();
-
+/// The drawing with its theme substituted and its viewBox cropped to what is drawn, which every layer of it shares.
+fn prepared_svg(svg: &str, t: &Theme, opts: &resvg::usvg::Options<'static>) -> Result<String, String> {
     let mut full_svg = preprocess_svg(svg, t, None);
-    let full_tree = resvg::usvg::Tree::from_str(&full_svg, &opts).map_err(|e| e.to_string())?;
+    let full_tree = resvg::usvg::Tree::from_str(&full_svg, opts).map_err(|e| e.to_string())?;
     if let Some((vx, _vy, vw, _vh)) = parse_viewbox(&full_svg) {
         let bbox = full_tree.root().bounding_box();
         if bbox.height() > 0.0 && vw > 0.0 {
             full_svg = replace_viewbox(&full_svg, vx, bbox.top() - VIEWBOX_PAD, vw, bbox.height() + VIEWBOX_PAD * 2.0);
         }
     }
+    Ok(full_svg)
+}
+
+fn rasterize_layered_drawing(svg: &str, t: &Theme) -> Result<Arc<LayeredDrawing>, String> {
+    let captions = extract_step_captions(svg);
+    let opts = usvg_options();
+    let full_svg = prepared_svg(svg, t, &opts)?;
 
     if captions.is_empty() {
         let r = rasterize_svg_tree(&full_svg, &opts)?;
@@ -642,6 +649,24 @@ struct PlaybackState {
     transitions: Vec<Option<StepTransition>>,
 }
 
+impl PlaybackState {
+    /// `goto()` stops the autoplay timer but lets the reveals already running finish, so each step still in its fade or
+    /// draw-on keeps going on its own clock.
+    fn stop_autoplay(&mut self, now: Instant) {
+        if !self.playing {
+            return;
+        }
+        self.playing = false;
+        let elapsed = now.saturating_duration_since(self.started_at).as_secs_f32() * 1000.0;
+        for i in 0..self.shown.min(self.transitions.len()) {
+            let reveal_at = STEP_INITIAL_MS as f32 + i as f32 * STEP_INTERVAL_MS as f32;
+            if elapsed < reveal_at + STEP_FADE_MS.max(stroke::DRAW_MS) && self.transitions[i].is_none() {
+                self.transitions[i] = Some(StepTransition::Reveal(self.started_at + std::time::Duration::from_secs_f32(reveal_at / 1000.0)));
+            }
+        }
+    }
+}
+
 /// Renders an AI drawing card (`pending` / `failed` / `done`) with step playback controls and optional
 /// "See it larger" button (`Drawing.svelte`).
 #[allow(clippy::too_many_arguments)]
@@ -697,7 +722,8 @@ pub fn render_drawing_card(
                 transitions: vec![None; total],
             });
 
-            let (shown, base_opacity, step_opacities, still_animating) = {
+            let rm = t.reduced_motion;
+            let (shown, base_opacity, step_opacities, step_draws, still_animating) = {
                 let mut st = state.read(cx).clone();
                 let mut mutated = false;
                 if st.svg_hash != svg_h || st.transitions.len() != total {
@@ -711,6 +737,7 @@ pub fn render_drawing_card(
 
                 let mut base_op = 1.0f32;
                 let mut opacities = vec![0.0f32; total];
+                let mut draws: Vec<Option<f32>> = vec![None; total];
                 let mut animating = false;
 
                 if let Some(step) = forced_step {
@@ -757,6 +784,10 @@ pub fn render_drawing_card(
                                 if p < 1.0 {
                                     animating = true;
                                 }
+                                if !rm && elapsed_ms - reveal_at < stroke::DRAW_MS {
+                                    draws[i] = Some(elapsed_ms - reveal_at);
+                                    animating = true;
+                                }
                             }
                         }
                         if !animating {
@@ -768,10 +799,13 @@ pub fn render_drawing_card(
                     for (i, op) in opacities.iter_mut().enumerate() {
                         match st.transitions[i] {
                             Some(StepTransition::Reveal(at)) => {
-                                let p = (now.saturating_duration_since(at).as_secs_f32() * 1000.0 / STEP_FADE_MS)
-                                    .clamp(0.0, 1.0);
+                                let ms = now.saturating_duration_since(at).as_secs_f32() * 1000.0;
+                                let p = (ms / STEP_FADE_MS).clamp(0.0, 1.0);
                                 *op = Ease::Step.sample(p).clamp(0.0, 1.0);
-                                if p < 1.0 {
+                                if !rm && ms < stroke::DRAW_MS {
+                                    draws[i] = Some(ms);
+                                }
+                                if p < 1.0 || (!rm && ms < stroke::DRAW_MS) {
                                     animating = true;
                                 } else {
                                     st.transitions[i] = None;
@@ -799,7 +833,7 @@ pub fn render_drawing_card(
                 if mutated {
                     state.update(cx, |s, _| *s = st.clone());
                 }
-                (st.shown, base_op, opacities, animating)
+                (st.shown, base_op, opacities, draws, animating)
             };
 
             if still_animating {
@@ -847,15 +881,16 @@ pub fn render_drawing_card(
                         ),
                 );
             }
-            for (step_img, &op) in rendered.steps.iter().zip(&step_opacities) {
+            for (i, (step_img, &op)) in rendered.steps.iter().zip(&step_opacities).enumerate() {
                 if op > 0.001 {
+                    let source = step_draws[i].and_then(|ms| stroke::frame_image(svg_str, &t, i, ms, window)).unwrap_or_else(|| step_img.clone());
                     stack = stack.child(
                         div()
                             .absolute()
                             .inset_0()
                             .opacity(op)
                             .child(
-                                img(ImageSource::Render(step_img.clone()))
+                                img(ImageSource::Render(source))
                                     .w(px(draw_w))
                                     .h(px(draw_h)),
                             ),
@@ -960,7 +995,7 @@ pub fn render_drawing_card(
                             let now = cx.background_executor().now();
                             st_prev.update(cx, |s, cx| {
                                 let prev = s.shown;
-                                s.playing = false;
+                                s.stop_autoplay(now);
                                 s.shown = s.shown.saturating_sub(1).max(1);
                                 if s.shown < prev {
                                     if let Some(slot) = s.transitions.get_mut(s.shown) {
@@ -988,7 +1023,7 @@ pub fn render_drawing_card(
                             let now = cx.background_executor().now();
                             st_next.update(cx, |s, cx| {
                                 let prev = s.shown;
-                                s.playing = false;
+                                s.stop_autoplay(now);
                                 s.shown = (s.shown + 1).min(total);
                                 if s.shown > prev {
                                     if let Some(slot) = s.transitions.get_mut(prev) {
