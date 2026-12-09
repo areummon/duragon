@@ -557,7 +557,8 @@ pub fn render_ink_text(props: InkTextProps<'_>, window: &mut Window, cx: &mut Ap
 /// `render_ink_text` over blocks the caller already parsed, so a settled message is parsed once.
 pub fn render_ink_blocks(props: InkTextProps<'_>, blocks: &[Block], window: &mut Window, cx: &mut App) -> AnyElement {
     let t = theme(cx);
-    let animate = props.elapsed_ms.is_some() && !t.reduced_motion;
+    let animate = props.elapsed_ms.is_some();
+    let rm = t.reduced_motion;
     let elapsed = props.elapsed_ms.unwrap_or(f32::MAX);
 
     let mut order: usize = 0;
@@ -619,7 +620,7 @@ pub fn render_ink_blocks(props: InkTextProps<'_>, blocks: &[Block], window: &mut
             Block::Code { lang, code: src } => {
                 let my_order = order;
                 order += 1;
-                let (opacity, rise_y) = block_anim(animate, elapsed, my_order, &mut still_animating);
+                let (opacity, rise_y) = block_anim(animate, elapsed, my_order, rm, &mut still_animating);
                 let top_m = if bi == 0 { props.font_size * 0.15 } else { props.font_size * 0.5 };
                 let bot_m = props.font_size * 0.5;
                 let block_el = render_code_block(
@@ -646,7 +647,7 @@ pub fn render_ink_blocks(props: InkTextProps<'_>, blocks: &[Block], window: &mut
             Block::Math { tex } => {
                 let my_order = order;
                 order += 1;
-                let (opacity, rise_y) = block_anim(animate, elapsed, my_order, &mut still_animating);
+                let (opacity, rise_y) = block_anim(animate, elapsed, my_order, rm, &mut still_animating);
                 let top_m = if bi == 0 { props.font_size * 0.15 } else { props.font_size * 0.5 };
                 let bot_m = props.font_size * 0.5;
                 let math_el = render_math_element(
@@ -686,6 +687,15 @@ pub fn render_ink_blocks(props: InkTextProps<'_>, blocks: &[Block], window: &mut
     col.into_any_element()
 }
 
+/// `ink-word` opacity: 0 at 0%, 0.55 at 35%, 1 at 100%, with `ease-ink` on each of the two segments.
+pub fn ink_word_opacity(local: f32) -> f32 {
+    if local < 0.35 {
+        0.55 * Ease::Ink.sample(local / 0.35)
+    } else {
+        0.55 + 0.45 * Ease::Ink.sample((local - 0.35) / 0.65)
+    }
+}
+
 /// Computes the animated word RGBA (warm sepia -> `base`, alpha `0 -> base.a` with `Ease::Ink`
 /// over 640ms and 19ms/word stagger) and whether the word is still animating.
 pub fn word_ink_color(base: Rgba, elapsed: f32, order: usize, t: &Theme) -> (Rgba, bool) {
@@ -693,7 +703,7 @@ pub fn word_ink_color(base: Rgba, elapsed: f32, order: usize, t: &Theme) -> (Rgb
     let active = local < 1.0;
     let eased = Ease::Ink.sample(local).clamp(0.0, 1.0);
     let shifted = theme::mix(base, eased, t.mix.ink_word_start);
-    (theme::with_alpha(shifted, base.a * eased), active)
+    (theme::with_alpha(shifted, base.a * ink_word_opacity(local)), active)
 }
 
 fn word_anim_color(base: Rgba, elapsed: f32, order: usize, still_animating: &mut bool, t: &Theme) -> Rgba {
@@ -717,7 +727,8 @@ pub fn word_highlight_style(c: Rgba) -> HighlightStyle {
     }
 }
 
-fn block_anim(animate: bool, elapsed: f32, order: usize, still_animating: &mut bool) -> (f32, f32) {
+/// `ink-in`: opacity and translateY(2px) to 0, or opacity only under reduced motion.
+fn block_anim(animate: bool, elapsed: f32, order: usize, rm: bool, still_animating: &mut bool) -> (f32, f32) {
     if !animate {
         return (1.0, 0.0);
     }
@@ -726,7 +737,7 @@ fn block_anim(animate: bool, elapsed: f32, order: usize, still_animating: &mut b
         *still_animating = true;
     }
     let eased = Ease::Ink.sample(local).clamp(0.0, 1.0);
-    (eased, 2.0 * (1.0 - eased))
+    (eased, if rm { 0.0 } else { 2.0 * (1.0 - eased) })
 }
 
 fn render_plain_para(
@@ -843,7 +854,12 @@ fn render_rich_para(
             Inline::Math(tex) => {
                 let my_order = *order;
                 *order += 1;
-                let (opacity, _) = block_anim(animate, elapsed, my_order, still_animating);
+                let opacity = if animate {
+                    let c = word_anim_color(props.color, elapsed, my_order, still_animating, t);
+                    (c.a / props.color.a.max(0.001)).clamp(0.0, 1.0)
+                } else {
+                    1.0
+                };
                 let el = render_math_element(
                     (base_id.clone(), SharedString::from(format!("im-{item_idx}"))),
                     tex,
@@ -863,6 +879,11 @@ fn render_rich_para(
     }
 
     flow.into_any_element()
+}
+
+/// `.code-tools`: hidden until the block is pointed at, then `opacity` 0 to 1 over 150ms `ease-ui`, and back.
+pub fn code_tools_opacity(id: impl Into<crate::motion::TransitionId>, shown: bool, window: &mut Window, cx: &mut App) -> f32 {
+    crate::motion::transition_visual(id, crate::motion::Visual::SHOWN.with_opacity(if shown { 1.0 } else { 0.0 }), crate::motion::tokens::UI, window, cx).opacity
 }
 
 fn render_code_block(
@@ -902,12 +923,14 @@ fn render_code_block(
         .on_hover(on_hover)
         .child(styled);
 
-    if copyable && hovered {
+    if copyable {
         let src_copy = src.to_string();
-        let copy_id: ElementId = (id, "copy").into();
+        let copy_id: ElementId = (id.clone(), "copy").into();
+        let tools = code_tools_opacity((id, "tools"), hovered, window, cx);
         wrap = wrap.child(
             div()
                 .id(copy_id)
+                .opacity(tools)
                 .absolute()
                 .top(px(4.))
                 .right(px(4.))
@@ -1040,7 +1063,21 @@ fn render_math_element(
         }
         if tip_shown {
             hit = hit.bg(t.c.riddle_wash);
-            if let Some(tip) = ui::tooltip((sym_id, "tip"), true, sym.meaning.clone(), window, cx) {
+        }
+        {
+            if let Some(tip_alpha) = crate::views::symbol_tip::tip_opacity(&sym_id, tip_shown, window, cx) {
+                let tip = div()
+                    .max_w(r(240.))
+                    .px(r(8.))
+                    .py(r(4.))
+                    .rounded(r(6.))
+                    .bg(t.c.paper)
+                    .shadow(ui::shadows(&t.shadow.lift))
+                    .text_color(t.c.ink)
+                    .text_size(r(12.5))
+                    .line_height(relative(1.4))
+                    .opacity(tip_alpha)
+                    .child(sym.meaning.clone());
                 // The tip flips below when there is no room above it (`symbolTip.ts` `place`); the pointer stands in for the anchor's top.
                 let room_above = f32::from(window.mouse_position().y) - sym.height * 0.5 - 6.0 - SYMBOL_TIP_HEIGHT >= 8.0;
                 let holder = div().absolute().left_0();
@@ -1094,5 +1131,69 @@ mod tests {
         let first = &located[0];
         let hit = lookup_symbol_at(&located, first.x + first.width * 0.5, first.y + first.height * 0.5);
         assert_eq!(hit.map(|s| s.meaning.as_str()), Some(first.meaning.as_str()));
+    }
+}
+
+#[cfg(test)]
+mod motion_tests {
+    use core::prelude::v1::test;
+
+    use super::*;
+
+    #[test]
+    fn an_ink_word_reaches_0_55_at_35_percent_with_ease_ink_on_each_segment() {
+        let e = |t: f32| Ease::Ink.sample(t);
+        let cases = [(0.0, 0.0), (0.175, 0.55 * e(0.5)), (0.35, 0.55), (0.675, 0.55 + 0.45 * e(0.5)), (1.0, 1.0)];
+        for (local, want) in cases {
+            let got = ink_word_opacity(local);
+            assert!((got - want).abs() < 1e-4, "at {local}: got {got}, want {want}");
+        }
+    }
+
+    #[test]
+    fn a_word_is_transparent_at_the_start_half_there_at_35_percent_and_settled_at_640ms() {
+        let light = Theme::resolve(&theme::ThemeInputs::default(), false);
+        let base = light.c.riddle;
+        let (c0, _) = word_ink_color(base, 0.0, 0, &light);
+        let (c35, _) = word_ink_color(base, 0.35 * INK_WORD_DURATION_MS, 0, &light);
+        let (c100, active) = word_ink_color(base, INK_WORD_DURATION_MS, 0, &light);
+        assert!(c0.a < 1e-4, "{}", c0.a);
+        assert!((c35.a - 0.55 * base.a).abs() < 1e-4, "{}", c35.a);
+        assert!((c100.a - base.a).abs() < 1e-4 && !active);
+        let (stagger, _) = word_ink_color(base, INK_WORD_STAGGER_MS * 3.0, 3, &light);
+        assert!(stagger.a < 1e-4, "word 3 starts 57ms in: {}", stagger.a);
+    }
+
+    #[test]
+    fn a_block_rises_2px_and_fades_but_only_fades_under_reduced_motion() {
+        let mut still = false;
+        let (o, y) = block_anim(true, 0.0, 0, false, &mut still);
+        assert_eq!((o, y), (0.0, 2.0));
+        assert!(still);
+        let local = 0.5;
+        let e = Ease::Ink.sample(local);
+        let (o, y) = block_anim(true, local * INK_WORD_DURATION_MS, 0, false, &mut still);
+        assert!((o - e).abs() < 1e-4 && (y - 2.0 * (1.0 - e)).abs() < 1e-4);
+        let (o, y) = block_anim(true, local * INK_WORD_DURATION_MS, 0, true, &mut still);
+        assert!((o - e).abs() < 1e-4 && y == 0.0, "reduced keeps the fade: {o} {y}");
+    }
+
+    #[test]
+    fn the_code_tools_fade_over_150ms_ease_ui_on_hover() {
+        use crate::verify::probe::Rig;
+        use std::cell::Cell;
+        use std::rc::Rc;
+        let hovered = Rc::new(Cell::new(false));
+        let flag = hovered.clone();
+        let mut rig = Rig::new(false, move |w, cx| code_tools_opacity("c", flag.get(), w, cx));
+        assert_eq!(rig.frame(), 0.0);
+        hovered.set(true);
+        rig.frame();
+        let half = rig.at(75);
+        assert!((half - Ease::Ui.sample(0.5)).abs() < 2e-3, "{half}");
+        assert!((rig.at(75) - 1.0).abs() < 2e-3);
+        hovered.set(false);
+        rig.frame();
+        assert!((rig.at(75) - (1.0 - Ease::Ui.sample(0.5))).abs() < 2e-3);
     }
 }

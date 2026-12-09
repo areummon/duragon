@@ -381,9 +381,7 @@ impl Render for MarginLayer {
         let ended: Vec<String> = self.pencil_started.keys().filter(|k| !active_set.contains(k.as_str())).cloned().collect();
         for target in ended {
             if let Some(started) = self.pencil_started.remove(&target) {
-                if !t.reduced_motion {
-                    self.pencil_fading.insert(target, (started, now));
-                }
+                self.pencil_fading.insert(target, (started, now));
             }
         }
         let fade = Duration::from_millis(PENCIL_FADE_MS);
@@ -520,11 +518,8 @@ impl Render for MarginLayer {
 
         // Request frames while reading pencil is actively drawing.
         let reduced = t.reduced_motion;
-        if !reading_ranges.is_empty() && !reduced {
-            let still_drawing = reading_ranges.iter().any(|r| r.elapsed_s < 2.5 || !r.reading);
-            if still_drawing {
-                window.request_animation_frame();
-            }
+        if reading_ranges.iter().any(|r| !r.reading || (!reduced && r.elapsed_s < 2.5)) {
+            window.request_animation_frame();
         }
 
         let mut layer = div()
@@ -623,7 +618,7 @@ impl Render for MarginLayer {
                             .absolute()
                             .left(px(last.x2 + 10.0))
                             .top(px(last.mid - 5.5))
-                            .child(effects::blot_waiting(
+                            .child(effects::blot_reading(
                                 SharedString::from(format!("reading-blot-{idx}")),
                                 "reading",
                                 r(11.),
@@ -642,22 +637,14 @@ impl Render for MarginLayer {
                     let lines = measure_pencil_lines(&rects, page_origin);
                     if let Some(last) = lines.last() {
                         let elapsed = now.saturating_duration_since(*at).as_secs_f32() / (QUIET_MS as f32 / 1000.0);
-                        let op = if reduced {
-                            0.8
-                        } else if elapsed < 0.15 {
-                            (elapsed / 0.15).clamp(0.0, 1.0)
-                        } else if elapsed < 0.75 {
-                            1.0
-                        } else {
-                            (1.0 - (elapsed - 0.75) / 0.25).clamp(0.0, 1.0)
-                        };
+                        let (op, dx) = effects::quiet_mark(elapsed, reduced);
                         if !reduced && elapsed < 1.0 {
                             window.request_animation_frame();
                         }
                         layer = layer.child(
                             div()
                                 .absolute()
-                                .left(px(last.x2 + 10.0))
+                                .left(px(last.x2 + 10.0 + dx))
                                 .top(px(last.y - 19.0))
                                 .opacity(op)
                                 .font_family(t.font.voice)
@@ -695,7 +682,7 @@ impl Render for MarginLayer {
                 1.0
             };
 
-            let (slot_y, slot_op) = if resizing || layout_changed {
+            let (slot_y, slot_op) = if resizing {
                 (slot.y, target_op)
             } else {
                 let v = transition_visual(
