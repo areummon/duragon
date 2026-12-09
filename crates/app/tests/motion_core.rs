@@ -442,3 +442,47 @@ fn a_sidebar_menu_veils_between_views_but_not_when_it_opens() {
         close(o.expect("the new view veils in"), Ease::Step.sample(*ms as f32 / 150.0), &format!("veil at {ms}ms"));
     }
 }
+
+fn page_rises() -> Vec<(String, Visual)> {
+    let mut v: Vec<_> = duragon_app::motion::probe::keys()
+        .into_iter()
+        .filter(|k| k.starts_with("customize-page-view"))
+        .filter_map(|k| Some((k.clone(), duragon_app::motion::probe::get::<Option<Visual>>(&k)??)))
+        .collect();
+    v.sort_by(|a, b| a.0.cmp(&b.0));
+    v
+}
+
+fn open_customize(h: &mut Harness, page: duragon_app::state::CustomizePage) {
+    use duragon_app::state::Modal;
+    h.cx.update_window(h.window, |_, window, cx| {
+        Models::cloned(cx).layers.update(cx, |l, cx| l.open(Layer::Modal(Modal::Customize(page)), window, cx));
+    })
+    .expect("open customize");
+    h.draw();
+}
+
+/// Master's page `in:rise` is local to its `{#key page}`: the dialog opening does not play it, each page change plays it
+/// from the start, however soon after the last one.
+#[test]
+fn customize_pages_rise_on_a_page_change_and_not_when_the_dialog_opens() {
+    use duragon_app::state::CustomizePage::{Appearance, General};
+    let mut h = launch(Fixture::default());
+    open_customize(&mut h, General);
+    for frame in h.sample(&[0, 32, 64], |_| page_rises()) {
+        assert!(frame.iter().all(|(_, v)| v.opacity == 1.0), "the first page rose on open: {frame:?}");
+    }
+    h.advance(Duration::from_millis(300));
+    open_customize(&mut h, Appearance);
+    let seen = h.sample(&[0, 45, 90, 135], |_| page_rises().into_iter().find(|(k, _)| k == "customize-page-view-1").map(|(_, v)| v));
+    for (ms, v) in [0, 45, 90, 135].iter().zip(seen) {
+        let e = Ease::QuintOut.sample(*ms as f32 / 180.0);
+        let v = v.expect("the new page rises");
+        close(v.opacity, e, &format!("page opacity at {ms}ms"));
+        close(f32::from(v.offset.y), 4.0 * (1.0 - e), &format!("page offset at {ms}ms"));
+    }
+    h.advance(Duration::from_millis(60));
+    open_customize(&mut h, General);
+    let back = page_rises().into_iter().find(|(k, _)| k == "customize-page-view-2").map(|(_, v)| v).expect("the page rises again");
+    close(back.opacity, 0.0, "going back mid-rise starts the page from nothing");
+}

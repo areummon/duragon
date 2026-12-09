@@ -139,35 +139,6 @@ pub struct Sidebar {
     list_scroll: ScrollHandle,
 }
 
-/// Which view a menu shows and how many times it has changed since it opened.
-type MenuViews = (Option<String>, u32);
-
-/// `in:veil` on the `{#key}` of a menu's view (`Sidebar.svelte`): a local transition, so it plays when the view changes and
-/// not when the menu opens.
-fn view_veil(menu: &'static str, view: &str, window: &mut Window, cx: &mut App) -> (SharedString, Visual) {
-    let state = window.use_keyed_state(ElementId::from(SharedString::from(format!("{menu}-views"))), cx, |_, _| MenuViews::default());
-    let (last, n) = state.read(cx).clone();
-    let n = match last.as_deref() {
-        Some(l) if l == view => n,
-        Some(_) => n + 1,
-        None => 0,
-    };
-    state.update(cx, |s, _| *s = (Some(view.to_string()), n));
-    let key = SharedString::from(format!("{menu}-view-{n}"));
-    if n == 0 {
-        return (key, Visual::SHOWN);
-    }
-    let v = presence(key.clone(), true, Enter::Veil { ms: 150 }, window, cx).unwrap_or(Visual::SHOWN);
-    (key, v)
-}
-
-fn view_veil_reset(menu: &'static str, window: &mut Window, cx: &mut App) {
-    let state = window.use_keyed_state(ElementId::from(SharedString::from(format!("{menu}-views"))), cx, |_, _| MenuViews::default());
-    if state.read(cx).0.is_some() {
-        state.update(cx, |s, _| *s = MenuViews::default());
-    }
-}
-
 impl Sidebar {
     pub fn new(cx: &mut Context<Self>) -> Self {
         let models = Models::get(cx).clone();
@@ -1072,10 +1043,10 @@ impl Sidebar {
                         ));
                 }
             }
-            let (view_key, veil_v) = view_veil("note-menu", &format!("{:?}", menu.view), window, cx);
+            let (view_key, veil_v) = crate::motion::on_switch("note-menu", &format!("{:?}", menu.view), Enter::Veil { ms: 150 }, window, cx);
             body.visual(view_key, veil_v)
         } else {
-            view_veil_reset("note-menu", window, cx);
+            crate::motion::reset_switches("note-menu", window, cx);
             div().w(r(190.)).into_any_element()
         };
 
@@ -1178,10 +1149,10 @@ impl Sidebar {
                         cx,
                     ));
             }
-            let (view_key, veil_v) = view_veil("folder-menu", &menu.confirm.to_string(), window, cx);
+            let (view_key, veil_v) = crate::motion::on_switch("folder-menu", &menu.confirm.to_string(), Enter::Veil { ms: 150 }, window, cx);
             body.visual(view_key, veil_v)
         } else {
-            view_veil_reset("folder-menu", window, cx);
+            crate::motion::reset_switches("folder-menu", window, cx);
             div().w(r(190.)).into_any_element()
         };
 

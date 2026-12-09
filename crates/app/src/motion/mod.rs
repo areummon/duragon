@@ -9,6 +9,7 @@
 //! - mount and unmount (menus, dialogs, toasts, unfolding blocks): [`presence`];
 //! - a multi-frame effect (blot splat, breathe, voice bars): [`keyframes`].
 mod ease;
+mod keyed;
 mod reflow;
 mod reveal_box;
 mod scale_box;
@@ -22,6 +23,7 @@ use gpui_kit::base::motion::{IterationCount, MotionPhase, ReducedMotion, SignedD
 use gpui_kit::*;
 
 pub use ease::{Bezier, Ease};
+pub use keyed::{on_switch, reset_switches};
 pub use reflow::{Reflow, ReflowItem, ReflowRow};
 pub use reveal_box::{reveal_box, RevealBox};
 pub use scale_box::{scale_box, ScaleBox};
