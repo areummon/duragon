@@ -232,3 +232,68 @@ fn code_block_tools_fade_in_over_150ms_when_the_block_is_hovered() {
         close(v, Ease::Ui.sample(*ms as f32 / 150.0), &format!("tools opacity at {ms}ms"));
     }
 }
+
+fn reflow_offsets() -> Vec<(String, f32, f32)> {
+    let mut seen: Vec<_> = duragon_app::motion::probe::keys()
+        .into_iter()
+        .filter(|k| k.starts_with("header-reflow"))
+        .filter_map(|k| {
+            let p = duragon_app::motion::probe::get::<gpui_kit::Point<gpui_kit::Pixels>>(&k)?;
+            Some((k, f32::from(p.x), f32::from(p.y)))
+        })
+        .collect();
+    seen.sort_by(|a, b| a.0.cmp(&b.0));
+    seen
+}
+
+/// Master `reflow.ts`: an item that changes line glides `translate(dx, dy) -> none` over 260ms `ease-step`.
+#[test]
+fn a_header_item_that_changes_line_glides_to_its_new_place() {
+    use duragon_app::state::DragSide;
+    let mut h = launch(Fixture::default());
+    h.advance(Duration::from_millis(400));
+    assert!(reflow_offsets().iter().all(|(_, x, y)| *x == 0.0 && *y == 0.0), "a settled row has no offsets");
+    let ws = h.workspace.clone().expect("workspace");
+    h.cx.update_window(h.window, |_, _, cx| {
+        let page = ws.read(cx).page.clone();
+        page.update(cx, |p, cx| {
+            p.start_width_drag(DragSide::Right, 985.0, 690.0, cx);
+            p.update_width_drag(800.0, cx);
+            p.finish_width_drag(cx);
+        });
+    })
+    .expect("narrow the page");
+    h.draw();
+    let first = reflow_offsets();
+    let (key, x0, y0) = first.iter().find(|(_, x, y)| x.abs() > 0.5 || y.abs() > 0.5).cloned().expect("an item changed line and starts offset");
+    let times = [64, 128, 192, 250];
+    let seen = h.sample(&times, |h| {
+        let (_, x, y) = reflow_offsets().into_iter().find(|(k, _, _)| *k == key).expect("drawn");
+        (x, y)
+    });
+    for (ms, (x, y)) in times.iter().zip(seen) {
+        let left = 1.0 - Ease::Step.sample(*ms as f32 / 260.0);
+        close(x, x0 * left, &format!("{key} x at {ms}ms"));
+        close(y, y0 * left, &format!("{key} y at {ms}ms"));
+    }
+}
+
+#[test]
+fn the_header_does_not_glide_under_reduced_motion() {
+    use duragon_app::state::DragSide;
+    let mut h = launch(Fixture::default());
+    h.cx.update(|cx| cx.set_reduce_motion(true));
+    h.advance(Duration::from_millis(400));
+    let ws = h.workspace.clone().expect("workspace");
+    h.cx.update_window(h.window, |_, _, cx| {
+        let page = ws.read(cx).page.clone();
+        page.update(cx, |p, cx| {
+            p.start_width_drag(DragSide::Right, 985.0, 690.0, cx);
+            p.update_width_drag(800.0, cx);
+            p.finish_width_drag(cx);
+        });
+    })
+    .expect("narrow the page");
+    h.draw();
+    assert!(reflow_offsets().iter().all(|(_, x, y)| *x == 0.0 && *y == 0.0));
+}
