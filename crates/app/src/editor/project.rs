@@ -732,6 +732,14 @@ impl Projection {
     }
 
     /// Forgets the blocks no longer in the document, so the cache does not grow with every edit.
+    pub fn len(&self) -> usize {
+        self.cache.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.cache.is_empty()
+    }
+
     pub fn retain(&mut self, keep: impl Fn(BlockKey) -> bool) {
         self.cache.retain(|k, _| keep(*k));
     }

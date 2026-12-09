@@ -72,3 +72,8 @@ path = "examples/g1_diff.rs"
 name = "e2_bench"
 path = "examples/e2_bench.rs"
 required-features = ["test-support"]
+
+[[example]]
+name = "e3_typing"
+path = "examples/e3_typing.rs"
+required-features = ["test-support"]

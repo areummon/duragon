@@ -85,13 +85,36 @@ pub struct BlockRange {
     pub end: usize,
 }
 
+/// Block keys are sequential counters, so spreading their bits is all a map of them needs. SipHash showed up in the
+/// per-keystroke layout of long notes, which looks every block up.
+#[derive(Default)]
+struct KeyHasher(u64);
+
+impl std::hash::Hasher for KeyHasher {
+    fn finish(&self) -> u64 {
+        self.0
+    }
+
+    fn write(&mut self, bytes: &[u8]) {
+        for b in bytes {
+            self.0 = (self.0.rotate_left(8) ^ u64::from(*b)).wrapping_mul(0x9E37_79B9_7F4A_7C15);
+        }
+    }
+
+    fn write_u64(&mut self, n: u64) {
+        self.0 = (self.0 ^ n).wrapping_mul(0x9E37_79B9_7F4A_7C15);
+    }
+}
+
+type KeyMap<V> = HashMap<BlockKey, V, std::hash::BuildHasherDefault<KeyHasher>>;
+
 pub struct NoteEditor {
     note_id: Option<String>,
     pub(crate) state: EditorState,
     projection: Projection,
     pub(crate) geometry: Rc<RefCell<FrameGeometry>>,
-    heights: HashMap<BlockKey, f32>,
-    estimates: HashMap<BlockKey, ((u32, u32), f32)>,
+    heights: KeyMap<f32>,
+    estimates: KeyMap<((u32, u32), f32)>,
     /// Per-code-block horizontal scroll handles, keyed by leaf key.
     code_scrolls: HashMap<u64, ScrollHandle>,
     /// The blocks the last render laid out, and what the last prepaint measured for them.
@@ -108,7 +131,6 @@ pub struct NoteEditor {
     /// Draw every block, for the benchmark that shows what virtualization saves.
     render_all: bool,
     render_context: Option<(Arc<Theme>, RenderContext)>,
-    last_doc: Option<Node>,
     pub stats: Rc<RefCell<Stats>>,
 
     // --- E3 editing state ---
@@ -187,8 +209,8 @@ impl NoteEditor {
             state,
             projection: Projection::default(),
             geometry: Rc::default(),
-            heights: HashMap::new(),
-            estimates: HashMap::new(),
+            heights: KeyMap::default(),
+            estimates: KeyMap::default(),
             code_scrolls: HashMap::new(),
             rendered: Vec::new(),
             measured: Rc::default(),
@@ -199,7 +221,6 @@ impl NoteEditor {
             pad_bottom_vh: 0.0,
             render_all: false,
             render_context: None,
-            last_doc: None,
             stats: Rc::default(),
             focus,
             needs_focus: false,
@@ -1689,14 +1710,15 @@ impl Render for NoteEditor {
             }
             items.push(block_el.into_any_element());
         }
-        if self.last_doc.as_ref().is_none_or(|d| !d.ptr_eq(&self.state.doc)) {
+        // Entries for blocks that left the document are dropped once they could outnumber the live ones, rather than
+        // walking the whole document on every edit.
+        if self.projection.len() + self.code_scrolls.len() > 2 * self.state.doc.children().len() + 64 {
             let live: std::collections::HashSet<BlockKey> = self.state.doc.children().iter().map(Node::key).collect();
             self.projection.retain(|k| live.contains(&k));
             let mut code_keys = Vec::new();
             collect_code_keys(&self.state.doc, &mut code_keys);
             let live_code: std::collections::HashSet<u64> = code_keys.into_iter().collect();
             self.code_scrolls.retain(|k, _| live_code.contains(k));
-            self.last_doc = Some(self.state.doc.clone());
         }
 
         // Build background decorations and dotted underlines from pure `Decorations`.
