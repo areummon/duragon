@@ -55,6 +55,14 @@ pub fn start_theme_cross_fade(window: &mut Window, cx: &mut App) {
     }
 }
 
+/// A toast as it was shown, kept so it can leave after the next one replaces it.
+#[derive(Clone)]
+struct ToastSnap {
+    seq: u64,
+    text: String,
+    action: Option<SharedString>,
+}
+
 pub struct Workspace {
     focus: FocusHandle,
     pub top_bar: Entity<TopBar>,
@@ -71,9 +79,7 @@ pub struct Workspace {
     pub customize: Entity<CustomizeDialog>,
     pub mind_dialog: Entity<MindDialog>,
     /// Last non-empty toast text & action so exit animations still show the leaving text.
-    last_toast_text: String,
-    last_toast_action: Option<SharedString>,
-    last_toast_seq: u64,
+    toast_trail: Vec<ToastSnap>,
     /// The listening pill is its own view so mic levels do not redraw the workspace.
     listening_pill: Entity<ListeningPillView>,
     /// Draws the note caret above the page, so a blink redraws only the caret.
@@ -133,9 +139,7 @@ impl Workspace {
             drawing_dialog: cx.new(DrawingDialog::new),
             customize: cx.new(|cx| CustomizeDialog::new(window, cx)),
             mind_dialog: cx.new(|cx| MindDialog::new(window, cx)),
-            last_toast_text: String::new(),
-            last_toast_action: None,
-            last_toast_seq: 0,
+            toast_trail: Vec::new(),
             listening_pill: cx.new(ListeningPillView::new),
             caret: CaretLayer::install(cx),
             render_count: 0,
@@ -329,17 +333,16 @@ impl Render for Workspace {
         let dragging_width = models.layout.read(cx).drag_side.is_some();
 
         // Capture latest toast content so exit transition animates out the text that was shown.
-        let (toast_shown, toast_seq) = {
+        let current_toast = {
             let toasts = models.toasts.read(cx);
-            if let Some(text) = toasts.text() {
-                self.last_toast_text = text.to_string();
-                self.last_toast_action = toasts.action_label().map(|s| SharedString::from(s.to_string()));
-                self.last_toast_seq = toasts.seq();
-                (true, toasts.seq())
-            } else {
-                (false, self.last_toast_seq)
-            }
+            toasts.text().map(|text| ToastSnap { seq: toasts.seq(), text: text.to_string(), action: toasts.action_label().map(|s| SharedString::from(s.to_string())) })
         };
+        if let Some(now) = &current_toast {
+            if self.toast_trail.last().map(|s| s.seq) != Some(now.seq) {
+                self.toast_trail.push(now.clone());
+            }
+        }
+        let current_seq = current_toast.map(|s| s.seq);
 
         let mut root = div()
             .test_id(TestId::Workspace)
@@ -457,32 +460,25 @@ impl Render for Workspace {
         }
 
         // 8. Toast (z 80, left 24 or 312 beside open sidebar on >= 768px windows).
-        let toast_id = SharedString::from(format!("app-toast-{toast_seq}"));
-        let on_action: Option<ui::ClickHandler> = self.last_toast_action.as_ref().map(|_| {
-            Box::new(|_: &ClickEvent, window: &mut Window, cx: &mut App| {
-                Models::cloned(cx).toasts.update(cx, |t, cx| {
-                    t.trigger_action(window, cx);
-                });
-            }) as ui::ClickHandler
-        });
-        if let Some(toast_el) = ui::toast_with_action(
-            toast_id,
-            toast_shown,
-            self.last_toast_text.clone(),
-            self.last_toast_action.clone(),
-            on_action,
-            window,
-            cx,
-        ) {
+        // A new toast replaces the old one the way `{#key toast.seq}` does: the old rises out as the new rises in.
+        let trail = std::mem::take(&mut self.toast_trail);
+        for snap in trail {
+            let shown = current_seq == Some(snap.seq);
+            let on_action: Option<ui::ClickHandler> = (shown && snap.action.is_some()).then(|| {
+                Box::new(|_: &ClickEvent, window: &mut Window, cx: &mut App| {
+                    Models::cloned(cx).toasts.update(cx, |t, cx| {
+                        t.trigger_action(window, cx);
+                    });
+                }) as ui::ClickHandler
+            });
+            let toast_id = SharedString::from(format!("app-toast-{}", snap.seq));
+            let Some(toast_el) = ui::toast_with_action(toast_id, shown, snap.text.clone(), snap.action.clone(), on_action, window, cx) else {
+                continue;
+            };
             let toast_left = if sidebar_open && vw >= 768.0 { 312.0 } else { 24.0 };
-            root = root.child(
-                div()
-                    .test_id(TestId::Toast)
-                    .absolute()
-                    .left(px(toast_left))
-                    .bottom(px(20.))
-                    .child(toast_el),
-            );
+            let slot = div().absolute().left(px(toast_left)).bottom(px(20.)).child(toast_el);
+            root = root.child(if shown { slot.test_id(TestId::Toast).into_any_element() } else { slot.into_any_element() });
+            self.toast_trail.push(snap);
         }
 
         // 9. G1 exact theme cross-fade overlay: frozen pre-switch frame fading out over 250ms.
