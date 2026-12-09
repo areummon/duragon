@@ -140,7 +140,8 @@ pub fn press_scale(id: impl Into<TransitionId>, pressed: bool, pressed_scale: f3
     transition_visual(id, Visual::SHOWN.with_scale(target), m, window, cx).scale
 }
 
-/// A theme switch repaints in one frame (spec 1.1): colours and motion in flight adopt their targets.
+/// The frame that paints a light/dark switch has transitions off (master `[data-switching] { transition: none }`):
+/// state changes adopt their targets. Mount and unmount transitions and keyframes are animations and keep running.
 fn snap_while_switching(m: Motion, cx: &App) -> Motion {
     if crate::theme::switching(cx) {
         Motion { ms: 0, delay_ms: 0, ..m }
@@ -215,7 +216,7 @@ fn presence_visual(id: TransitionId, present: bool, enter: Enter, window: &mut W
     let state = window.use_keyed_state(key, cx, |_, _| PresenceState { from: 0.0, present: false, since: long_ago, duration: Duration::ZERO });
     let reduced = crate::theme::sync_reduced_motion(cx);
     let full_duration = |entering: bool| -> Duration {
-        let m = snap_while_switching(enter.motion(entering), cx);
+        let m = enter.motion(entering);
         if reduced && matches!(enter, Enter::Unfold { .. }) {
             Duration::ZERO
         } else {
@@ -240,7 +241,7 @@ fn presence_visual(id: TransitionId, present: bool, enter: Enter, window: &mut W
         let duration = full_duration(present).mul_f32(distance);
         s = PresenceState { from: v, present, since: now, duration };
         state.update(cx, |st, _| *st = s);
-    } else if (reduced && matches!(enter, Enter::Unfold { .. })) || crate::theme::switching(cx) {
+    } else if reduced && matches!(enter, Enter::Unfold { .. }) {
         s.duration = Duration::ZERO;
     }
     let ease = enter.motion(s.present).ease;

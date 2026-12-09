@@ -315,10 +315,10 @@ mod theme_tests {
     use super::*;
     use crate::theme::{self, ThemeState};
 
-    fn state(h: &mut Harness) -> (bool, bool, bool) {
+    fn state(h: &mut Harness) -> (bool, bool) {
         h.cx.update(|cx| {
             let s = cx.global::<ThemeState>();
-            (s.current().dark, s.current().switching, s.fading_from().is_some())
+            (s.current().dark, s.current().switching)
         })
     }
 
@@ -327,33 +327,42 @@ mod theme_tests {
         let mut h = launch(Fixture { appearance: Some(Appearance::Dark), ..Fixture::default() });
         assert!(h.first_theme.dark, "the theme when the window opened is the stored one");
         assert!(!h.first_theme.switching);
-        assert_eq!(state(&mut h), (true, false, false), "loading the settings is not a switch");
+        assert_eq!(state(&mut h), (true, false), "loading the settings is not a switch");
         h.advance(Duration::from_millis(500));
-        assert_eq!(state(&mut h), (true, false, false));
+        assert_eq!(state(&mut h), (true, false));
     }
 
     #[test]
-    fn a_switch_sets_switching_and_keeps_the_old_theme_until_it_ends() {
+    fn a_switch_snaps_transitions_for_the_one_frame_that_paints_it() {
         let mut h = launch(Fixture::default());
-        assert_eq!(state(&mut h), (false, false, false));
-        h.cx.update(|cx| theme::update_inputs(cx, |i| i.appearance = Appearance::Dark));
-        assert_eq!(state(&mut h), (true, true, true));
-        h.advance(Duration::from_millis(theme::SWITCH_MS - 10));
-        assert_eq!(state(&mut h), (true, true, true), "still switching before the end");
-        h.advance(Duration::from_millis(20));
-        assert_eq!(state(&mut h), (true, false, false));
+        assert_eq!(state(&mut h), (false, false));
+        h.cx.update_window(h.window, |_, _, cx| theme::update_inputs(cx, |i| i.appearance = Appearance::Dark)).expect("window");
+        assert_eq!(state(&mut h), (true, true), "the frame that paints the switch has transitions off");
+        h.frame();
+        assert_eq!(state(&mut h), (true, false), "the next frame has them back");
     }
 
     #[test]
-    fn a_second_switch_is_not_ended_by_the_first_ones_timer() {
+    fn a_second_switch_is_not_ended_by_the_first_ones_frame() {
         let mut h = launch(Fixture::default());
-        h.cx.update(|cx| theme::update_inputs(cx, |i| i.appearance = Appearance::Dark));
-        h.advance(Duration::from_millis(200));
-        h.cx.update(|cx| theme::update_inputs(cx, |i| i.appearance = Appearance::Light));
-        h.advance(Duration::from_millis(100));
-        assert_eq!(state(&mut h), (false, true, true), "the first timer fired at 250ms and must not end the second");
-        h.advance(Duration::from_millis(200));
-        assert_eq!(state(&mut h), (false, false, false));
+        for appearance in [Appearance::Dark, Appearance::Light, Appearance::Dark] {
+            h.cx.update_window(h.window, |_, _, cx| theme::update_inputs(cx, |i| i.appearance = appearance)).expect("window");
+        }
+        assert_eq!(state(&mut h), (true, true));
+        h.frame();
+        assert_eq!(state(&mut h), (true, false));
+    }
+
+    #[test]
+    fn ink_lettering_and_text_size_restyle_without_a_switch() {
+        let mut h = launch(Fixture::default());
+        h.cx.update(|cx| {
+            theme::update_inputs(cx, |i| {
+                i.ink = duragon_core::model::InkColour::Blue;
+                i.text_size = duragon_core::model::TextSize::Large;
+            })
+        });
+        assert_eq!(state(&mut h), (false, false));
     }
 
     #[test]
