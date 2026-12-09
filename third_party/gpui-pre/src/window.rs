@@ -3979,18 +3979,8 @@ impl Window {
         if previous_focus_path != current_focus_path
             || previous_window_active != current_window_active
         {
-            if !previous_focus_path.is_empty() && current_focus_path.is_empty() {
-                self.focus_lost_path = previous_focus_path.clone();
-                self.focus_lost_listeners
-                    .clone()
-                    .retain(|listener| listener(self, cx));
-                self.focus_lost_path = SmallVec::new();
-                // The focus-lost fallback (e.g. a workspace refocusing itself) may target
-                // an element that isn't part of the element tree, in which case scheduling
-                // a redraw below would dispatch focus-lost again, looping forever. Only
-                // track focus movement caused by the focus listeners.
-                focus_before_listeners = self.focus;
-            }
+            let focus_lost = !previous_focus_path.is_empty() && current_focus_path.is_empty();
+            let lost_path = focus_lost.then(|| previous_focus_path.clone());
 
             let event = WindowFocusEvent {
                 previous_focus_path: if previous_window_active {
@@ -4007,6 +3997,24 @@ impl Window {
             self.focus_listeners
                 .clone()
                 .retain(|listener| listener(&event, self, cx));
+
+            // Focus listeners (an open menu taking back the item that unmounted) answer a lost
+            // focus first, so the fallback only runs for focus nobody claimed.
+            if let Some(path) = lost_path {
+                let claimed = self.focus != focus_before_listeners;
+                self.focus_lost_path = path;
+                self.focus_lost_listeners
+                    .clone()
+                    .retain(|listener| listener(self, cx));
+                self.focus_lost_path = SmallVec::new();
+                // The focus-lost fallback (e.g. a workspace refocusing itself) may target
+                // an element that isn't part of the element tree, in which case scheduling
+                // a redraw below would dispatch focus-lost again, looping forever. Only
+                // track focus movement caused by the focus listeners.
+                if !claimed {
+                    focus_before_listeners = self.focus;
+                }
+            }
         }
 
         debug_assert!(self.rendered_entity_stack.is_empty());

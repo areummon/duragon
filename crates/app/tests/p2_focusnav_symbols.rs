@@ -66,3 +66,34 @@ fn a_symbol_takes_focus_by_tab_and_enter_asks_about_it() {
     vcx.run_until_parked();
     assert_eq!(*asked.lock().expect("lock"), vec!["\\pi".to_string()], "Enter asks about the symbol");
 }
+
+#[test]
+fn scrolling_hides_the_symbol_tip() {
+    let mut cx = TestAppContext::single();
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        theme::install(cx, ThemeInputs { appearance: Appearance::Light, ..Default::default() });
+    });
+    let (_, vcx) = cx.add_window_view(|_, _| Formula {
+        symbols: vec![Symbol { tex: "\\pi".into(), meaning: "circumference over diameter".into() }],
+        asked: Arc::default(),
+    });
+    vcx.run_until_parked();
+    vcx.update(|w, cx| w.focus_next(cx));
+    vcx.run_until_parked();
+    vcx.executor().advance_clock(std::time::Duration::from_millis(400));
+    vcx.run_until_parked();
+    assert!(vcx.debug_bounds("symbol-tip").is_some(), "focus shows the tip");
+
+    vcx.simulate_event(gpui::ScrollEvent {
+        position: gpui::point(gpui::px(10.), gpui::px(10.)),
+        delta: gpui::ScrollDelta::Pixels(gpui::point(gpui::px(0.), gpui::px(-30.))),
+        ..Default::default()
+    });
+    for _ in 0..12 {
+        vcx.executor().advance_clock(std::time::Duration::from_millis(50));
+        vcx.update(|w, _| w.refresh());
+        vcx.run_until_parked();
+    }
+    assert!(vcx.debug_bounds("symbol-tip").is_none(), "a scroll hides it");
+}

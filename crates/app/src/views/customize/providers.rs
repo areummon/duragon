@@ -568,7 +568,7 @@ pub fn render(
             .px(r(16.))
             .py(r(10.))
             .cursor(crate::cursors::hand())
-            .button_stop_inset(t).on_click(cx.listener(move |this, _, _, cx| {
+            .button_stop_inside(t).on_click(cx.listener(move |this, _, _, cx| {
                 if !this.providers_ui.expanded_providers.remove(&head_pid) {
                     this.providers_ui.expanded_providers.insert(head_pid.clone());
                 }
@@ -1428,7 +1428,7 @@ fn render_web_search(
                 .px(r(16.))
                 .py(r(10.))
                 .cursor(crate::cursors::hand())
-                .button_stop_inset(t).on_click(cx.listener(move |this, _, _, cx| {
+                .button_stop_inside(t).on_click(cx.listener(move |this, _, _, cx| {
                     if !this.providers_ui.expanded_search.remove(&eng) {
                         this.providers_ui.expanded_search.insert(eng);
                     }

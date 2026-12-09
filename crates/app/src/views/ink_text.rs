@@ -990,7 +990,13 @@ fn render_math_element(
         if !focused {
             hushed.update(cx, |h, _| *h = false);
         }
-        let tip_shown = hovered || (focused && !*hushed.read(cx));
+        // A scroll hides the tip until the pointer leaves and returns, or focus does (`symbolTip.ts` `hide`).
+        let scrolled = window.use_keyed_state((sym_id.clone(), "scrolled"), cx, |_, _| false);
+        if !hovered {
+            scrolled.update(cx, |h, _| *h = false);
+        }
+        let anchor = window.use_keyed_state((sym_id.clone(), "anchor"), cx, |_, _| Bounds::<Pixels>::default());
+        let tip_shown = (hovered && !*scrolled.read(cx)) || (focused && !*hushed.read(cx));
         let ask_cb = on_ask.clone();
         let sym_payload = Symbol { tex: sym.tex.clone(), meaning: sym.meaning.clone() };
         let mut hit = div()
@@ -1003,6 +1009,10 @@ fn render_math_element(
             .rounded(px(3.))
             .cursor(cursors::hand())
             .on_hover(on_hover)
+            .child({
+                let anchor = anchor.clone();
+                canvas(move |bounds, _, cx| anchor.update(cx, |b, _| *b = bounds), |_, _, _, _| {}).absolute().size_full()
+            })
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .on_click(move |_, window, cx| {
                 cx.stop_propagation();
@@ -1031,9 +1041,10 @@ fn render_math_element(
                     inset: false,
                 }])
             });
+            let escape_hushed = hushed.clone();
             hit = hit.on_key_down(move |e: &KeyDownEvent, _, cx| {
-                if e.keystroke.key == "escape" && !*hushed.read(cx) {
-                    hushed.update(cx, |h, _| *h = true);
+                if e.keystroke.key == "escape" && !*escape_hushed.read(cx) {
+                    escape_hushed.update(cx, |h, _| *h = true);
                     cx.stop_propagation();
                 }
             });
@@ -1041,9 +1052,25 @@ fn render_math_element(
         if tip_shown {
             hit = hit.bg(t.c.riddle_wash);
             if let Some(tip) = ui::tooltip((sym_id, "tip"), true, sym.meaning.clone(), window, cx) {
-                // The tip flips below when there is no room above it (`symbolTip.ts` `place`); the pointer stands in for the anchor's top.
-                let room_above = f32::from(window.mouse_position().y) - sym.height * 0.5 - 6.0 - SYMBOL_TIP_HEIGHT >= 8.0;
-                let holder = div().absolute().left_0();
+                // The tip flips below when there is no room above the symbol's box (`symbolTip.ts` `place`).
+                let room_above = f32::from(anchor.read(cx).origin.y) - 6.0 - SYMBOL_TIP_HEIGHT >= 8.0;
+                let (scrolled, hushed) = (scrolled.clone(), hushed.clone());
+                hit = hit.child(
+                    canvas(
+                        |_, _, _| {},
+                        move |_, _, window, _| {
+                            window.on_mouse_event(move |_: &ScrollEvent, phase, _, cx| {
+                                if phase.capture() {
+                                    scrolled.update(cx, |h, _| *h = true);
+                                    hushed.update(cx, |h, _| *h = true);
+                                }
+                            });
+                        },
+                    )
+                    .absolute()
+                    .size_full(),
+                );
+                let holder = div().absolute().left_0().debug_selector(|| "symbol-tip".into());
                 hit = hit.child(if room_above {
                     holder.bottom(px(sym.height + 6.0)).child(tip)
                 } else {

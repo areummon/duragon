@@ -1,4 +1,5 @@
 use crate::{
+    OutlineRing,
     self as gpui, AbsoluteLength, AlignContent, AlignItems, AlignSelf, BorderStyle, CursorStyle,
     DefiniteLength, Display, Fill, FlexDirection, FlexWrap, Font, FontFeatures, FontStyle,
     FontWeight, GridPlacement, GridTemplate, GridTemplateMinSize, Hsla, JustifyContent, Length,
@@ -32,6 +33,18 @@ pub trait Styled: Sized {
     gpui_macros::cursor_style_methods!();
     gpui_macros::border_style_methods!();
     gpui_macros::box_shadow_style_methods!();
+
+    /// Draws a ring around the element without filling it or taking layout space.
+    fn outline(mut self, outline: OutlineRing) -> Self {
+        self.style().outline = Some(outline);
+        self
+    }
+
+    /// Draws a dotted line under a one-line label's text.
+    fn dotted_underline(mut self, color: impl Into<Hsla>) -> Self {
+        self.style().dotted_underline = Some(color.into());
+        self
+    }
 
     /// Sets the display type of the element to `block`.
     /// [Docs](https://tailwindcss.com/docs/display)
