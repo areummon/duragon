@@ -15,6 +15,7 @@ use futures::future::{FutureExt, Shared};
 use gpui_kit::*;
 
 use crate::effects;
+use crate::motion::scroll::{SmoothScroll, Target};
 use crate::motion::{tokens, transition_visual, Visual};
 use crate::state::{Layer, LayersEvent, Modal, Models};
 use crate::theme::{theme, ThemeState};
@@ -38,6 +39,7 @@ pub struct ChatPanel {
     composer: Entity<ChatComposer>,
     composer_focus: FocusHandle,
     scroll: ScrollHandle,
+    smooth: SmoothScroll,
     copied_until: Option<Instant>,
     summary_open: bool,
     summary: Entity<TextField>,
@@ -105,6 +107,7 @@ impl ChatPanel {
             composer,
             composer_focus,
             scroll: ScrollHandle::new(),
+            smooth: SmoothScroll::default(),
             copied_until: None,
             summary_open: false,
             summary,
@@ -354,8 +357,9 @@ impl Render for ChatPanel {
         if messages.len() != self.last_msg_count || waiting != self.last_waiting {
             self.last_msg_count = messages.len();
             self.last_waiting = waiting;
-            self.scroll.scroll_to_bottom();
+            self.smooth.scroll(&self.scroll, Target::Bottom, window, cx);
         }
+        self.smooth.drive(&self.scroll, window, cx);
 
         let now = cx.background_executor().now();
         let copied = self.copied_until.is_some_and(|until| now < until);
@@ -509,7 +513,7 @@ impl Render for ChatPanel {
         // EarlierInChat disclosure when summary exists
         if !summary.is_empty() || summary_focused {
             let mut earlier = div().flex().flex_col().gap(px(8.)).mb(px(-6.));
-            let chev_rot = if self.summary_open { std::f32::consts::FRAC_PI_2 } else { 0.0 };
+            let chev_rot = ui::chevron_turn("chat-earlier-chev", self.summary_open, std::f32::consts::FRAC_PI_2, window, cx);
             earlier = earlier.child(
                 div()
                     .id("chat-earlier-toggle")

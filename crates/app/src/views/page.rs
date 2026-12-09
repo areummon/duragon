@@ -5,6 +5,7 @@
 use std::cell::Cell;
 use std::rc::Rc;
 
+use crate::motion::scroll::{SmoothScroll, Target};
 use crate::ui::KeyStop;
 use gpui_kit::*;
 
@@ -23,7 +24,7 @@ use crate::verify::test_id::{TestId, TestIdExt};
 
 use super::margin::MarginLayer;
 use super::note_header::NoteHeaderRow;
-use super::tell_card::{render_brief_bar, TellCard};
+use super::tell_card::{self, render_brief_bar, TellCard};
 
 #[derive(Clone, Copy)]
 struct ActiveWidthDrag {
@@ -35,6 +36,7 @@ struct ActiveWidthDrag {
 
 pub struct Page {
     scroll: ScrollHandle,
+    smooth: SmoothScroll,
     drag: Option<ActiveWidthDrag>,
     pub header: Entity<NoteHeaderRow>,
     pub tell_card: Entity<TellCard>,
@@ -61,6 +63,7 @@ impl Page {
         cx.observe(&margin, |_, _, cx| cx.notify()).detach();
         Self {
             scroll: ScrollHandle::new(),
+            smooth: SmoothScroll::default(),
             drag: None,
             header,
             tell_card,
@@ -243,7 +246,7 @@ impl Page {
             slot = slot.child(ui::cached(&self.header));
         }
 
-        if tell_open {
+        if ui::unfolding_live(tell_card::UNFOLD_ID, tell_open, window, cx) {
             slot = slot.child(ui::cached(&self.tell_card));
         } else if has_brief {
             let mind_name = models
@@ -329,6 +332,8 @@ impl Render for Page {
         let viewport = window.viewport_size();
         let vw = f32::from(viewport.width);
         let vh = f32::from(viewport.height);
+
+        self.smooth.drive(&self.scroll, window, cx);
 
         // Keep Layout's scroll threshold in sync with the scroll handle without triggering idle repaints.
         // If the pane cannot scroll past the threshold, keep the header in-flow and never trigger the scrolled pill.
@@ -419,9 +424,13 @@ impl Render for Page {
                     0.0
                 };
                 if adjust.abs() > 0.5 {
-                    effective_scroll_y = (effective_scroll_y + adjust).max(0.0);
-                    self.scroll.set_offset(point(px(0.), px(-effective_scroll_y)));
-                    models.layout.update(cx, |l, cx| l.set_scroll_y(effective_scroll_y, cx));
+                    if request.center {
+                        self.smooth.scroll(&self.scroll, Target::Y((effective_scroll_y + adjust).max(0.0)), window, cx);
+                    } else {
+                        effective_scroll_y = (effective_scroll_y + adjust).max(0.0);
+                        self.scroll.set_offset(point(px(0.), px(-effective_scroll_y)));
+                        models.layout.update(cx, |l, cx| l.set_scroll_y(effective_scroll_y, cx));
+                    }
                 }
             }
             // Autofocus the editor on note open / rename when no modal is blocking.

@@ -10,6 +10,7 @@
 //! - a multi-frame effect (blot splat, breathe, voice bars): [`keyframes`].
 mod ease;
 mod reveal_box;
+pub mod scroll;
 mod scale_box;
 #[cfg(test)]
 pub(crate) mod testkit;
@@ -125,6 +126,15 @@ pub fn transition_visual(id: impl Into<TransitionId>, target: Visual, m: Motion,
     let opacity = base::transition((id.clone(), "opacity"), target.opacity, m.transition(ReducedMotion::Continue), window, cx);
     let spatial = base::transition((id, "spatial"), target.spatial(), m.transition(ReducedMotion::Finish), window, cx);
     Visual { opacity, offset: spatial.offset, scale: spatial.scale, rotate: spatial.rotate, reveal: spatial.reveal }
+}
+
+/// A plain number moving toward `target` by `m`, for a CSS transition that reduced motion does not override (a width
+/// or level bar that carries data). The first call adopts `target`.
+#[allow(clippy::disallowed_methods)]
+pub fn transition_value(id: impl Into<TransitionId>, target: f32, m: Motion, window: &mut Window, cx: &mut App) -> f32 {
+    let _ = crate::theme::sync_reduced_motion(cx);
+    let m = snap_while_switching(m, cx);
+    base::transition((id.into(), "value"), target, m.transition(ReducedMotion::Continue), window, cx)
 }
 
 /// Press scale (spec 2.3): animates toward `pressed_scale` (e.g. 0.97) while pressed and back to 1.0 on release.
@@ -595,5 +605,28 @@ mod tests {
         let v = rig.frame().expect("mounted");
         assert_visual("refreshed rise 0%", v, 0.0, 0.0, 1.0, 1.0);
         assert!(rig.cx.update(|cx| cx.global::<crate::theme::ThemeState>().current().reduced_motion));
+    }
+}
+
+#[cfg(test)]
+mod value_tests {
+    use core::prelude::v1::test;
+
+    use super::testkit::{assert_close, Rig};
+    use super::*;
+
+    fn samples(reduced: bool, ms: u32) -> [f32; 4] {
+        let mut rig = Rig::new(reduced, move |open, window, cx| transition_value("probe", if open { 1.0 } else { 0.0 }, Motion::new(ms, Ease::Linear), window, cx));
+        rig.quartiles(true, ms as u64, |v| *v)
+    }
+
+    /// `ListeningPill.svelte:43` (90ms) and `VoicePage.svelte:337` (120ms): linear, and not removed by reduced motion.
+    #[test]
+    fn a_data_bar_moves_linearly_and_keeps_its_timing_under_reduced_motion() {
+        for ms in [90u32, 120] {
+            let want = [0.0, 0.25, 0.5, 1.0];
+            assert_close(&format!("{ms}ms"), &samples(false, ms), &want);
+            assert_close(&format!("{ms}ms rm"), &samples(true, ms), &want);
+        }
     }
 }

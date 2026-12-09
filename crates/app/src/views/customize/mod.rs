@@ -14,6 +14,7 @@ pub mod voice;
 
 use std::time::Duration;
 
+use crate::motion::scroll::{SmoothScroll, Target};
 use crate::ui::KeyStop;
 use gpui_kit::base::FocusTrapElement;
 use gpui_kit::*;
@@ -64,6 +65,7 @@ pub enum Pick {
 pub struct CustomizeDialog {
     focus: FocusHandle,
     scroll: ScrollHandle,
+    smooth: SmoothScroll,
     last_page: Option<CustomizePage>,
     /// Active Keyboard rebinding state.
     rebinding: Option<AppAction>,
@@ -160,6 +162,7 @@ impl CustomizeDialog {
         Self {
             focus,
             scroll: ScrollHandle::new(),
+            smooth: SmoothScroll::default(),
             last_page: None,
             rebinding: None,
             rebind_error: None,
@@ -172,8 +175,8 @@ impl CustomizeDialog {
     }
 
     /// Scrolls the page to its end, where the Voice page keeps its models.
-    pub fn scroll_to_end(&self) {
-        self.scroll.scroll_to_bottom();
+    pub fn scroll_to_end(&mut self, window: &mut Window, cx: &mut App) {
+        self.smooth.scroll(&self.scroll, Target::Bottom, window, cx);
     }
 
     pub fn focus_handle(&self) -> FocusHandle {
@@ -761,6 +764,7 @@ impl CustomizeDialog {
 
 impl Render for CustomizeDialog {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.smooth.drive(&self.scroll, window, cx);
         let models = Models::get(cx).clone();
         let active_page = models
             .layers
