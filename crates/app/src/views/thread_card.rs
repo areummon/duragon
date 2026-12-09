@@ -9,7 +9,7 @@ use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 
 use crate::effects;
-use crate::motion::{frames, keyframes, presence, Ease, Enter, Motion, Reduced, VisualExt};
+use crate::motion::{frames, keyframes, Ease, Motion, Reduced};
 use crate::state::chat::ink_window_ms;
 use crate::state::threads::Threads;
 use crate::state::{Layer, Modal, Models};
@@ -146,6 +146,7 @@ pub type OnThreadLeave = Arc<dyn Fn(ThreadStatus, &mut Window, &mut App)>;
 /// Props for [`render_thread_menu`].
 pub struct ThreadMenuProps<'a> {
     pub menu_id: SharedString,
+    pub open: bool,
     pub thread: &'a Thread,
     pub actions: &'a [ThreadAction],
     pub threads: Entity<Threads>,
@@ -153,12 +154,15 @@ pub struct ThreadMenuProps<'a> {
     pub on_leave: Option<OnThreadLeave>,
 }
 
+/// `rise|global` y -4, scale .97, 160ms, from the top-right corner (`ThreadMenu.svelte:56,74`).
+pub const THREAD_MENU: ui::Rising = ui::Rising { origin: ui::Origin::TopRight, y: -4.0, ms: 160 };
+
 /// Renders the `ThreadMenu` popover (`ThreadMenu.svelte`, spec 4.6).
-pub fn render_thread_menu(props: ThreadMenuProps<'_>, t: &Theme, window: &mut Window, cx: &mut App) -> AnyElement {
-    let ThreadMenuProps { menu_id, thread, actions, threads, on_close, on_leave } = props;
+pub fn render_thread_menu(props: ThreadMenuProps<'_>, t: &Theme, window: &mut Window, cx: &mut App) -> Option<AnyElement> {
+    let ThreadMenuProps { menu_id, open, thread, actions, threads, on_close, on_leave } = props;
     let keys = {
         let close = on_close.clone();
-        ui::menu_keys(&menu_id.clone().into(), true, std::rc::Rc::new(move |w, cx| close(w, cx)), window, cx)
+        ui::menu_keys(&menu_id.clone().into(), open, std::rc::Rc::new(move |w, cx| close(w, cx)), window, cx)
     };
     let last_mind = thread.messages.iter().rev().find(|m| m.author == Author::Riddled).cloned();
     let playing = cx.try_global::<Models>().is_some_and(|m| {
@@ -280,16 +284,7 @@ pub fn render_thread_menu(props: ThreadMenuProps<'_>, t: &Theme, window: &mut Wi
         );
     }
 
-    let vis = presence(
-        (menu_id.clone(), "rise"),
-        true,
-        Enter::Rise { y: -4.0, scale: 0.97, ms: 160 },
-        window,
-        cx,
-    )
-    .unwrap_or(crate::motion::Visual::SHOWN);
-
-    list.visual(SharedString::from(format!("{menu_id}-vis")), vis).into_any_element()
+    ui::rising(menu_id, open, THREAD_MENU, list, window, cx)
 }
 
 /// Interactive thread view for all four variants (`margin`, `inline`, `card`, `dialog`).
@@ -1210,7 +1205,7 @@ impl Render for ThreadCard {
                 .child(icon_with_stroke(Icon::Ellipsis, r(16.), Stroke::W16).text_color(more_color)),
         );
 
-        if self.menu_open {
+        if ui::rising_live(SharedString::from(format!("thread-menu-{}", self.thread_id)), self.menu_open, window, cx) {
             let card_weak = cx.entity().downgrade();
             let on_close: OnMenuClose = Arc::new(move |_, cx| {
                 let _ = card_weak.update(cx, |c, cx| {
@@ -1225,6 +1220,7 @@ impl Render for ThreadCard {
             let menu_el = render_thread_menu(
                 ThreadMenuProps {
                     menu_id: SharedString::from(format!("thread-menu-{}", self.thread_id)),
+                    open: self.menu_open,
                     thread: &thread,
                     actions: self.variant.actions(),
                     threads: self.threads.clone(),
@@ -1235,7 +1231,9 @@ impl Render for ThreadCard {
                 window,
                 cx,
             );
-            more_wrap = more_wrap.child(div().absolute().top_full().right_0().mt(px(4.)).child(menu_el));
+            if let Some(menu_el) = menu_el {
+                more_wrap = more_wrap.child(div().absolute().top_full().right_0().mt(px(4.)).child(menu_el));
+            }
         }
 
         controls = controls.child(more_wrap);

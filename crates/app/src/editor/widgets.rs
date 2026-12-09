@@ -297,7 +297,7 @@ impl Render for InlineAnswerView {
                         )
                         .child(icon_with_stroke(Icon::Ellipsis, r(16.), Stroke::W16).text_color(if self.menu_open { t.c.ink } else { t.c.faint })),
                 );
-                if self.menu_open {
+                if ui::rising_live(SharedString::from(format!("inline-answer-menu-{}", self.thread_id)), self.menu_open, window, cx) {
                     let weak = cx.entity().downgrade();
                     let on_close: OnMenuClose = Arc::new(move |_, cx| {
                         let _ = weak.update(cx, |v, cx| {
@@ -308,6 +308,7 @@ impl Render for InlineAnswerView {
                     let menu_el = render_thread_menu(
                         ThreadMenuProps {
                             menu_id: SharedString::from(format!("inline-answer-menu-{}", self.thread_id)),
+                            open: self.menu_open,
                             thread: &thread,
                             actions: ThreadVariant::Inline.actions(),
                             threads: self.threads.clone(),
@@ -318,7 +319,9 @@ impl Render for InlineAnswerView {
                         window,
                         cx,
                     );
-                    opts = opts.child(div().absolute().top_full().right_0().mt(px(4.)).child(menu_el));
+                    if let Some(menu_el) = menu_el {
+                        opts = opts.child(div().absolute().top_full().right_0().mt(px(4.)).child(menu_el));
+                    }
                 }
                 root = root.child(opts);
             }
