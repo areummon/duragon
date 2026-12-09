@@ -9,7 +9,7 @@ use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 
 use crate::effects;
-use crate::motion::{frames, keyframes, presence, Ease, Enter, Motion, Reduced, VisualExt};
+use crate::motion::{presence, Enter, VisualExt};
 use crate::state::chat::ink_window_ms;
 use crate::state::threads::Threads;
 use crate::state::{Layer, Modal, Models};
@@ -18,6 +18,7 @@ use crate::ui::text_field::{EnterKey, TextField, TextFieldEvent};
 use crate::ui::{self, icon_with_stroke, r, Icon, Stroke};
 use crate::views::drawing::{render_drawing_card, DrawingSize, OnLarger};
 use crate::views::ink_text::{ask_about_symbol, render_ink_text, InkTextProps, OnAskSymbol};
+use crate::views::thread_motion::{self, clip_wipe, ThreadMotion};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum MarginSide {
@@ -306,6 +307,7 @@ pub struct ThreadCard {
     /// Message, drawing and waiting count the scroll last followed; `None` while folded.
     seen: Option<usize>,
     overflows: bool,
+    motion: ThreadMotion,
 }
 
 impl ThreadCard {
@@ -341,11 +343,17 @@ impl ThreadCard {
             mounted_at: cx.background_executor().now(),
             seen: None,
             overflows: false,
+            motion: ThreadMotion::default(),
         }
     }
 
     pub fn focus_handle(&self, cx: &App) -> FocusHandle {
         self.reply.read(cx).focus_handle()
+    }
+
+    /// What the last frame of this thread drew.
+    pub fn motion(&self) -> ThreadMotion {
+        self.motion
     }
 
     pub fn caret_visible(&self, cx: &App) -> bool {
@@ -685,9 +693,26 @@ impl Render for ThreadCard {
             });
         });
 
-        if self.leaving {
-            root = root.opacity(0.0).top(px(4.));
+        self.motion = ThreadMotion::default();
+        let tid = self.thread_id.clone();
+        match self.variant {
+            ThreadVariant::Margin(_) | ThreadVariant::Card => {
+                let (opacity, y) = thread_motion::settle(SharedString::from(format!("thread-settle-{tid}")), window, cx);
+                self.motion.opacity = opacity;
+                self.motion.y = y;
+            }
+            ThreadVariant::Inline => {
+                let (wipe, opacity) = thread_motion::unfold(SharedString::from(format!("thread-unfold-{tid}")), window, cx);
+                self.motion.wipe = wipe;
+                self.motion.opacity = opacity;
+            }
+            ThreadVariant::Dialog => {}
         }
+        let (leave_opacity, leave_y) =
+            thread_motion::leave(SharedString::from(format!("thread-leave-{tid}")), self.variant, self.leaving, window, cx);
+        self.motion.opacity *= leave_opacity;
+        self.motion.y += leave_y;
+        root = root.opacity(self.motion.opacity).top(px(self.motion.y));
 
         match self.variant {
             ThreadVariant::Margin(MarginSide::Right) => {
@@ -733,17 +758,11 @@ impl Render for ThreadCard {
             root = root.child(slot);
 
             if is_open {
-                let kf = frames(Ease::Tether, [(0.0, 0.0f32), (1.0, 1.0f32)]);
-                let edge_frac = keyframes(
-                    SharedString::from(format!("thread-edge-{}", self.thread_id)),
-                    &kf,
-                    Motion::new(700, Ease::Tether).delay(640),
-                    false,
-                    Reduced::Value(1.0),
-                    window,
-                    cx,
-                );
-                let edge_color = Hsla::from(t.c.riddle).opacity(0.32);
+                let (edge_frac, edge_alpha) =
+                    thread_motion::edge(SharedString::from(format!("thread-edge-{}", self.thread_id)), window, cx);
+                self.motion.edge_height = edge_frac;
+                self.motion.edge_alpha = edge_alpha;
+                let edge_color = Hsla::from(t.c.riddle).opacity(0.32 * edge_alpha);
                 let mut edge = div()
                     .absolute()
                     .top(px(26.))
@@ -925,8 +944,13 @@ impl Render for ThreadCard {
         // pill itself only shows once scrolled.
         if self.overflows {
             let scroll_handle = self.scroll.clone();
+            let pill_id: ElementId = SharedString::from(format!("thread-earlier-{}", self.thread_id)).into();
+            let (pill_hovered, on_pill_hover) = ui::hover(&pill_id, window, cx);
+            let pill_opacity = thread_motion::earlier_opacity((pill_id.clone(), "opacity"), above, window, cx);
+            let pill_color = thread_motion::earlier_color((pill_id.clone(), "color"), above && pill_hovered, t.c.faint, t.c.ink, window, cx);
+            self.motion.earlier_opacity = pill_opacity;
             let mut pill = div()
-                .id(SharedString::from(format!("thread-earlier-{}", self.thread_id)))
+                .id(pill_id)
                 .px(px(10.))
                 .py(px(2.))
                 .rounded_full()
@@ -935,18 +959,17 @@ impl Render for ThreadCard {
                 .font_family(t.font.sans)
                 .text_size(px(12.))
                 .line_height(relative(1.3))
-                .text_color(t.c.faint);
-            pill = if above {
-                pill.cursor(crate::cursors::hand()).hover(|s| s.text_color(t.c.ink)).on_mouse_down(
+                .text_color(pill_color)
+                .opacity(pill_opacity);
+            if above {
+                pill = pill.cursor(crate::cursors::hand()).on_hover(on_pill_hover).on_mouse_down(
                     MouseButton::Left,
                     move |_, _, cx| {
                         cx.stop_propagation();
                         scroll_handle.set_offset(point(px(0.), px(0.)));
                     },
-                )
-            } else {
-                pill.opacity(0.0)
-            };
+                );
+            }
             body = body.child(
                 div().w_full().h(px(24.)).mb(px(6.)).flex().justify_center().items_center().child(pill.child("â Earlier")),
             );
@@ -975,17 +998,16 @@ impl Render for ThreadCard {
         // Reply composer with focused underline gradient (`Thread.svelte:341-383`).
         let input_focused = self.reply.read(cx).is_focused(window);
         let has_draft = !self.draft(cx).trim().is_empty();
-        let underline_scale = crate::motion::transition_visual(
+        let (underline_scale, underline_opacity) = thread_motion::underline(
             SharedString::from(format!("thread-reply-line-{}", self.thread_id)),
-            if input_focused {
-                crate::motion::Visual::SHOWN
-            } else {
-                crate::motion::Visual::HIDDEN.with_scale(0.0)
-            },
-            Motion::new(460, Ease::Reply),
+            input_focused,
             window,
             cx,
         );
+        self.motion.underline_scale = underline_scale;
+        self.motion.underline_opacity = underline_opacity;
+        let composer_in = thread_motion::composer_in(SharedString::from(format!("thread-reply-in-{}", self.thread_id)), window, cx);
+        self.motion.composer = composer_in;
 
         let reply_input = div()
             .id(SharedString::from(format!("thread-reply-input-{}", self.thread_id)))
@@ -1025,6 +1047,7 @@ impl Render for ThreadCard {
 
         let mut write_row = div()
             .relative()
+            .opacity(composer_in)
             .mt(px(16.))
             .w_full()
             .flex()
@@ -1041,11 +1064,11 @@ impl Render for ThreadCard {
             .child(reply_input)
             .child(send_btn);
 
-        if underline_scale.opacity > 0.01 && underline_scale.scale > 0.01 {
+        if underline_opacity > 0.01 && underline_scale > 0.01 {
             let riddle = Hsla::from(t.c.riddle);
             let mid = riddle.opacity(0.55);
-            let frac = underline_scale.scale.clamp(0.0, 1.0);
-            let op = underline_scale.opacity.clamp(0.0, 1.0);
+            let frac = underline_scale.clamp(0.0, 1.0);
+            let op = underline_opacity.clamp(0.0, 1.0);
             write_row = write_row.child(
                 div()
                     .absolute()
@@ -1128,13 +1151,11 @@ impl Render for ThreadCard {
 
         let rule_50 = Hsla::from(t.c.rule).opacity(0.5);
         let pin_color = if thread.pinned { t.c.ink } else { t.c.faint };
+        let pin_turn = thread_motion::pin_turn(SharedString::from(format!("thread-pin-turn-{}", self.thread_id)), thread.pinned, window, cx);
+        self.motion.pin_turn = pin_turn;
         let pin_icon = icon_with_stroke(Icon::Pin, r(14.), Stroke::W16)
             .text_color(pin_color)
-            .with_transformation(Transformation::rotate(radians(if thread.pinned {
-                0.0
-            } else {
-                std::f32::consts::FRAC_PI_4
-            })));
+            .with_transformation(Transformation::rotate(radians(pin_turn)));
         controls = controls.child(
             div()
                 .id(SharedString::from(format!("thread-pin-{}", self.thread_id)))
@@ -1241,6 +1262,10 @@ impl Render for ThreadCard {
         controls = controls.child(more_wrap);
         body = body.child(controls);
 
-        root.child(body).into_any_element()
+        let root = root.child(body);
+        if matches!(self.variant, ThreadVariant::Inline) {
+            return clip_wipe(self.motion.wipe, root).into_any_element();
+        }
+        root.into_any_element()
     }
 }

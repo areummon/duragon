@@ -72,6 +72,16 @@ impl WidgetHost {
             .collect()
     }
 
+    /// The inline answers mounted in the note.
+    pub fn answers(&self) -> Vec<Entity<InlineAnswerView>> {
+        self.views.values().filter_map(|v| v.clone().downcast::<InlineAnswerView>().ok()).collect()
+    }
+
+    /// The `?` marks mounted in the note.
+    pub fn q_marks(&self) -> Vec<Entity<QMarkView>> {
+        self.views.values().filter_map(|v| v.clone().downcast::<QMarkView>().ok()).collect()
+    }
+
     /// Closes the options menu of every live inline answer and marks-mode card; true if one was open.
     pub fn close_menus(&self, cx: &mut App) -> bool {
         let mut closed = false;
@@ -93,9 +103,15 @@ pub struct InlineAnswerView {
     threads: Entity<Threads>,
     open_card: Option<Entity<ThreadCard>>,
     menu_open: bool,
+    motion: (f32, f32),
 }
 
 impl InlineAnswerView {
+    /// The opacity and vertical offset the settle animation drew last.
+    pub fn settle(&self) -> (f32, f32) {
+        self.motion
+    }
+
     pub fn new(thread_id: Arc<str>, threads: Entity<Threads>, cx: &mut Context<Self>) -> Self {
         cx.observe(&threads, |_, _, cx| cx.notify()).detach();
         cx.observe_global::<ThemeState>(|_, cx| cx.notify()).detach();
@@ -104,6 +120,7 @@ impl InlineAnswerView {
             threads,
             open_card: None,
             menu_open: false,
+            motion: (1.0, 0.0),
         }
     }
 
@@ -157,11 +174,16 @@ impl Render for InlineAnswerView {
         };
 
         let row_id: ElementId = SharedString::from(format!("inline-answer-{}", self.thread_id)).into();
+        let (settle_opacity, settle_y) =
+            crate::views::thread_motion::settle(SharedString::from(format!("inline-answer-settle-{}", self.thread_id)), window, cx);
+        self.motion = (settle_opacity, settle_y);
         let (hovered, on_hover) = ui::hover(&row_id, window, cx);
 
         let mut root = div()
             .id(row_id)
             .relative()
+            .opacity(settle_opacity)
+            .top(px(settle_y))
             .w_full()
             .my(px(18.))
             .pl(px(22.))
@@ -342,13 +364,19 @@ impl Render for InlineAnswerView {
 pub struct QMarkView {
     thread_id: Arc<str>,
     threads: Entity<Threads>,
+    opacity: f32,
 }
 
 impl QMarkView {
     pub fn new(thread_id: Arc<str>, threads: Entity<Threads>, cx: &mut Context<Self>) -> Self {
         cx.observe(&threads, |_, _, cx| cx.notify()).detach();
         cx.observe_global::<ThemeState>(|_, cx| cx.notify()).detach();
-        Self { thread_id, threads }
+        Self { thread_id, threads, opacity: 1.0 }
+    }
+
+    /// The opacity the mark drew last.
+    pub fn opacity(&self) -> f32 {
+        self.opacity
     }
 }
 
@@ -359,8 +387,8 @@ impl Render for QMarkView {
         let threads = self.threads.clone();
         let is_open = threads.read(cx).open.as_deref() == Some(self.thread_id.as_ref());
         let id: ElementId = SharedString::from(format!("q-mark-{}", self.thread_id)).into();
-        let (hovered, on_hover) = ui::hover(&id, window, cx);
-        let opacity = if hovered || is_open { 1.0 } else { 0.6 };
+        let opacity = crate::views::thread_motion::q_mark_in((id.clone(), "in"), window, cx);
+        self.opacity = opacity;
 
         div()
             .id(id)
@@ -371,7 +399,6 @@ impl Render for QMarkView {
             .gap(px(2.))
             .opacity(opacity)
             .cursor(crate::cursors::hand())
-            .on_hover(on_hover)
             .on_mouse_down(MouseButton::Left, move |_, window, cx| {
                 cx.stop_propagation();
                 let next = if is_open { None } else { Some(tid.clone()) };

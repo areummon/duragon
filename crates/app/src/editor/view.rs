@@ -28,7 +28,6 @@ use super::element::{EditorElement, LeafInfo};
 use super::geometry::FrameGeometry;
 use super::layout::{estimate, gap, Ctx, ITEM_GAP};
 use super::project::{heading_metrics, Container, Leaf, Projected, Projection, Style, TextRole, TITLE_SIZE};
-use crate::motion;
 use crate::services::Failure;
 use crate::state::saves::{SaveDoc, SAVE_DEBOUNCE_MS};
 use crate::state::Models;
@@ -257,6 +256,14 @@ impl NoteEditor {
 
     pub fn widget_cards(&self, cx: &App) -> Vec<Entity<crate::views::thread_card::ThreadCard>> {
         self.widgets.cards(cx)
+    }
+
+    pub fn widget_q_marks(&self) -> Vec<Entity<super::widgets::QMarkView>> {
+        self.widgets.q_marks()
+    }
+
+    pub fn widget_answers(&self) -> Vec<Entity<super::widgets::InlineAnswerView>> {
+        self.widgets.answers()
     }
 
     pub fn close_widget_menus(&mut self, cx: &mut Context<Self>) -> bool {
@@ -1347,14 +1354,8 @@ impl Draw<'_, '_> {
     }
 
     fn placeholder_overlay(&mut self, leaf_key: u64, text: String, opacity: f32) -> AnyElement {
-        let vis = motion::transition_visual(
-            ("placeholder", format!("{leaf_key}")),
-            motion::Visual::SHOWN.with_opacity(opacity),
-            motion::tokens::SETTLE,
-            self.window,
-            self.cx,
-        );
-        let color = Hsla::from(self.t.c.faint).opacity(vis.opacity);
+        let fade = crate::views::thread_motion::placeholder_in(SharedString::from(format!("placeholder-{leaf_key}")), self.window, self.cx);
+        let color = Hsla::from(self.t.c.faint).opacity(opacity * fade);
         div()
             .absolute()
             .top_0()
@@ -1752,14 +1753,19 @@ impl Render for NoteEditor {
                 InlineStyle::ReadingTarget => {
                     // Painted by `ReadingPencil` in `MarginLayer` (wobbly pencil underline + breathing blot).
                 }
-                InlineStyle::Anchor { active, kind, .. } => {
+                InlineStyle::Anchor { thread, state, active, kind, fresh } => {
                     if *kind == AnchorKind::Question {
                         if *active {
                             push_range(&mut decorations, d.range.clone(), t.c.riddle_wash.into());
                         }
+                        let mut line: Hsla = t.c.riddle_line.into();
+                        if *fresh && !*active && *state == duragon_editor::anchors::AnchorStatus::Open {
+                            let arrived = crate::views::thread_motion::anchor_in(SharedString::from(format!("anchor-in-{thread}")), window, cx);
+                            line = line.opacity(arrived);
+                        }
                         dotted_underlines.push(super::element::DottedUnderline {
                             range: d.range.clone(),
-                            color: t.c.riddle_line.into(),
+                            color: line,
                             thickness: 1.0,
                             solid: *active,
                         });
