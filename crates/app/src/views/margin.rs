@@ -36,6 +36,16 @@ const QUOTE_GAP: f32 = 9.0;
 /// A gutter stroke draws over this long.
 const GUTTER_DRAW_S: f32 = 0.9;
 
+/// How long a reading pencil takes to draw over `lines`: the sum of its strokes, or the one gutter stroke. The layer asks
+/// for frames only that long.
+fn pencil_draw_seconds(lines: &[effects::pencil::PencilLine]) -> f32 {
+    if lines.len() >= GUTTER_FROM {
+        GUTTER_DRAW_S
+    } else {
+        stroke_timing(lines).iter().map(|tm| tm.delay + tm.draw).fold(0.0, f32::max)
+    }
+}
+
 /// A finished reading pencil fades out over 500ms instead of vanishing (`ReadingPencil.svelte` `FADE_MS`).
 const PENCIL_FADE_MS: u64 = 500;
 
@@ -198,29 +208,6 @@ impl Element for MeasureHeight {
     }
 }
 
-/// The breathing blots past the last line of each passage being read, in margin-layer coordinates. A view of its own and
-/// not a child of the margin, so a blot's frames redraw the blots and leave the cached margin alone.
-pub struct ReadingBlots {
-    spots: Rc<RefCell<Vec<Point<Pixels>>>>,
-    color: Rgba,
-}
-
-impl Render for ReadingBlots {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let mut layer = div().id("reading-blots").absolute().inset_0();
-        for (idx, at) in self.spots.borrow().iter().enumerate() {
-            layer = layer.child(
-                div()
-                    .absolute()
-                    .left(at.x)
-                    .top(at.y)
-                    .child(effects::blot_waiting(SharedString::from(format!("reading-blot-{idx}")), "reading", r(11.), self.color, window, cx)),
-            );
-        }
-        layer
-    }
-}
-
 /// Margin layer mounted in `Page` alongside `NoteEditor`.
 pub struct MarginLayer {
     last_note_id: Option<String>,
@@ -237,16 +224,12 @@ pub struct MarginLayer {
     /// Targets whose read ended, with when they started and when they began fading.
     pencil_fading: HashMap<String, (Instant, Instant)>,
     /// Whether the previous frame had empty editor geometry while threads existed (triggers one follow-up frame).
-    blot_spots: Rc<RefCell<Vec<Point<Pixels>>>>,
-    blots: Entity<ReadingBlots>,
     pending_geo_sync: bool,
     /// Tracks `(page_width, viewport_width, question_count)` so pane/window resizes and
     /// inline->margin transitions trigger one follow-up frame to pick up fresh `FrameGeometry`.
     last_layout_key: (i32, i32, usize),
     #[cfg(feature = "test-support")]
     last_slots: Vec<(String, MarginSide, f32, f32, f32)>,
-    #[cfg(feature = "test-support")]
-    renders: u64,
 }
 
 impl MarginLayer {
@@ -257,7 +240,6 @@ impl MarginLayer {
         cx.observe(&models.layout, |_, _, cx| cx.notify()).detach();
         cx.observe(&models.voice, |_, _, cx| cx.notify()).detach();
         cx.observe_global::<ThemeState>(|_, cx| cx.notify()).detach();
-        let blot_spots: Rc<RefCell<Vec<Point<Pixels>>>> = Rc::default();
         Self {
             last_note_id: None,
             observed_threads: None,
@@ -270,29 +252,14 @@ impl MarginLayer {
             page_origin: Rc::new(Cell::new(None)),
             pencil_started: HashMap::new(),
             pencil_fading: HashMap::new(),
-            blots: cx.new(|_| ReadingBlots { spots: blot_spots.clone(), color: Rgba::default() }),
-            blot_spots,
             pending_geo_sync: false,
             last_layout_key: (0, 0, 0),
             #[cfg(feature = "test-support")]
             last_slots: Vec::new(),
-            #[cfg(feature = "test-support")]
-            renders: 0,
         }
     }
 
     /// Bottom-most extent (in `page_col`-local pixels) of all placed margin cards, or `0.0` when none.
-    /// How many times the layer has rendered.
-    #[cfg(feature = "test-support")]
-    pub fn render_count(&self) -> u64 {
-        self.renders
-    }
-
-    /// The reading blots, to mount beside the layer.
-    pub fn blots(&self) -> Entity<ReadingBlots> {
-        self.blots.clone()
-    }
-
     pub fn margin_bottom(&self) -> f32 {
         self.margin_bottom
     }
@@ -336,10 +303,6 @@ impl MarginLayer {
 
 impl Render for MarginLayer {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        #[cfg(feature = "test-support")]
-        {
-            self.renders += 1;
-        }
         let t = theme(cx);
         let models = Models::get(cx).clone();
         let Some(scope) = models.session.read(cx).scope().cloned() else {
@@ -573,12 +536,7 @@ impl Render for MarginLayer {
         if !reading_ranges.is_empty() && !reduced {
             let drawn_by = |r: &ReadingRange| -> f32 {
                 let Some(origin) = origin_rc.get() else { return f32::INFINITY };
-                let lines = measure_pencil_lines(&geo_rc.borrow().line_rects(r.range.clone()), origin);
-                if lines.len() >= GUTTER_FROM {
-                    GUTTER_DRAW_S
-                } else {
-                    stroke_timing(&lines).iter().map(|tm| tm.delay + tm.draw).fold(0.0, f32::max)
-                }
+                pencil_draw_seconds(&measure_pencil_lines(&geo_rc.borrow().line_rects(r.range.clone()), origin))
             };
             let still_drawing = reading_ranges.iter().any(|r| r.elapsed_s < drawn_by(r) || !r.reading);
             if still_drawing {
@@ -671,14 +629,26 @@ impl Render for MarginLayer {
         );
 
         // 2. Breathing 11px `reading` blot past the last line of each active reading target.
-        let mut blot_spots: Vec<Point<Pixels>> = Vec::new();
         if let Some(page_origin) = origin_rc.get() {
             let geo = geo_rc.borrow();
-            for ReadingRange { range, .. } in reading_ranges.iter().filter(|r| r.reading) {
+            for (idx, ReadingRange { range, .. }) in reading_ranges.iter().filter(|r| r.reading).enumerate() {
                 let rects = geo.line_rects(range.clone());
                 let lines = measure_pencil_lines(&rects, page_origin);
                 if let Some(last) = lines.last() {
-                    blot_spots.push(point(px(last.x2 + 10.0), px(last.mid - 5.5)));
+                    layer = layer.child(
+                        div()
+                            .absolute()
+                            .left(px(last.x2 + 10.0))
+                            .top(px(last.mid - 5.5))
+                            .child(effects::blot_waiting(
+                                SharedString::from(format!("reading-blot-{idx}")),
+                                "reading",
+                                r(11.),
+                                t.c.riddle,
+                                window,
+                                cx,
+                            )),
+                    );
                 }
             }
 
@@ -718,17 +688,6 @@ impl Render for MarginLayer {
                 }
             }
         }
-
-        if *self.blot_spots.borrow() != blot_spots {
-            *self.blot_spots.borrow_mut() = blot_spots;
-            self.blots.update(cx, |_, cx| cx.notify());
-        }
-        self.blots.update(cx, |b, cx| {
-            if b.color != t.c.riddle {
-                b.color = t.c.riddle;
-                cx.notify();
-            }
-        });
 
         // 3. Margin thread slots (render non-menu slots first, menu-open slot last so its popover paints on top).
         let mut ordered_slots = placed;
@@ -795,5 +754,24 @@ impl Render for MarginLayer {
         }
 
         layer.into_any_element()
+    }
+}
+
+#[cfg(test)]
+mod pencil_tests {
+    use super::*;
+    use effects::pencil::PencilLine;
+
+    fn line(w: f32) -> PencilLine {
+        PencilLine { x1: 0.0, x2: w, y: 0.0, mid: 0.0 }
+    }
+
+    #[test]
+    fn the_pencil_asks_for_frames_as_long_as_its_strokes_take() {
+        let short = pencil_draw_seconds(&[line(80.0)]);
+        let long = pencil_draw_seconds(&[line(600.0), line(600.0)]);
+        assert!(short < 0.2, "a short stroke is done in {short}s");
+        assert!((long - 1.6).abs() < 0.01, "two long lines take the 1.6s sequence, got {long}");
+        assert_eq!(pencil_draw_seconds(&vec![line(10.0); GUTTER_FROM]), GUTTER_DRAW_S);
     }
 }
