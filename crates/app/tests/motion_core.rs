@@ -124,7 +124,7 @@ fn the_switch_frame_shows_the_old_picture_over_open_popovers() {
 }
 
 use duragon_app::state::Layer;
-use gpui_kit::{AppContext as _, Rgba};
+use gpui_kit::{AppContext as _, Rgba, Styled as _, ParentElement as _};
 
 fn open_layer(h: &mut Harness, layer: Layer) {
     h.cx.update_window(h.window, |_, window, cx| {
@@ -370,4 +370,32 @@ fn a_reading_passage_stops_redrawing_the_margin_once_the_pencil_is_done() {
     h.advance(Duration::from_millis(1000));
     let idle = margin_renders(&mut h) - before;
     assert!(idle <= 2, "the margin rendered {idle} times in a second while only the blot was moving");
+}
+
+struct StepsCard {
+    svg: &'static str,
+}
+
+impl gpui_kit::Render for StepsCard {
+    fn render(&mut self, window: &mut gpui_kit::Window, cx: &mut gpui_kit::Context<Self>) -> impl gpui_kit::IntoElement {
+        use duragon_app::views::drawing::{render_drawing_card, DrawingSize};
+        gpui_kit::div().size_full().bg(gpui_kit::rgb(0xffffff)).child(render_drawing_card("card", duragon_core::model::DrawingState::Done, Some(self.svg), true, DrawingSize::Margin, None, None, window, cx))
+    }
+}
+
+fn ink_pixels(h: &mut Harness, win: gpui_kit::AnyWindowHandle) -> usize {
+    let shot = h.cx.capture_screenshot(win).expect("frame");
+    shot.pixels().filter(|p| p.0[0] < 200 && p.0[1] < 200 && p.0[2] < 200).count()
+}
+
+const FLAT_SVG: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 170"><rect x="40" y="40" width="240" height="90" fill="#000"/></svg>"##;
+
+/// Master shows a drawing with no `data-step` groups at once; there is nothing to reveal.
+#[test]
+fn a_fresh_drawing_with_no_steps_is_there_on_its_first_frame() {
+    let mut h = launch(Fixture::default());
+    let win: gpui_kit::AnyWindowHandle = h.cx.open_window(gpui_kit::size(gpui_kit::px(400.), gpui_kit::px(300.)), |_, cx| cx.new(|_| StepsCard { svg: FLAT_SVG })).expect("window").into();
+    h.settle();
+    h.cx.update_window(win, |_, window, _| window.refresh()).expect("refresh");
+    assert!(ink_pixels(&mut h, win) > 2000, "the drawing is not drawn on its first frame");
 }

@@ -700,7 +700,7 @@ pub fn render_drawing_card(
                 waking_for: None,
             });
 
-            let (shown, base_opacity, step_opacities, fading, wake) = {
+            let (shown, step_opacities, fading, wake) = {
                 let mut st = state.read(cx).clone();
                 let mut mutated = false;
                 if st.svg_hash != svg_h || st.transitions.len() != total {
@@ -712,7 +712,6 @@ pub fn render_drawing_card(
                     mutated = true;
                 }
 
-                let mut base_op = 1.0f32;
                 let mut opacities = vec![0.0f32; total];
                 let mut animating = false;
                 let mut fading = false;
@@ -732,14 +731,8 @@ pub fn render_drawing_card(
                 } else if st.playing {
                     let elapsed_ms = now.saturating_duration_since(st.started_at).as_secs_f32() * 1000.0;
                     if total == 0 {
-                        let p = (elapsed_ms / STEP_FADE_MS).clamp(0.0, 1.0);
-                        base_op = Ease::Step.sample(p).clamp(0.0, 1.0);
-                        if p < 1.0 {
-                            fading = true;
-                        } else {
-                            st.playing = false;
-                            mutated = true;
-                        }
+                        st.playing = false;
+                        mutated = true;
                     } else {
                         let target = if elapsed_ms < STEP_INITIAL_MS as f32 {
                             0
@@ -808,7 +801,7 @@ pub fn render_drawing_card(
                 if mutated {
                     state.update(cx, |s, _| *s = st.clone());
                 }
-                                (st.shown, base_op, opacities, fading, wake)
+                                (st.shown, opacities, fading, wake)
             };
 
             if fading {
@@ -852,20 +845,12 @@ pub fn render_drawing_card(
                 DrawingSize::Dialog => figure.max_w(px(640.)).mx_auto(),
             };
 
-            let mut stack = div().relative().w(px(draw_w)).h(px(draw_h));
-            if base_opacity > 0.001 {
-                stack = stack.child(
-                    div()
-                        .absolute()
-                        .inset_0()
-                        .opacity(base_opacity)
-                        .child(
-                            img(ImageSource::Render(rendered.base.clone()))
-                                .w(px(draw_w))
-                                .h(px(draw_h)),
-                        ),
-                );
-            }
+            let mut stack = div().relative().w(px(draw_w)).h(px(draw_h)).child(
+                div()
+                    .absolute()
+                    .inset_0()
+                    .child(img(ImageSource::Render(rendered.base.clone())).w(px(draw_w)).h(px(draw_h))),
+            );
             for (step_img, &op) in rendered.steps.iter().zip(&step_opacities) {
                 if op > 0.001 {
                     stack = stack.child(
