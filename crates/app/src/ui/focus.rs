@@ -2,7 +2,6 @@
 //!
 //! Tab itself runs through the window root over the rendered tab stops. A control joins them with [`KeyStop`], a dialog
 //! confines them with `focus_trap`, and an open menu owns Up/Down/Tab through [`menu_keys`].
-use std::cell::RefCell;
 use std::rc::Rc;
 
 use gpui_kit::*;
@@ -207,13 +206,18 @@ fn advance_within(
     }
 }
 
+/// The menu is what the keys are for while focus is in it, or still on what had focus as it opened.
+fn is_active(menu: &FocusHandle, opener: Option<&FocusHandle>, window: &Window, cx: &App) -> bool {
+    menu.contains_focused(window, cx) || window.focused(cx).as_ref() == opener
+}
+
 /// Down, Up and Tab with focus outside an open menu move into it, before whatever has focus sees them (`menuKeys`'s
 /// capture listener on the window). Up from outside lands on the last item.
-fn enter_from_outside(menu: &FocusHandle, k: &Keystroke, window: &mut Window, cx: &mut App) {
-    if menu.contains_focused(window, cx) || k.modifiers.control || k.modifiers.alt || k.modifiers.platform {
+fn enter_from_outside(menu: &FocusHandle, opener: Option<&FocusHandle>, k: &Keystroke, window: &mut Window, cx: &mut App) {
+    if menu.contains_focused(window, cx) || !is_active(menu, opener, window, cx) {
         return;
     }
-    if !matches!(k.key.as_str(), "down" | "up" | "tab") {
+    if k.modifiers.control || k.modifiers.alt || k.modifiers.platform || !matches!(k.key.as_str(), "down" | "up" | "tab") {
         return;
     }
     window.focus(menu, cx);
@@ -224,11 +228,62 @@ fn enter_from_outside(menu: &FocusHandle, k: &Keystroke, window: &mut Window, cx
     cx.stop_propagation();
 }
 
+/// Focus moving anywhere but the menu and its opener closes the menu (`dismissOnOutside`'s `focusin`). An item that
+/// unmounts under focus, as when a row swaps the menu's content, moves nothing: the menu takes focus back on its first
+/// item (`menuKeys`'s `swapped`).
+fn on_focus_left(
+    menu: &FocusHandle,
+    opener: Option<&FocusHandle>,
+    on_close: &CloseFn,
+    item_unmounted: bool,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    if is_active(menu, opener, window, cx) {
+        return;
+    }
+    if item_unmounted && window.is_focusable_now(menu) {
+        window.focus(menu, cx);
+        window.focus_next(cx);
+    } else {
+        on_close(window, cx);
+    }
+}
+
 struct MenuState {
     handle: FocusHandle,
+    open: Option<OpenMenu>,
+}
+
+/// What had focus as the menu opened, and the listeners that live exactly as long as the menu is open.
+struct OpenMenu {
     opener: Option<FocusHandle>,
-    armed: bool,
-    outside_keys: Option<Subscription>,
+    _listeners: Vec<Subscription>,
+}
+
+fn open_menu(menu: &FocusHandle, on_close: &CloseFn, window: &mut Window, cx: &mut App) -> OpenMenu {
+    let opener = window.focused(cx);
+    let keys = {
+        let (menu, opener) = (menu.clone(), opener.clone());
+        cx.intercept_keystrokes(move |e, window, cx| enter_from_outside(&menu, opener.as_ref(), &e.keystroke, window, cx))
+    };
+    let mut listeners = vec![keys];
+    for watched in std::iter::once(menu).chain(opener.as_ref()) {
+        let in_menu = watched == menu;
+        let (menu, opener, on_close) = (menu.clone(), opener.clone(), on_close.clone());
+        listeners.push(window.on_focus_out(watched, cx, move |e, window, cx| {
+            let item_unmounted = in_menu && e.blurred.upgrade().is_none_or(|b| !window.is_focusable_now(&b));
+            on_focus_left(&menu, opener.as_ref(), &on_close, item_unmounted, window, cx)
+        }));
+    }
+    if opener.as_ref().is_some_and(|o| o.tab_stop) && window.last_input_was_keyboard() {
+        let first = menu.clone();
+        window.defer(cx, move |window, cx| {
+            window.focus(&first, cx);
+            window.focus_next(cx);
+        });
+    }
+    OpenMenu { opener, _listeners: listeners }
 }
 
 /// The keys of one open menu (`menuKeys`): a menu opened from the keyboard takes focus on its first item, Up and
@@ -236,7 +291,7 @@ struct MenuState {
 pub struct MenuKeys {
     handle: FocusHandle,
     on_close: CloseFn,
-    opener: Rc<RefCell<Option<FocusHandle>>>,
+    opener: Option<FocusHandle>,
 }
 
 pub fn menu_keys(
@@ -251,32 +306,16 @@ pub fn menu_keys(
         cx,
         |_, cx| MenuState {
             handle: cx.focus_handle(),
-            opener: None,
-            armed: false,
-            outside_keys: None,
+            open: None,
         },
     );
-    let opener = Rc::new(RefCell::new(None));
-    let handle = state.update(cx, |s, cx| {
-        if open && !s.armed {
-            s.armed = true;
-            let scope = s.handle.clone();
-            s.outside_keys = Some(cx.intercept_keystrokes(move |e, window, cx| enter_from_outside(&scope, &e.keystroke, window, cx)));
-            s.opener = window.focused(cx);
-            if s.opener.as_ref().is_some_and(|o| o.tab_stop) && window.last_input_was_keyboard() {
-                let first = s.handle.clone();
-                window.defer(cx, move |window, cx| {
-                    window.focus(&first, cx);
-                    window.focus_next(cx);
-                });
-            }
-        } else if !open {
-            s.armed = false;
-            s.outside_keys = None;
-            s.opener = None;
+    let (handle, opener) = state.update(cx, |s, cx| {
+        if !open {
+            s.open = None;
+        } else if s.open.is_none() {
+            s.open = Some(open_menu(&s.handle, &on_close, window, cx));
         }
-        *opener.borrow_mut() = s.opener.clone();
-        s.handle.clone()
+        (s.handle.clone(), s.open.as_ref().and_then(|o| o.opener.clone()))
     });
     MenuKeys {
         handle,
@@ -296,7 +335,6 @@ impl MenuKeys {
         let walk = handle.clone();
         let leave = move |forward: bool, window: &mut Window, cx: &mut App| {
             if let Some(opener) = opener
-                .borrow()
                 .as_ref()
                 .filter(|o| window.is_focusable_now(o))
             {

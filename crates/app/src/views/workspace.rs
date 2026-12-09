@@ -172,6 +172,13 @@ impl Workspace {
     /// A layer left. Focus it held goes back at once, since a layer on its way out takes no keys, and a layer that
     /// unmounts takes its focus with it on the next draw, which `restore_lost_focus` then answers.
     fn layer_closed(&mut self, layer: &Layer, window: &mut Window, cx: &mut Context<Self>) {
+        if matches!(layer, Layer::Sidebar(_)) && !Models::get(cx).layers.read(cx).sidebar_open() {
+            self.sidebar.update(cx, |s, cx| {
+                if s.has_open_popover() {
+                    s.close_popovers(window, cx);
+                }
+            });
+        }
         if let Some(saved) = Models::cloned(cx).layers.update(cx, |l, _| l.take_owed_focus()) {
             self.owed = Some((self.render_count, saved));
         }

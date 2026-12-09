@@ -617,3 +617,131 @@ fn a_menu_opened_while_the_note_has_keyboard_focus_leaves_focus_in_the_note() {
         "only a focused button hands focus to its menu"
     );
 }
+
+/// Two notes, so the palette lists both. The note has focus, and the Settings menu is open over it as a mouse press leaves it.
+fn note_with_settings_menu() -> (Harness, FocusHandle) {
+    let mut h = launch(Fixture {
+        notes: vec![
+            ("Keys".into(), doc("Keys", &["One line.", "Two line."])),
+            ("Other".into(), doc("Other", &["More."])),
+        ],
+        replace_default_note: true,
+        ..Fixture::default()
+    });
+    h.cx.update_window(h.window, |_, w, _| w.activate_window())
+        .expect("activate");
+    h.settle();
+    let ed = editor(&mut h);
+    let ed_focus = h.cx.update(|cx| ed.read(cx).focus_handle(cx));
+    open_settings_menu_with(&mut h, &ed_focus);
+    assert!(settings_menu_open(&mut h));
+    (h, ed_focus)
+}
+
+fn settle_frames(h: &mut Harness) {
+    for _ in 0..20 {
+        h.advance(std::time::Duration::from_millis(30));
+        h.draw();
+    }
+}
+
+#[test]
+fn the_palette_opened_over_a_menu_keeps_its_arrow_keys() {
+    let (mut h, _) = note_with_settings_menu();
+    h.keys("ctrl-k");
+    settle_frames(&mut h);
+    let ws = workspace(&h);
+    let palette = h.cx.update(|cx| ws.read(cx).palette.clone());
+    let field = h.cx.update(|cx| palette.read(cx).focus_handle(cx));
+    let (before, count) = h.cx.update(|cx| (palette.read(cx).selected_index(), palette.read(cx).results().len()));
+    assert!(count >= 2, "the palette lists more than one result");
+    press(&mut h, "down");
+    assert!(inside(&mut h, &field), "focus stays in the palette");
+    assert_eq!(
+        h.cx.update(|cx| palette.read(cx).selected_index()),
+        before + 1,
+        "Down moves the palette's selection"
+    );
+    assert!(!settings_menu_open(&mut h), "focus moving to the palette closes the menu");
+}
+
+#[test]
+fn customize_opened_over_a_menu_keeps_tab_inside() {
+    let (mut h, _) = note_with_settings_menu();
+    h.keys("ctrl-,");
+    settle_frames(&mut h);
+    let ws = workspace(&h);
+    let dialog = h.cx.update(|cx| ws.read(cx).customize.read(cx).focus_handle());
+    assert_tab_is_trapped(&mut h, &dialog);
+    assert!(!settings_menu_open(&mut h), "focus moving to Customize closes the menu");
+}
+
+#[test]
+fn the_find_bar_opened_over_a_menu_keeps_focus_on_arrows() {
+    let (mut h, _) = note_with_settings_menu();
+    h.keys("ctrl-f");
+    settle_frames(&mut h);
+    let ws = workspace(&h);
+    let bar = h.cx.update(|cx| ws.read(cx).find_bar.read(cx).focus_handle(cx));
+    assert!(inside(&mut h, &bar), "the find bar takes focus");
+    for key in ["down", "up", "down"] {
+        press(&mut h, key);
+        assert!(inside(&mut h, &bar), "{key} left the find bar");
+    }
+    assert!(!settings_menu_open(&mut h), "focus moving to the find bar closes the menu");
+}
+
+#[test]
+fn closing_the_sidebar_closes_its_menu_and_arrows_go_back_to_the_note() {
+    let (mut h, ed_focus) = note_with_settings_menu();
+    h.cx.update_window(h.window, |_, window, cx| {
+        Models::cloned(cx)
+            .session
+            .update(cx, |s, cx| s.set_sidebar(false, window, cx));
+    })
+    .expect("close sidebar");
+    settle_frames(&mut h);
+    let ed = editor(&mut h);
+    select_body(&mut h, 0, 0);
+    let caret = |h: &mut Harness| h.cx.update(|cx| ed.read(cx).state().selection);
+    let before = caret(&mut h);
+    press(&mut h, "down");
+    assert!(focused_is(&mut h, &ed_focus), "Down leaves focus in the note");
+    assert_ne!(caret(&mut h), before, "Down moves the note's caret");
+    assert!(!settings_menu_open(&mut h), "the menu closes with the sidebar");
+}
+
+#[test]
+fn a_row_that_swaps_the_menu_keeps_it_open_with_focus_on_its_first_row() {
+    let mut h = one_note(&["Words."]);
+    let ws = workspace(&h);
+    let note_id = h.cx.update(|cx| {
+        Models::get(cx).session.read(cx).scope().expect("scope").note.read(cx).note.meta.id.clone()
+    });
+    h.cx.update_window(h.window, |_, window, cx| {
+        Models::cloned(cx)
+            .session
+            .update(cx, |s, cx| s.set_sidebar(true, window, cx));
+    })
+    .expect("open sidebar");
+    h.settle();
+    h.advance(std::time::Duration::from_millis(500));
+    press(&mut h, "tab");
+    h.cx.update_window(h.window, |_, window, cx| {
+        let sidebar = ws.read(cx).sidebar.clone();
+        sidebar.update(cx, |s, cx| s.open_note_menu_for(&note_id, window, cx));
+    })
+    .expect("open note menu");
+    h.settle();
+    h.draw();
+    h.draw();
+    // Rename, then Move to folder, which swaps the rows for the folder list.
+    press(&mut h, "down");
+    press(&mut h, "enter");
+    settle_frames(&mut h);
+    assert!(settings_menu_open(&mut h), "the swapped menu stays open");
+    // The folder list starts with No folder, which closes the menu.
+    press(&mut h, "enter");
+    settle_frames(&mut h);
+    assert!(!settings_menu_open(&mut h), "focus was on the folder list's first row");
+}

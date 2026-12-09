@@ -190,11 +190,16 @@ impl Sidebar {
         true
     }
 
-    /// What Tab does to an open menu: closes it, and the opener has already taken focus back.
-    fn tab_close(&self, cx: &mut Context<Self>) -> ui::CloseFn {
+    /// How an open menu closes itself, on Tab or when focus moves elsewhere: focus is already where it should be.
+    fn menu_close(&self, cx: &mut Context<Self>) -> ui::CloseFn {
         let me = cx.entity().downgrade();
-        Rc::new(move |window, cx| {
-            let _ = me.update(cx, |this, cx| this.close_popovers(window, cx));
+        Rc::new(move |_, cx| {
+            let _ = me.update(cx, |this, cx| {
+                this.note_menu = None;
+                this.folder_menu = None;
+                this.settings_open = false;
+                cx.notify();
+            });
         })
     }
 
@@ -1045,7 +1050,7 @@ impl Sidebar {
             div().w(r(190.)).into_any_element()
         };
 
-        let pop = ui::popover("sidebar-note-menu", open, false, content, self.tab_close(cx), window, cx)?;
+        let pop = ui::popover("sidebar-note-menu", open, false, content, self.menu_close(cx), window, cx)?;
         Some(div().absolute().left(px(at_x)).top(px(at_y)).child(pop).into_any_element())
     }
 
@@ -1151,7 +1156,7 @@ impl Sidebar {
             div().w(r(190.)).into_any_element()
         };
 
-        let pop = ui::popover("sidebar-folder-menu", open, false, content, self.tab_close(cx), window, cx)?;
+        let pop = ui::popover("sidebar-folder-menu", open, false, content, self.menu_close(cx), window, cx)?;
         Some(div().absolute().left(px(at_x)).top(px(at_y)).child(pop).into_any_element())
     }
 
@@ -1264,7 +1269,7 @@ impl Sidebar {
                 cx,
             ));
 
-        let pop = ui::popover("sidebar-settings-menu", self.settings_open, true, content, self.tab_close(cx), window, cx)?;
+        let pop = ui::popover("sidebar-settings-menu", self.settings_open, true, content, self.menu_close(cx), window, cx)?;
         // Anchored directly above the Settings row (12px bottom pad + 40px row + 6px gap = 58px).
         Some(div().absolute().left(px(12.)).bottom(px(58.)).child(pop).into_any_element())
     }
