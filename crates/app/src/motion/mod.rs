@@ -121,8 +121,15 @@ pub fn transition_visual(id: impl Into<TransitionId>, target: Visual, m: Motion,
     let m = snap_while_switching(m, cx);
     let id: TransitionId = id.into();
     let opacity = base::transition((id.clone(), "opacity"), target.opacity, m.transition(ReducedMotion::Continue), window, cx);
-    let spatial = base::transition((id, "spatial"), target.spatial(), m.transition(ReducedMotion::Finish), window, cx);
-    Visual { opacity, offset: spatial.offset, scale: spatial.scale, rotate: spatial.rotate, reveal: spatial.reveal }
+    let spatial = base::transition((id.clone(), "spatial"), target.spatial(), m.transition(ReducedMotion::Finish), window, cx);
+    let v = Visual { opacity, offset: spatial.offset, scale: spatial.scale, rotate: spatial.rotate, reveal: spatial.reveal };
+    record(&id, &v);
+    v
+}
+
+fn record<T: Clone + 'static>(_id: &TransitionId, _value: &T) {
+    #[cfg(feature = "test-support")]
+    probe::record(_id, _value);
 }
 
 /// Press scale (spec 2.3): animates toward `pressed_scale` (e.g. 0.97) while pressed and back to 1.0 on release.
@@ -194,7 +201,14 @@ struct PresenceState {
 /// element with `.visual(...)`. An interrupted reversal runs from the current eased progress with duration scaled by
 /// the remaining distance (`duration * |target - current|`), matching Svelte 5.
 pub fn presence(id: impl Into<TransitionId>, present: bool, enter: Enter, window: &mut Window, cx: &mut App) -> Option<Visual> {
-    let key: ElementId = ElementId::NamedChild(ElementId::from(id.into()).into(), "__motion-presence".into());
+    let id: TransitionId = id.into();
+    let v = presence_visual(id.clone(), present, enter, window, cx);
+    record(&id, &v);
+    v
+}
+
+fn presence_visual(id: TransitionId, present: bool, enter: Enter, window: &mut Window, cx: &mut App) -> Option<Visual> {
+    let key: ElementId = ElementId::NamedChild(ElementId::from(id).into(), "__motion-presence".into());
     let now = cx.background_executor().now();
     // Never shown yet: already finished hiding, so a closed element mounts nothing.
     let long_ago = now.checked_sub(Duration::from_secs(3600)).unwrap_or(now);
@@ -270,12 +284,14 @@ pub fn keyframes<T: Interpolate + Clone + 'static>(
     window: &mut Window,
     cx: &mut App,
 ) -> T {
-    let frames = match (crate::theme::sync_reduced_motion(cx), reduced) {
-        (false, _) | (true, Reduced::Same) => frames,
-        (true, Reduced::Value(v)) => return v,
-        (true, Reduced::Frames(alt)) => return play(id.into(), &alt, m, repeat, window, cx),
+    let id: TransitionId = id.into();
+    let v = match (crate::theme::sync_reduced_motion(cx), reduced) {
+        (false, _) | (true, Reduced::Same) => play(id.clone(), frames, m, repeat, window, cx),
+        (true, Reduced::Value(v)) => v,
+        (true, Reduced::Frames(alt)) => play(id.clone(), &alt, m, repeat, window, cx),
     };
-    play(id.into(), frames, m, repeat, window, cx)
+    record(&id, &v);
+    v
 }
 
 #[allow(clippy::disallowed_methods)]
@@ -293,6 +309,31 @@ fn play<T: Interpolate + Clone + 'static>(id: TransitionId, frames: &Keyframes<T
         window.request_animation_frame();
     }
     frames.sample(sample.directed_progress)
+}
+
+
+/// The last value each keyed motion drew, by its id as text (`ElementId`'s `Display`), so tests can sample motion
+/// over time.
+#[cfg(feature = "test-support")]
+pub mod probe {
+    use std::any::Any;
+    use std::cell::RefCell;
+    use std::collections::HashMap;
+
+    thread_local! {
+        static SEEN: RefCell<HashMap<String, Box<dyn Any>>> = RefCell::new(HashMap::new());
+    }
+
+    pub(super) fn record<T: Clone + 'static>(id: &super::TransitionId, value: &T) {
+        let key = gpui_kit::ElementId::from(id.clone()).to_string();
+        let key = key.strip_suffix("-__base-transition-state").map(String::from).unwrap_or(key);
+        SEEN.with(|s| s.borrow_mut().insert(key, Box::new(value.clone())));
+    }
+
+    /// What the motion keyed `id` drew last, if it drew a `T`.
+    pub fn get<T: Clone + 'static>(id: &str) -> Option<T> {
+        SEEN.with(|s| s.borrow().get(id).and_then(|v| v.downcast_ref::<T>()).cloned())
+    }
 }
 
 /// Draws an element in a [`Visual`] state.
@@ -334,8 +375,11 @@ impl Interpolate for Srgb {
 #[allow(clippy::disallowed_methods)]
 pub fn transition_color(id: impl Into<TransitionId>, target: Rgba, m: Motion, window: &mut Window, cx: &mut App) -> Rgba {
     let m = snap_while_switching(m, cx);
-    let v = base::transition(id, Srgb([target.r, target.g, target.b, target.a]), m.transition(ReducedMotion::Continue), window, cx).0;
-    Rgba { r: v[0], g: v[1], b: v[2], a: v[3] }
+    let id: TransitionId = id.into();
+    let v = base::transition(id.clone(), Srgb([target.r, target.g, target.b, target.a]), m.transition(ReducedMotion::Continue), window, cx).0;
+    let c = Rgba { r: v[0], g: v[1], b: v[2], a: v[3] };
+    record(&id, &c);
+    c
 }
 
 #[cfg(test)]

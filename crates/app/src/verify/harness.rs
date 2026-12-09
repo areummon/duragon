@@ -32,6 +32,9 @@ pub struct Fixture {
     pub replace_default_note: bool,
 }
 
+/// One display frame at 60Hz, the step [`Harness::advance`] moves the clock by.
+pub const FRAME: Duration = Duration::from_millis(16);
+
 pub struct Harness {
     pub cx: HeadlessAppContext,
     pub dirs: DataDirs,
@@ -145,10 +148,47 @@ impl Harness {
         self
     }
 
-    /// Moves the test clock, then lets what was waiting on it run.
+    /// Moves the test clock in [`FRAME`] steps, as the real platform would: each step runs the timers that came due,
+    /// then delivers the next-frame callbacks and draws, so motion that asks for frames keeps moving.
     pub fn advance(&mut self, d: Duration) -> &mut Self {
-        self.cx.advance_clock(d);
+        let mut left = d;
+        loop {
+            let step = left.min(FRAME);
+            self.cx.advance_clock(step);
+            self.settle();
+            self.frame();
+            left -= step;
+            if left.is_zero() {
+                return self;
+            }
+        }
+    }
+
+    /// Delivers one frame: runs the callbacks motion queued with `on_next_frame`, then draws what they invalidated.
+    pub fn frame(&mut self) -> &mut Self {
+        self.cx.update_window(self.window, |_, window, cx| window.simulate_next_frame(cx)).expect("window");
         self.settle()
+    }
+
+    /// What the motion keyed `id` drew in the last frame (see [`crate::motion::probe`]).
+    pub fn motion<T: Clone + 'static>(&self, id: &str) -> Option<T> {
+        crate::motion::probe::get(id)
+    }
+
+    /// Reads `read` at each time in `at_ms` (milliseconds from now, ascending), advancing frame by frame between them.
+    pub fn sample<T>(&mut self, at_ms: &[u64], mut read: impl FnMut(&mut Harness) -> T) -> Vec<T> {
+        let mut now = 0;
+        at_ms
+            .iter()
+            .map(|&ms| {
+                assert!(ms >= now, "sample times must ascend");
+                if ms > now {
+                    self.advance(Duration::from_millis(ms - now));
+                }
+                now = ms;
+                read(self)
+            })
+            .collect()
     }
 
     pub fn snapshot(&mut self) -> AppSnapshot {
