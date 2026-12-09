@@ -11,7 +11,7 @@
 use std::collections::HashMap;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::sync::{Arc, LazyLock, Mutex};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use crate::ui::KeyStop;
 use duragon_core::model::DrawingState;
@@ -640,6 +640,8 @@ struct PlaybackState {
     playing: bool,
     started_at: Instant,
     transitions: Vec<Option<StepTransition>>,
+    /// The step whose reveal a timer is already set to wake the window for.
+    waking_for: Option<usize>,
 }
 
 /// Renders an AI drawing card (`pending` / `failed` / `done`) with step playback controls and optional
@@ -695,9 +697,10 @@ pub fn render_drawing_card(
                 playing: should_play,
                 started_at: now,
                 transitions: vec![None; total],
+                waking_for: None,
             });
 
-            let (shown, base_opacity, step_opacities, still_animating) = {
+            let (shown, base_opacity, step_opacities, fading, wake) = {
                 let mut st = state.read(cx).clone();
                 let mut mutated = false;
                 if st.svg_hash != svg_h || st.transitions.len() != total {
@@ -712,6 +715,8 @@ pub fn render_drawing_card(
                 let mut base_op = 1.0f32;
                 let mut opacities = vec![0.0f32; total];
                 let mut animating = false;
+                let mut fading = false;
+                let mut wake: Option<(usize, f32)> = None;
 
                 if let Some(step) = forced_step {
                     let clamped = step.min(total);
@@ -730,7 +735,7 @@ pub fn render_drawing_card(
                         let p = (elapsed_ms / STEP_FADE_MS).clamp(0.0, 1.0);
                         base_op = Ease::Step.sample(p).clamp(0.0, 1.0);
                         if p < 1.0 {
-                            animating = true;
+                            fading = true;
                         } else {
                             st.playing = false;
                             mutated = true;
@@ -751,11 +756,15 @@ pub fn render_drawing_card(
                             if elapsed_ms < reveal_at {
                                 *op = 0.0;
                                 animating = true;
+                                if wake.is_none() {
+                                    wake = Some((i, reveal_at - elapsed_ms));
+                                }
                             } else {
                                 let p = ((elapsed_ms - reveal_at) / STEP_FADE_MS).clamp(0.0, 1.0);
                                 *op = Ease::Step.sample(p).clamp(0.0, 1.0);
                                 if p < 1.0 {
                                     animating = true;
+                                    fading = true;
                                 }
                             }
                         }
@@ -772,7 +781,7 @@ pub fn render_drawing_card(
                                     .clamp(0.0, 1.0);
                                 *op = Ease::Step.sample(p).clamp(0.0, 1.0);
                                 if p < 1.0 {
-                                    animating = true;
+                                    fading = true;
                                 } else {
                                     st.transitions[i] = None;
                                     mutated = true;
@@ -783,7 +792,7 @@ pub fn render_drawing_card(
                                     .clamp(0.0, 1.0);
                                 *op = (1.0 - p).clamp(0.0, 1.0);
                                 if p < 1.0 {
-                                    animating = true;
+                                    fading = true;
                                 } else {
                                     st.transitions[i] = None;
                                     mutated = true;
@@ -799,11 +808,21 @@ pub fn render_drawing_card(
                 if mutated {
                     state.update(cx, |s, _| *s = st.clone());
                 }
-                (st.shown, base_op, opacities, animating)
+                                (st.shown, base_op, opacities, fading, wake)
             };
 
-            if still_animating {
+            if fading {
                 window.request_animation_frame();
+            } else if let Some((step, ms)) = wake {
+                if state.read(cx).waking_for != Some(step) {
+                    state.update(cx, |s, _| s.waking_for = Some(step));
+                    window
+                        .spawn(cx, async move |cx| {
+                            cx.background_executor().timer(Duration::from_millis(ms.ceil() as u64)).await;
+                            let _ = cx.update(|window, _| window.refresh());
+                        })
+                        .detach();
+                }
             }
 
             let Ok(rendered) = render_layered_drawing(svg_str, &t) else {

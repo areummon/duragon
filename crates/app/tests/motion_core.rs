@@ -124,7 +124,7 @@ fn the_switch_frame_shows_the_old_picture_over_open_popovers() {
 }
 
 use duragon_app::state::Layer;
-use gpui_kit::Rgba;
+use gpui_kit::{AppContext as _, Rgba};
 
 fn open_layer(h: &mut Harness, layer: Layer) {
     h.cx.update_window(h.window, |_, window, cx| {
@@ -267,7 +267,7 @@ fn a_header_item_that_changes_line_glides_to_its_new_place() {
     let first = reflow_offsets();
     let (key, x0, y0) = first.iter().find(|(_, x, y)| x.abs() > 0.5 || y.abs() > 0.5).cloned().expect("an item changed line and starts offset");
     let times = [64, 128, 192, 250];
-    let seen = h.sample(&times, |h| {
+    let seen = h.sample(&times, |_| {
         let (_, x, y) = reflow_offsets().into_iter().find(|(k, _, _)| *k == key).expect("drawn");
         (x, y)
     });
@@ -296,4 +296,50 @@ fn the_header_does_not_glide_under_reduced_motion() {
     .expect("narrow the page");
     h.draw();
     assert!(reflow_offsets().iter().all(|(_, x, y)| *x == 0.0 && *y == 0.0));
+}
+
+const STEPS_SVG: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 170">
+<g data-step="1" data-caption="One"><path d="M20 30 Q40 52 62 74" stroke="#000" stroke-width="2"/></g>
+<g data-step="2" data-caption="Two"><rect x="110" y="68" width="100" height="64" stroke="#000" fill="none"/></g>
+<g data-step="3" data-caption="Three"><circle cx="250" cy="100" r="20" stroke="#000" fill="none"/></g>
+</svg>"##;
+
+struct CardView {
+    renders: std::rc::Rc<std::cell::Cell<u32>>,
+}
+
+impl gpui_kit::Render for CardView {
+    fn render(&mut self, window: &mut gpui_kit::Window, cx: &mut gpui_kit::Context<Self>) -> impl gpui_kit::IntoElement {
+        use duragon_app::views::drawing::{render_drawing_card, DrawingSize};
+        self.renders.set(self.renders.get() + 1);
+        render_drawing_card("card", duragon_core::model::DrawingState::Done, Some(STEPS_SVG), true, DrawingSize::Margin, None, None, window, cx)
+    }
+}
+
+/// Master reveals the next step from a `setTimeout`: between steps the page sits still. The card must not redraw every
+/// frame through the 1300ms wait.
+#[test]
+fn an_autoplaying_drawing_idles_between_steps() {
+    let mut h = launch(Fixture::default());
+    let renders = std::rc::Rc::new(std::cell::Cell::new(0));
+    let r = renders.clone();
+    let win = h.cx.open_window(gpui_kit::size(gpui_kit::px(400.), gpui_kit::px(400.)), move |_, cx| cx.new(|_| CardView { renders: r })).expect("window");
+    let step = |h: &mut Harness| {
+        h.cx.advance_clock(Duration::from_millis(16));
+        h.settle();
+        h.cx.update_window(win.into(), |_, window, cx| window.simulate_next_frame(cx)).expect("frame");
+        h.settle();
+    };
+    let mut at = 0;
+    while at < 700 {
+        step(&mut h);
+        at += 16;
+    }
+    let before = renders.get();
+    while at < 1300 {
+        step(&mut h);
+        at += 16;
+    }
+    let waiting = renders.get() - before;
+    assert!(waiting <= 2, "the card redrew {waiting} times in 600ms of waiting for the next step");
 }
