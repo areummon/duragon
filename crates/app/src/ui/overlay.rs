@@ -4,17 +4,73 @@ use gpui_kit::*;
 use super::{card, close_button, color, hover, icon, menu_keys, pressable, r, shadows, theme_of, ClickHandler, CloseFn, Icon, KeyStop};
 use crate::motion::{presence, tokens, transition_visual, Enter, Visual, VisualExt};
 
+/// Where a rising surface grows from: the corner it scales around, and which way it travels.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Origin {
+    TopLeft,
+    TopRight,
+    BottomLeft,
+}
+
+impl Origin {
+    pub fn point(self) -> Point<f32> {
+        match self {
+            Origin::TopLeft => point(0.0, 0.0),
+            Origin::TopRight => point(1.0, 0.0),
+            Origin::BottomLeft => point(0.0, 1.0),
+        }
+    }
+}
+
+/// The `rise` transition (`transitions.ts`): `quintOut` over `ms`, opacity, translateY and scale 0.97.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct Rising {
+    pub origin: Origin,
+    pub y: f32,
+    pub ms: u32,
+}
+
+impl Rising {
+    pub const fn popover(origin: Origin) -> Self {
+        Self { origin, y: if matches!(origin, Origin::BottomLeft) { 4.0 } else { -4.0 }, ms: 180 }
+    }
+
+    pub const fn enter(self) -> Enter {
+        Enter::Rise { y: self.y, scale: 0.97, ms: self.ms }
+    }
+
+    pub const fn ms(mut self, ms: u32) -> Self {
+        self.ms = ms;
+        self
+    }
+
+    pub const fn y(mut self, y: f32) -> Self {
+        self.y = y;
+        self
+    }
+}
+
+/// Mounts `el` with `rise` while `open` and keeps it through the exit. `None` once it has left.
+pub fn rising(id: impl Into<ElementId>, open: bool, spec: Rising, el: impl IntoElement, window: &mut Window, cx: &mut App) -> Option<AnyElement> {
+    let id: ElementId = id.into();
+    let v = presence((id.clone(), "presence"), open, spec.enter(), window, cx)?;
+    Some(el.visual_with_origin((id, "visual"), v, spec.origin.point()))
+}
+
+/// Whether a surface under [`rising`] with this `id` still needs building.
+pub fn rising_live(id: impl Into<ElementId>, open: bool, window: &mut Window, cx: &mut App) -> bool {
+    let id: ElementId = id.into();
+    open || crate::motion::presence_live((id, "presence"), window, cx)
+}
+
 /// A popover card (spec 4.7, `Popover.svelte`, `ui.css:1-14`): paper, 1px rule, radius 10, `lift`, padding 4,
-/// min-width 200, 14px/1.3. It rises from 4px below (or above, when it opens upward) with scale 0.97 over 180ms
-/// `quintOut`, scaling from top-left (or bottom-left when upward). Returns nothing once it is gone.
+/// min-width 200, 14px/1.3. It rises from 4px above (below, when it opens upward) with scale 0.97 over 180ms
+/// `quintOut`, scaling around its `origin` corner. Returns nothing once it is gone.
 /// It answers the menu keys (`focus.ts` `menuKeys`); `on_close` is what Tab does to it.
-pub fn popover(id: impl Into<ElementId>, open: bool, upward: bool, content: impl IntoElement, on_close: CloseFn, window: &mut Window, cx: &mut App) -> Option<AnyElement> {
+pub fn popover(id: impl Into<ElementId>, open: bool, origin: Origin, content: impl IntoElement, on_close: CloseFn, window: &mut Window, cx: &mut App) -> Option<AnyElement> {
     let id: ElementId = id.into();
     let t = theme_of(cx);
     let keys = menu_keys(&id, open, on_close, window, cx);
-    let enter = Enter::Rise { y: if upward { 4.0 } else { -4.0 }, scale: 0.97, ms: 180 };
-    let v = presence((id.clone(), "presence"), open, enter, window, cx)?;
-    let origin = if upward { point(0.0, 1.0) } else { point(0.0, 0.0) };
     let max_h = (f32::from(window.viewport_size().height) - 24.0).max(120.0);
     let body = keys
         .wrap(card(&t).id((id.clone(), "menu")))
@@ -28,7 +84,7 @@ pub fn popover(id: impl Into<ElementId>, open: bool, upward: bool, content: impl
         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
         .on_scroll(|_, _, cx| cx.stop_propagation())
         .child(content);
-    Some(body.visual_with_origin((id, "visual"), v, origin))
+    rising(id, open, Rising::popover(origin), body, window, cx)
 }
 
 /// A menu: a popover whose content is rows.
@@ -48,7 +104,7 @@ pub fn menu(id: impl Into<ElementId>, open: bool, items: Vec<MenuEntry>, on_clos
             }
         })
         .collect();
-    popover(id, open, false, div().flex().flex_col().children(rows), on_close, window, cx)
+    popover(id, open, Origin::TopLeft, div().flex().flex_col().children(rows), on_close, window, cx)
 }
 
 pub enum MenuEntry {
@@ -303,4 +359,76 @@ impl Render for TitleTip {
 pub fn title_tip(text: impl Into<SharedString>) -> impl Fn(&mut Window, &mut App) -> AnyView + 'static {
     let text: SharedString = text.into();
     move |_, cx| cx.new(|_| TitleTip(text.clone())).into()
+}
+
+#[cfg(test)]
+mod tests {
+    use core::prelude::v1::test;
+
+    use super::*;
+    use crate::motion::testkit::{assert_close, Rig};
+    use crate::motion::Ease;
+
+    fn rise_samples(spec: Rising, reduced: bool) -> ([f32; 4], [f32; 4], [f32; 4]) {
+        let mut rig = Rig::new(reduced, move |open, window, cx| presence("probe", open, spec.enter(), window, cx));
+        let ms = spec.ms as u64;
+        let opacity = rig.quartiles(true, ms, |v| v.expect("mounted").opacity);
+        rig.open.set(true);
+        let mut rig2 = Rig::new(reduced, move |open, window, cx| presence("probe", open, spec.enter(), window, cx));
+        let y = rig2.quartiles(true, ms, |v| f32::from(v.expect("mounted").offset.y));
+        let mut rig3 = Rig::new(reduced, move |open, window, cx| presence("probe", open, spec.enter(), window, cx));
+        let scale = rig3.quartiles(true, ms, |v| v.expect("mounted").scale);
+        (opacity, y, scale)
+    }
+
+    fn quint(frac: f32) -> f32 {
+        Ease::QuintOut.sample(frac)
+    }
+
+    /// The numbers every rising surface must carry, from `transitions.ts` `rise` and each Svelte call site.
+    fn expect_rise(label: &str, spec: Rising, origin: Origin, y: f32, ms: u32) {
+        assert_eq!((spec.origin, spec.y, spec.ms), (origin, y, ms), "{label}: spec");
+        let (o, ty, s) = rise_samples(spec, false);
+        let q = |f: f32| quint(f);
+        assert_close(&format!("{label} opacity"), &o, &[0.0, q(0.25), q(0.5), 1.0]);
+        assert_close(&format!("{label} y"), &ty, &[y, y * (1.0 - q(0.25)), y * (1.0 - q(0.5)), 0.0]);
+        assert_close(&format!("{label} scale"), &s, &[0.97, 0.97 + 0.03 * q(0.25), 0.97 + 0.03 * q(0.5), 1.0]);
+        let (o, ty, s) = rise_samples(spec, true);
+        assert_close(&format!("{label} opacity rm"), &o, &[0.0, q(0.25), q(0.5), 1.0]);
+        assert_close(&format!("{label} y rm"), &ty, &[0.0; 4]);
+        assert_close(&format!("{label} scale rm"), &s, &[1.0; 4]);
+    }
+
+    #[test]
+    fn popovers_rise_from_the_top_right_corner_like_master() {
+        expect_rise("popover align=right", Rising::popover(Origin::TopRight), Origin::TopRight, -4.0, 180);
+        expect_rise("popover up", Rising::popover(Origin::BottomLeft), Origin::BottomLeft, 4.0, 180);
+        expect_rise("popover left", Rising::popover(Origin::TopLeft), Origin::TopLeft, -4.0, 180);
+        assert_eq!(Origin::TopRight.point(), point(1.0, 0.0));
+        assert_eq!(Origin::BottomLeft.point(), point(0.0, 1.0));
+    }
+
+    #[test]
+    fn a_rising_surface_stays_built_through_its_exit() {
+        let spec = Rising::popover(Origin::TopRight);
+        let mut rig = Rig::new(false, move |open, window, cx| {
+            let live = rising_live("probe", open, window, cx);
+            let v = if live { presence(("probe", "presence"), open, spec.enter(), window, cx) } else { None };
+            (live, v.map(|v| v.opacity))
+        });
+        assert_eq!(rig.frame(), (false, None), "closed builds nothing");
+        rig.open.set(true);
+        rig.frame();
+        rig.at(180);
+        rig.open.set(false);
+        let (live, opacity) = rig.frame();
+        assert!(live && opacity == Some(1.0), "the exit starts from fully shown: {live} {opacity:?}");
+        let (live, opacity) = rig.at(90);
+        assert!(live && close_to(opacity.expect("still mounted"), 1.0 - quint(0.5)), "half way out: {opacity:?}");
+        assert_eq!(rig.at(90), (false, None), "gone when the 180ms exit ends");
+    }
+
+    fn close_to(a: f32, b: f32) -> bool {
+        crate::motion::testkit::close(a, b)
+    }
 }

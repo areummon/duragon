@@ -319,6 +319,7 @@ fn single_click_activates_header_sidebar_and_customize_menus() {
         cust.update(cx, |c, cx| c.toggle_job_picker(OpenJobPicker::Thinking(JobKind::Read), window, cx));
     })
     .expect("open thinking picker");
+    h.draw().advance(Duration::from_millis(300));
     h.draw();
 
     // Customize card is 860x720 centered in 1280x860 -> left=210, top=70, right=1070.

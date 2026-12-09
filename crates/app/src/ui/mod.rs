@@ -23,7 +23,7 @@ pub use focus::{
 };
 pub use icon::{icon, icon_with_stroke, Icon, Stroke};
 pub use list::{command_list, scroll_area, CommandIcon, CommandRow};
-pub use overlay::{dialog, menu, menu_item, menu_separator, popover, sheet, title_tip, toast, toast_with_action, tooltip, Drawer, MenuEntry, Side};
+pub use overlay::{dialog, menu, rising, rising_live, Origin, Rising, menu_item, menu_separator, popover, sheet, title_tip, toast, toast_with_action, tooltip, Drawer, MenuEntry, Side};
 
 use crate::motion::{self, Motion};
 use crate::theme::{self, ShadowSpec, Theme};
@@ -85,7 +85,10 @@ pub(crate) fn pressable(
     let up_state = state.clone();
     let out_state = state;
     let el = el
-        .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+        .capture_any_mouse_down(move |e, _, cx| {
+            if e.button != MouseButton::Left {
+                return;
+            }
             down_state.update(cx, |p, cx| {
                 if !*p {
                     *p = true;
@@ -93,7 +96,10 @@ pub(crate) fn pressable(
                 }
             });
         })
-        .on_mouse_up(MouseButton::Left, move |_, _, cx| {
+        .capture_any_mouse_up(move |e, _, cx| {
+            if e.button != MouseButton::Left {
+                return;
+            }
             up_state.update(cx, |p, cx| {
                 if *p {
                     *p = false;

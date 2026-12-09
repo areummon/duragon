@@ -11,6 +11,8 @@
 mod ease;
 mod reveal_box;
 mod scale_box;
+#[cfg(test)]
+pub(crate) mod testkit;
 pub mod tokens;
 
 use std::time::Duration;
@@ -190,11 +192,24 @@ struct PresenceState {
     duration: Duration,
 }
 
+fn presence_key(id: TransitionId) -> ElementId {
+    ElementId::NamedChild(ElementId::from(id).into(), "__motion-presence".into())
+}
+
+/// Whether [`presence`] under `id` still draws: it is shown, or its exit has not finished. A caller that builds the
+/// content only while open asks this to keep building it through the exit.
+pub fn presence_live(id: impl Into<TransitionId>, window: &mut Window, cx: &mut App) -> bool {
+    let now = cx.background_executor().now();
+    let state = window.use_keyed_state(presence_key(id.into()), cx, |_, _| PresenceState { from: 0.0, present: false, since: now, duration: Duration::ZERO });
+    let s = *state.read(cx);
+    s.present || now.saturating_duration_since(s.since) < s.duration
+}
+
 /// Mount and unmount with JS-transition semantics. `None` means unmounted: render nothing. While `Some`, draw the
 /// element with `.visual(...)`. An interrupted reversal runs from the current eased progress with duration scaled by
 /// the remaining distance (`duration * |target - current|`), matching Svelte 5.
 pub fn presence(id: impl Into<TransitionId>, present: bool, enter: Enter, window: &mut Window, cx: &mut App) -> Option<Visual> {
-    let key: ElementId = ElementId::NamedChild(ElementId::from(id.into()).into(), "__motion-presence".into());
+    let key = presence_key(id.into());
     let now = cx.background_executor().now();
     // Never shown yet: already finished hiding, so a closed element mounts nothing.
     let long_ago = now.checked_sub(Duration::from_secs(3600)).unwrap_or(now);

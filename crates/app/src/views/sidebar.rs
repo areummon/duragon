@@ -1050,7 +1050,7 @@ impl Sidebar {
             div().w(r(190.)).into_any_element()
         };
 
-        let pop = ui::popover("sidebar-note-menu", open, false, content, self.menu_close(cx), window, cx)?;
+        let pop = ui::popover("sidebar-note-menu", open, ui::Origin::TopLeft, content, self.menu_close(cx), window, cx)?;
         Some(div().absolute().left(px(at_x)).top(px(at_y)).child(pop).into_any_element())
     }
 
@@ -1156,7 +1156,7 @@ impl Sidebar {
             div().w(r(190.)).into_any_element()
         };
 
-        let pop = ui::popover("sidebar-folder-menu", open, false, content, self.menu_close(cx), window, cx)?;
+        let pop = ui::popover("sidebar-folder-menu", open, ui::Origin::TopLeft, content, self.menu_close(cx), window, cx)?;
         Some(div().absolute().left(px(at_x)).top(px(at_y)).child(pop).into_any_element())
     }
 
@@ -1269,7 +1269,7 @@ impl Sidebar {
                 cx,
             ));
 
-        let pop = ui::popover("sidebar-settings-menu", self.settings_open, true, content, self.menu_close(cx), window, cx)?;
+        let pop = ui::popover("sidebar-settings-menu", self.settings_open, ui::Origin::BottomLeft, content, self.menu_close(cx), window, cx)?;
         // Anchored directly above the Settings row (12px bottom pad + 40px row + 6px gap = 58px).
         Some(div().absolute().left(px(12.)).bottom(px(58.)).child(pop).into_any_element())
     }

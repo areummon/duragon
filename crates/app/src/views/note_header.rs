@@ -316,7 +316,7 @@ impl NoteHeaderRow {
                 .child(manage_btn),
         );
 
-        let pop = ui::popover("header-mind-popover", self.open_menu == Some(HeaderMenu::Mind), false, content, self.tab_close(cx), window, cx)?;
+        let pop = ui::popover("header-mind-popover", self.open_menu == Some(HeaderMenu::Mind), ui::Origin::TopLeft, content, self.tab_close(cx), window, cx)?;
         Some(deferred(div().absolute().left_0().top(px(36.)).child(pop)).with_priority(30).into_any_element())
     }
 
@@ -392,7 +392,7 @@ impl NoteHeaderRow {
             content = content.child(row);
         }
 
-        let pop = ui::popover("header-mode-popover", self.open_menu == Some(HeaderMenu::Mode), false, content, self.tab_close(cx), window, cx)?;
+        let pop = ui::popover("header-mode-popover", self.open_menu == Some(HeaderMenu::Mode), ui::Origin::TopLeft, content, self.tab_close(cx), window, cx)?;
         Some(deferred(div().absolute().left_0().top(px(36.)).child(pop)).with_priority(30).into_any_element())
     }
 
