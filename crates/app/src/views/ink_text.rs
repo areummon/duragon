@@ -1059,7 +1059,7 @@ fn render_math_element(
                     canvas(
                         |_, _, _| {},
                         move |_, _, window, _| {
-                            window.on_mouse_event(move |_: &ScrollWheelEvent, phase, _, cx| {
+                            window.on_mouse_event(move |_: &ScrollEvent, phase, _, cx| {
                                 if phase.capture() {
                                     scrolled.update(cx, |h, _| *h = true);
                                     hushed.update(cx, |h, _| *h = true);

@@ -85,7 +85,7 @@ fn scrolling_hides_the_symbol_tip() {
     vcx.run_until_parked();
     assert!(vcx.debug_bounds("symbol-tip").is_some(), "focus shows the tip");
 
-    vcx.simulate_event(gpui::ScrollWheelEvent {
+    vcx.simulate_event(gpui::ScrollEvent {
         position: gpui::point(gpui::px(10.), gpui::px(10.)),
         delta: gpui::ScrollDelta::Pixels(gpui::point(gpui::px(0.), gpui::px(-30.))),
         ..Default::default()
