@@ -202,6 +202,7 @@ impl NoteEditor {
 
     fn with_selection(note_id: Option<String>, doc: Node, selection: Selection, cx: &mut Context<Self>) -> Self {
         let focus = cx.focus_handle();
+        cx.observe_global::<crate::theme::ThemeState>(|_, cx| cx.notify()).detach();
         let state = EditorState::load(doc, selection);
         let riddle = super::riddle::RiddleState::new(&state);
         Self {
@@ -624,17 +625,17 @@ impl NoteEditor {
         self.note_id = None;
     }
 
-    /// Synchronous flush for window close so no keystrokes are lost if the process exits immediately.
+    /// Window close: this note's unsaved words join everything else `Saves` has waiting, and all of it is written
+    /// before the process exits. A hold on the note refuses its words, as it does any other write.
     pub fn flush_sync(&mut self, cx: &mut Context<Self>) {
         self.save_debounce = None;
-        if !self.dirty {
-            return;
-        }
-        let Some(note_id) = self.note_id.clone() else { return };
-        if let Some(services) = cx.try_global::<crate::services::Services>() {
-            let doc = self.build_save_doc();
-            let _ = services.db.save_note_raw(&note_id, &doc.title, &doc.json, &doc.plain);
-            self.dirty = false;
+        let last = match self.note_id.clone() {
+            Some(note_id) if self.dirty => Some((note_id, self.build_save_doc())),
+            _ => None,
+        };
+        self.dirty = false;
+        if cx.try_global::<Models>().is_some() {
+            Models::cloned(cx).saves.update(cx, |saves, cx| saves.store_all_now(last, cx));
         }
     }
 
