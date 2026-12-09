@@ -16,7 +16,7 @@ use crate::state::Models;
 use crate::theme::{theme, ThemeState};
 use crate::state::keymap::Chord;
 use crate::ui::text_field::{TextField, TextFieldEvent};
-use crate::ui::{icon_with_stroke, r, shadows, title_tip, Icon, KeyStop, Stroke};
+use crate::ui::{self, icon_with_stroke, r, shadows, title_tip, Icon, KeyStop, Stroke};
 
 use super::project::text_color_of;
 use super::view::NoteEditor;
@@ -94,6 +94,19 @@ impl Global for ActiveToolbar {}
 type EditorAction = Box<dyn Fn(&mut NoteEditor, &mut Context<NoteEditor>) + 'static>;
 type ToolbarAction = Box<dyn Fn(&mut SelectionToolbar, &mut Window, &mut Context<SelectionToolbar>) + 'static>;
 
+/// Where the toolbar last stood, kept so it can leave from there.
+#[derive(Clone, Copy)]
+struct Placed {
+    left: f32,
+    top: f32,
+    below: bool,
+}
+
+const TOOLBAR_ID: &str = "selection-toolbar-rise";
+
+/// `rise` 160ms, scale .97, from the top-left corner (`SelectionMenu.svelte:184,220`). The y is -4 when it sits below the line.
+pub const SELECTION_MENU: ui::Rising = ui::Rising { origin: ui::Origin::TopLeft, y: 0.0, ms: 160 };
+
 pub struct SelectionToolbar {
     ask: Entity<TextField>,
     asking: bool,
@@ -101,6 +114,7 @@ pub struct SelectionToolbar {
     pinned_range: Option<Range<Pos>>,
     last_layout_key: (i32, i32, bool, bool),
     last_position: Option<(f32, f32)>,
+    placed: Option<Placed>,
     first_stop: FocusHandle,
     pub last_action: Option<SelectionAction>,
 }
@@ -128,6 +142,7 @@ impl SelectionToolbar {
             pinned_range: None,
             last_layout_key: (0, 0, false, false),
             last_position: None,
+            placed: None,
             first_stop: cx.focus_handle().tab_stop(true),
             last_action: None,
         }
@@ -368,7 +383,9 @@ fn selected_plain_text(doc: &duragon_editor::Node, from: Pos, to: Pos) -> String
 
 impl Render for SelectionToolbar {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let Some((from, to, _)) = self.visible_selection(cx) else {
+        let selection = self.visible_selection(cx);
+        let open = selection.is_some();
+        if !open {
             self.last_position = None;
             // Reset dismissed marker once selection becomes empty or changes.
             if self.dismissed_sel.is_some() {
@@ -379,16 +396,20 @@ impl Render for SelectionToolbar {
                     }
                 }
             }
-            return div().into_any_element();
-        };
+        }
         let Some(editor) = active_editor(cx) else {
             self.last_position = None;
             return div().into_any_element();
         };
-
-        let rects = editor.read(cx).geometry().borrow().line_rects(from..to);
-        if rects.is_empty() {
+        let rects = selection.and_then(|(from, to, _)| {
+            let rects = editor.read(cx).geometry().borrow().line_rects(from..to);
+            (!rects.is_empty()).then_some(rects)
+        });
+        if open && rects.is_none() {
             self.last_position = None;
+            return div().into_any_element();
+        }
+        if !ui::rising_live(TOOLBAR_ID, open, window, cx) {
             return div().into_any_element();
         }
 
@@ -408,8 +429,15 @@ impl Render for SelectionToolbar {
             self.last_layout_key = layout_key;
             window.request_animation_frame();
         }
-        let (left, top) = compute_toolbar_position(&rects, vw, vh);
-        self.last_position = Some((left, top));
+        if let Some(rects) = &rects {
+            let (left, top) = compute_toolbar_position(rects, vw, vh);
+            let sel_bottom = rects.iter().map(|b| f32::from(b.bottom())).fold(f32::NEG_INFINITY, f32::max);
+            self.last_position = Some((left, top));
+            self.placed = Some(Placed { left, top, below: top > sel_bottom });
+        }
+        let Some(Placed { left, top, below }) = self.placed else {
+            return div().into_any_element();
+        };
 
         let st = editor.read(cx).state().clone();
         let is_para = commands::is_node_active_state(&st, Kind::Paragraph, |_| true)
@@ -436,9 +464,9 @@ impl Render for SelectionToolbar {
             div()
                 .id(id)
                 .tooltip(title_tip(tip.to_string()))
-                .w(px(28.))
-                .h(px(28.))
-                .rounded(px(7.))
+                .w(r(28.))
+                .h(r(28.))
+                .rounded(r(7.))
                 .flex()
                 .items_center()
                 .justify_center()
@@ -459,8 +487,8 @@ impl Render for SelectionToolbar {
         let blocks_row = div()
             .flex()
             .justify_between()
-            .gap(px(1.))
-            .py(px(1.))
+            .gap(r(1.))
+            .py(r(1.))
             .child(ic_btn("sel-blk-text", "Text", Icon::Type, is_para, Box::new(|e, cx| e.apply_cmd(commands::set_paragraph(e.state(), e.now_ms()), cx))))
             .child(ic_btn("sel-blk-h1", "Heading 1", Icon::Heading1, is_h(1), Box::new(|e, cx| e.apply_cmd(commands::toggle_heading(e.state(), 1, e.now_ms()), cx))))
             .child(ic_btn("sel-blk-h2", "Heading 2", Icon::Heading2, is_h(2), Box::new(|e, cx| e.apply_cmd(commands::toggle_heading(e.state(), 2, e.now_ms()), cx))))
@@ -473,8 +501,8 @@ impl Render for SelectionToolbar {
         let marks_row = div()
             .flex()
             .justify_between()
-            .gap(px(1.))
-            .py(px(1.))
+            .gap(r(1.))
+            .py(r(1.))
             .child(ic_btn("sel-mk-bold", &format!("Bold {}", key_hint("b")), Icon::Bold, is_bold, Box::new(|e, cx| e.apply_cmd(commands::toggle_mark(e.state(), Mark::Bold, e.now_ms()), cx))))
             .child(ic_btn("sel-mk-italic", &format!("Italic {}", key_hint("i")), Icon::Italic, is_italic, Box::new(|e, cx| e.apply_cmd(commands::toggle_mark(e.state(), Mark::Italic, e.now_ms()), cx))))
             .child(ic_btn("sel-mk-underline", &format!("Underline {}", key_hint("u")), Icon::Underline, is_underline, Box::new(|e, cx| e.apply_cmd(commands::toggle_mark(e.state(), Mark::Underline, e.now_ms()), cx))))
@@ -482,7 +510,7 @@ impl Render for SelectionToolbar {
             .child(ic_btn("sel-mk-code", "Code", Icon::Code, is_code, Box::new(|e, cx| e.apply_cmd(commands::toggle_mark(e.state(), Mark::Code, e.now_ms()), cx))))
             .child(ic_btn("sel-mk-codeblock", "Code block", Icon::SquareCode, is_code_block, Box::new(|e, cx| e.apply_cmd(commands::toggle_code_block(e.state(), e.now_ms()), cx))));
 
-        let mut colors_row = div().flex().justify_between().gap(px(1.)).py(px(1.));
+        let mut colors_row = div().flex().justify_between().gap(r(1.)).py(r(1.));
         {
             let ed = editor.clone();
             let on = active_color.is_none();
@@ -490,16 +518,16 @@ impl Render for SelectionToolbar {
                 div()
                     .id("sel-col-default")
                     .tooltip(title_tip("Default"))
-                    .w(px(28.))
-                    .h(px(28.))
-                    .rounded(px(7.))
+                    .w(r(28.))
+                    .h(r(28.))
+                    .rounded(r(7.))
                     .flex()
                     .items_center()
                     .justify_center()
                     .cursor(crate::cursors::hand())
                     .font_family(t.font.sans)
                     .font_weight(FontWeight::MEDIUM)
-                    .text_size(px(15.))
+                    .text_size(r(15.))
                     .text_color(t.c.ink)
                     .when(on, |d| d.bg(t.c.riddle_wash).border_1().border_color(t.c.riddle_line))
                     .hover(|s| s.bg(t.c.riddle_wash))
@@ -522,16 +550,16 @@ impl Render for SelectionToolbar {
                 div()
                     .id(("sel-col", idx))
                     .tooltip(title_tip(color_name(c)))
-                    .w(px(28.))
-                    .h(px(28.))
-                    .rounded(px(7.))
+                    .w(r(28.))
+                    .h(r(28.))
+                    .rounded(r(7.))
                     .flex()
                     .items_center()
                     .justify_center()
                     .cursor(crate::cursors::hand())
                     .font_family(t.font.sans)
                     .font_weight(FontWeight::MEDIUM)
-                    .text_size(px(15.))
+                    .text_size(r(15.))
                     .text_color(col)
                     .when(on, |d| d.bg(t.c.riddle_wash).border_1().border_color(t.c.riddle_line))
                     .hover(|s| s.bg(t.c.riddle_wash))
@@ -561,9 +589,9 @@ impl Render for SelectionToolbar {
                     TextField::focus(&this.ask, window, cx);
                 }))
                 .w_full()
-                .p(px(8.))
+                .p(r(8.))
                 .font_family(t.font.voice)
-                .text_size(px(16.))
+                .text_size(r(16.))
                 .line_height(relative(1.3))
                 .text_color(t.c.riddle)
                 .child(self.ask.clone())
@@ -573,9 +601,9 @@ impl Render for SelectionToolbar {
                 div()
                     .id(id)
                     .w_full()
-                    .px(px(8.))
-                    .py(px(7.))
-                    .rounded(px(7.))
+                    .px(r(8.))
+                    .py(r(7.))
+                    .rounded(r(7.))
                     .flex()
                     .items_baseline()
                     .justify_between()
@@ -586,8 +614,8 @@ impl Render for SelectionToolbar {
                         cx.stop_propagation();
                         handler(this, window, cx);
                     }))
-                    .child(div().font_family(t.font.voice).text_size(px(16.)).text_color(t.c.riddle).child(label))
-                    .child(div().font_family(t.font.sans).text_size(px(12.)).text_color(t.c.faint).child(sub))
+                    .child(div().font_family(t.font.voice).text_size(r(16.)).text_color(t.c.riddle).child(label))
+                    .child(div().font_family(t.font.sans).text_size(r(12.)).text_color(t.c.faint).child(sub))
             };
             div()
                 .flex()
@@ -619,30 +647,32 @@ impl Render for SelectionToolbar {
                 .into_any_element()
         };
 
-        div()
+        let card = div()
             .id("selection-toolbar")
             .key_context(crate::ui::TOOLBAR_KEY_CONTEXT)
             .on_action(cx.listener(Self::on_toolbar_back))
             .absolute()
-            .left(px(left))
-            .top(px(top))
-            .w(px(MENU_WIDTH))
-            .p(px(6.))
+            .w(r(MENU_WIDTH))
+            .p(r(6.))
             .border_1()
             .border_color(t.c.rule)
-            .rounded(px(12.))
+            .rounded(r(12.))
             .bg(t.c.paper)
             .shadow(shadows(&t.shadow.lift))
             .font_family(t.font.sans)
-            .text_size(px(14.))
+            .text_size(r(14.))
             .line_height(relative(1.3))
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .on_scroll(|_, _, cx| cx.stop_propagation())
             .child(blocks_row)
             .child(marks_row)
             .child(colors_row)
-            .child(div().h(px(1.)).mx(px(4.)).my(px(5.)).bg(t.c.rule))
-            .child(bottom)
-            .into_any_element()
+            .child(div().h(r(1.)).mx(r(4.)).my(r(5.)).bg(t.c.rule))
+            .child(bottom);
+        let rise = SELECTION_MENU.y(if below { -4.0 } else { 0.0 });
+        let Some(card) = ui::rising(TOOLBAR_ID, open, rise, card, window, cx) else {
+            return div().into_any_element();
+        };
+        div().absolute().left(px(left)).top(px(top)).child(card).into_any_element()
     }
 }
