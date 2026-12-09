@@ -5,7 +5,7 @@
 //! Shift+Enter (wrap-around), and closes on Escape restoring editor focus.
 use gpui_kit::*;
 
-use crate::motion::{presence, Enter, VisualExt};
+use crate::motion::{presence, tokens, Enter, VisualExt};
 use crate::state::{Layer, LayersEvent, Models};
 use crate::theme::{theme, ThemeState};
 use crate::ui::text_field::{TextField, TextFieldEvent};
@@ -180,9 +180,9 @@ impl Render for FindBar {
         let nav_btn = |id: &'static str, ico: Icon, disabled: bool| {
             let mut b = div()
                 .id(id)
-                .w(px(26.))
-                .h(px(26.))
-                .rounded(px(6.))
+                .w(r(26.))
+                .h(r(26.))
+                .rounded(r(6.))
                 .flex()
                 .items_center()
                 .justify_center()
@@ -268,6 +268,10 @@ impl Render for FindBar {
                 this.close(window, cx);
             }),
         );
+        let press = |id: &'static str, disabled: bool, el: Stateful<Div>, window: &mut Window, cx: &mut App| {
+            if disabled { el.into_any_element() } else { crate::ui::pressable(&id.into(), 0.94, tokens::PRESS_CLOSE, el, window, cx) }
+        };
+        let (prev, next, close) = (press("find-prev", nav_disabled, prev, window, cx), press("find-next", nav_disabled, next, window, cx), press("find-close", false, close, window, cx));
 
         bar = bar.child(
             div()

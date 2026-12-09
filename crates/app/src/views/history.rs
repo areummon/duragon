@@ -375,12 +375,12 @@ impl Render for HistoryDialog {
                         .flex_none()
                         .items_center()
                         .justify_center()
-                        .h(px(32.))
-                        .px(px(14.))
-                        .rounded(px(8.))
+                        .h(ui::r(32.))
+                        .px(ui::r(14.))
+                        .rounded(ui::r(8.))
                         .bg(r_bg)
                         .text_color(t.c.paper)
-                        .text_size(px(13.5))
+                        .text_size(ui::r(13.5))
                         .font_weight(FontWeight::MEDIUM)
                         .line_height(relative(1.0))
                         .on_hover(on_r_hov)
@@ -464,7 +464,7 @@ impl Render for HistoryDialog {
                                 .text_color(t.c.faint)
                                 .child("Your current draft is saved first."),
                         )
-                        .child(restore_btn);
+                        .child(if self.restoring { restore_btn.into_any_element() } else { ui::pressable(&restore_id, 0.98, tokens::PRESS_CLOSE, restore_btn, window, cx) });
 
                     main = main.child(head).child(preview).child(foot);
                 }

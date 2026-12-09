@@ -26,7 +26,10 @@ pub fn render(minds: &[Riddler], t: &Theme, window: &mut Window, cx: &mut App) -
                 .text_color(t.c.graphite)
                 .child("Minds that read your notes, each with its own way of asking. Pick one for any note from the line above its title."),
         )
-        .child(
+        .child(ui::pressable(
+            &"minds-new-btn".into(),
+            0.97,
+            tokens::PRESS,
             div()
                 .id("minds-new-btn")
                 .flex()
@@ -46,7 +49,9 @@ pub fn render(minds: &[Riddler], t: &Theme, window: &mut Window, cx: &mut App) -
                     });
                 })
                 .child("New Mind"),
-        );
+            window,
+            cx,
+        ));
 
     let mut builtin_list = div().mt(r(24.)).flex().flex_col().gap(r(18.));
     for m in builtin {

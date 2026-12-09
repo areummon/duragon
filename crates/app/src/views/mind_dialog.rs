@@ -590,7 +590,7 @@ impl Render for MindDialog {
             } else {
                 save_btn = save_btn.opacity(0.35);
             }
-            actions = actions.child(save_btn);
+            actions = actions.child(if valid { ui::pressable(&TestId::MindSave.element_id(), 0.97, tokens::PRESS, save_btn, window, cx) } else { save_btn.into_any_element() });
             card = card.child(actions);
 
             layer = layer.child(card.visual("mind-dialog-visual", v));

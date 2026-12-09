@@ -271,11 +271,11 @@ pub fn render(
                 if voice.busy {
                     b.opacity(0.35).into_any_element()
                 } else {
-                    b.cursor(crate::cursors::hand())
-                        .button_stop(t).on_click(move |_, _, cx| {
-                            Models::cloned(cx).voice.update(cx, |v, cx| v.install_model(kind, cx));
-                        })
-                        .into_any_element()
+                    let press_id = SharedString::from(format!("voice-install-{name}")).into();
+                    let b = b.cursor(crate::cursors::hand()).button_stop(t).on_click(move |_, _, cx| {
+                        Models::cloned(cx).voice.update(cx, |v, cx| v.install_model(kind, cx));
+                    });
+                    ui::pressable(&press_id, 0.97, tokens::PRESS, b, window, cx)
                 }
             }
         };
@@ -573,8 +573,8 @@ fn render_voice_row(
         }),
     );
     let mut control = div().relative().flex_none().child(trigger);
-    if open {
-        control = control.child(render_voice_picker(which, options, current, query, picked, scroll, t, window, cx));
+    if ui::rising_live(format!("voice-picker-{which:?}"), open, window, cx) {
+        control = control.children(render_voice_picker(which, open, options, current, query, picked, scroll, t, window, cx));
     }
     let mut row = div().flex().items_center().justify_between().gap(r(12.)).min_h(r(60.)).px(r(16.)).py(r(10.));
     if which == OpenJobPicker::Listen {
@@ -620,6 +620,7 @@ pub fn voice_groups<'a>(options: &'a [VoiceOption], query: &str) -> Vec<(String,
 #[allow(clippy::too_many_arguments)]
 fn render_voice_picker(
     which: OpenJobPicker,
+    open: bool,
     options: &[VoiceOption],
     current: Option<&str>,
     query: &Entity<TextField>,
@@ -628,7 +629,7 @@ fn render_voice_picker(
     t: &Theme,
     window: &mut Window,
     cx: &mut Context<CustomizeDialog>,
-) -> AnyElement {
+) -> Option<AnyElement> {
     let is_voice = which == OpenJobPicker::Voice;
     query.update(cx, |f, cx| f.set_placeholder(if is_voice { "Find a voice" } else { "Find a model" }, cx));
     let typed = query.read(cx).text().trim().to_string();
@@ -769,5 +770,6 @@ fn render_voice_picker(
                 )
                 .child(if is_voice { "Get more voices" } else { "Get more models" }),
         );
-    deferred(div().absolute().right_0().top(r(38.)).child(card)).with_priority(40).into_any_element()
+    let rising = ui::rising(format!("voice-picker-{which:?}"), open, ui::Rising::popover(ui::Origin::TopRight), card, window, cx)?;
+    Some(deferred(div().absolute().right_0().top(r(38.)).child(rising)).with_priority(40).into_any_element())
 }

@@ -19,7 +19,7 @@ use crate::motion::{tokens, transition_visual, Visual};
 use crate::state::{Layer, LayersEvent, Modal, Models};
 use crate::theme::{theme, ThemeState};
 use crate::ui::text_field::{EnterKey, TextField, TextFieldEvent};
-use crate::ui::{icon_with_stroke, r, Icon, Stroke};
+use crate::ui::{self, icon_with_stroke, r, Icon, Stroke};
 use crate::verify::test_id::{TestId, TestIdExt};
 
 use super::drawing::{render_drawing_card, DrawingSize, OnLarger};
@@ -410,10 +410,13 @@ impl Render for ChatPanel {
         let pin_chat = active_chat.clone();
         let pin_color = if pinned { t.c.ink } else { t.c.faint };
         tools = tools
-            .child(
+            .child(ui::pressable(
+                &TestId::ChatPin.element_id(),
+                0.97,
+                tokens::PRESS,
                 div()
                     .test_id(TestId::ChatPin)
-                    .size(px(28.))
+                    .size(r(28.))
                     .flex()
                     .items_center()
                     .justify_center()
@@ -427,11 +430,16 @@ impl Render for ChatPanel {
                         }
                     })
                     .child(icon_with_stroke(Icon::Pin, r(15.), Stroke::W15).text_color(pin_color)),
-            )
-            .child(
+                window,
+                cx,
+            ))
+            .child(ui::pressable(
+                &TestId::ChatClose.element_id(),
+                0.97,
+                tokens::PRESS,
                 div()
                     .test_id(TestId::ChatClose)
-                    .size(px(28.))
+                    .size(r(28.))
                     .flex()
                     .items_center()
                     .justify_center()
@@ -441,7 +449,9 @@ impl Render for ChatPanel {
                     .button_stop(&t)
                     .on_click(|_, window, cx| Self::close(window, cx))
                     .child(icon_with_stroke(Icon::X, r(17.), Stroke::W15).text_color(t.c.faint)),
-            );
+                window,
+                cx,
+            ));
 
         let header = div()
             .flex()
@@ -789,13 +799,13 @@ impl ChatComposer {
 }
 
 impl Render for ChatComposer {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = theme(cx);
         let can_send = !self.input.read(cx).text().trim().is_empty();
         let mut send_btn = div()
             .test_id(TestId::ChatSend)
             .flex_none()
-            .size(px(30.))
+            .size(r(30.))
             .rounded_full()
             .bg(t.c.ink)
             .text_color(t.c.paper)
@@ -811,6 +821,7 @@ impl Render for ChatComposer {
         } else {
             send_btn = send_btn.opacity(0.3);
         }
+        let send_btn = if can_send { ui::pressable(&TestId::ChatSend.element_id(), 0.97, tokens::PRESS, send_btn, window, cx) } else { send_btn.into_any_element() };
 
         let field = self.input.clone();
         let input = div()

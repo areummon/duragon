@@ -167,12 +167,12 @@ impl Render for TellCard {
             .flex()
             .items_center()
             .justify_center()
-            .h(px(30.))
-            .px(px(14.))
+            .h(r(30.))
+            .px(r(14.))
             .rounded_full()
             .bg(t.c.ink)
             .text_color(t.c.paper)
-            .text_size(px(13.))
+            .text_size(r(13.))
             .line_height(relative(1.0))
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .child("Save");
@@ -185,6 +185,7 @@ impl Render for TellCard {
         } else {
             save_btn = save_btn.opacity(0.3);
         }
+        let save_btn = if changed { ui::pressable(&TestId::TellSave.element_id(), 0.97, tokens::PRESS, save_btn, window, cx) } else { save_btn.into_any_element() };
 
         let card = div()
             .test_id(TestId::TellCard)

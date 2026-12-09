@@ -253,12 +253,12 @@ pub fn ghost_pill(
     t: &Theme,
     window: &mut Window,
     cx: &mut App,
-) -> Stateful<Div> {
+) -> AnyElement {
     let id: ElementId = id.into();
     let (hovered, on_hover) = ui::hover(&id, window, cx);
     let border = if !disabled && hovered { t.c.faint } else { t.c.rule };
     let mut btn = div()
-        .id(id)
+        .id(id.clone())
         .flex()
         .flex_none()
         .items_center()
@@ -274,9 +274,8 @@ pub fn ghost_pill(
         .text_color(t.c.ink)
         .child(label.into());
     if disabled {
-        btn = btn.opacity(0.4);
-    } else {
-        btn = btn.cursor(crate::cursors::hand()).on_hover(on_hover).button_stop(t).on_click(on_click);
+        return btn.opacity(0.4).into_any_element();
     }
-    btn
+    btn = btn.cursor(crate::cursors::hand()).on_hover(on_hover).button_stop(t).on_click(on_click);
+    ui::pressable(&id, 0.97, tokens::PRESS, btn, window, cx)
 }

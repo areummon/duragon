@@ -357,8 +357,8 @@ pub fn render(
         );
 
         let mut model_ctrl = div().relative().w(r(172.)).flex_none().child(model_trigger);
-        if model_open {
-            model_ctrl = model_ctrl.child(render_model_picker(job, current, views, model, query, ui_state.picker_index, ui_state, t, window, cx));
+        if ui::rising_live(format!("model-picker-{}", job.name()), model_open, window, cx) {
+            model_ctrl = model_ctrl.children(render_model_picker(job, model_open, current, views, model, query, ui_state.picker_index, ui_state, t, window, cx));
         }
 
         let think_trigger = ui::select_trigger(
@@ -379,8 +379,8 @@ pub fn render(
         );
 
         let mut think_ctrl = div().relative().w(r(104.)).flex_none().child(think_trigger);
-        if thinking_open {
-            think_ctrl = think_ctrl.child(render_thinking_picker(job, job.thinking(s), t, window, cx));
+        if ui::rising_live(format!("thinking-picker-{}", job.name()), thinking_open, window, cx) {
+            think_ctrl = think_ctrl.children(render_thinking_picker(job, thinking_open, job.thinking(s), t, window, cx));
         }
 
         let mut row = div()
@@ -447,8 +447,9 @@ pub fn render(
         .child(icon_with_stroke(Icon::Plus, r(14.), Stroke::W15).text_color(t.c.ink))
         .child("Add");
 
+    let add_btn = ui::pressable(&"providers-add-btn".into(), 0.97, tokens::PRESS, add_btn, window, cx);
     let mut adder = div().relative().flex_none().child(add_btn);
-    if ui_state.add_menu_open {
+    if ui::rising_live("providers-add-pop", ui_state.add_menu_open, window, cx) {
         let vh = f32::from(window.viewport_size().height);
         let add_max_h = (vh - 160.0).clamp(120.0, 300.0);
         let mut menu_content = div()
@@ -527,7 +528,7 @@ pub fn render(
                 )
                 .child("Something elseâ¦"),
         );
-        if let Some(pop) = ui::popover("providers-add-pop", true, false, menu_content, { let me = cx.entity().downgrade(); std::rc::Rc::new(move |_, cx| { let _ = me.update(cx, |this, cx| { this.providers_ui.add_menu_open = false; cx.notify(); }); }) }, window, cx) {
+        if let Some(pop) = ui::popover("providers-add-pop", ui_state.add_menu_open, ui::Origin::TopRight, menu_content, { let me = cx.entity().downgrade(); std::rc::Rc::new(move |_, cx| { let _ = me.update(cx, |this, cx| { this.providers_ui.add_menu_open = false; cx.notify(); }); }) }, window, cx) {
             adder = adder.child(deferred(div().absolute().right_0().top(r(36.)).child(pop)).with_priority(35));
         }
     }
@@ -741,6 +742,7 @@ pub fn model_start(groups: &[ModelGroup], current_pid: &str, current_model: &str
 #[allow(clippy::too_many_arguments)]
 fn render_model_picker(
     job: JobKind,
+    open: bool,
     current: &ProviderView,
     views: &[ProviderView],
     current_model: &str,
@@ -750,7 +752,7 @@ fn render_model_picker(
     t: &Theme,
     window: &mut Window,
     cx: &mut Context<CustomizeDialog>,
-) -> AnyElement {
+) -> Option<AnyElement> {
     query.update(cx, |f, cx| f.set_placeholder("Filter or type model…", cx));
     let typed = query.read(cx).text().trim().to_string();
     let groups = model_groups(current, views, current_model, &typed);
@@ -837,9 +839,8 @@ fn render_model_picker(
         .child(search_line(query, t))
         .child(list);
 
-    deferred(div().absolute().right_0().top(r(38.)).child(card))
-        .with_priority(40)
-        .into_any_element()
+    let rising = ui::rising(format!("model-picker-{}", job.name()), open, ui::Rising::popover(ui::Origin::TopRight).ms(160), card, window, cx)?;
+    Some(deferred(div().absolute().right_0().top(r(38.)).child(rising)).with_priority(40).into_any_element())
 }
 
 /// The filter line at the top of a picker.
@@ -860,11 +861,12 @@ pub fn search_line(query: &Entity<TextField>, t: &Theme) -> Div {
 
 fn render_thinking_picker(
     job: JobKind,
+    open: bool,
     current: ThinkingLevel,
     t: &Theme,
     window: &mut Window,
     cx: &mut Context<CustomizeDialog>,
-) -> AnyElement {
+) -> Option<AnyElement> {
     let mut content = div().w(r(120.)).flex().flex_col();
     for &(level, label) in THINKING_LEVELS {
         let active = level == current;
@@ -929,9 +931,8 @@ fn render_thinking_picker(
         .on_scroll(|_, _, cx| cx.stop_propagation())
         .child(content);
 
-    deferred(div().absolute().right_0().top(r(38.)).child(card))
-        .with_priority(40)
-        .into_any_element()
+    let rising = ui::rising(format!("thinking-picker-{}", job.name()), open, ui::Rising::popover(ui::Origin::TopRight), card, window, cx)?;
+    Some(deferred(div().absolute().right_0().top(r(38.)).child(rising)).with_priority(40).into_any_element())
 }
 
 fn quiet_button(id: SharedString, label: &'static str, danger: bool, t: &Theme) -> Stateful<Div> {
@@ -965,6 +966,11 @@ fn solid_button(id: SharedString, label: &'static str, enabled: bool, t: &Theme)
     }
 }
 
+/// The solid button's press scale (`ui.css` `.solid:active`): 0.97 over 160ms, off when it cannot be pressed.
+fn pressed(id: SharedString, enabled: bool, button: Stateful<Div>, window: &mut Window, cx: &mut App) -> AnyElement {
+    if enabled { ui::pressable(&id.into(), 0.97, tokens::PRESS, button, window, cx) } else { button.into_any_element() }
+}
+
 fn help_line(text: impl Into<SharedString>, t: &Theme) -> Div {
     div()
         .mt(r(7.))
@@ -996,7 +1002,8 @@ pub fn key_field(
     let draft = ui_state.fields.text(&id, cx).unwrap_or_default();
     let can_save = !draft.trim().is_empty();
     let save_target = target.clone();
-    let mut save = solid_button(SharedString::from(format!("{id:?}-save")), "Save", can_save, t);
+    let save_id = SharedString::from(format!("{id:?}-save"));
+    let mut save = solid_button(save_id.clone(), "Save", can_save, t);
     if can_save {
         save = save.button_stop(t).on_click(cx.listener(move |this, _, _, cx| this.submit_key(save_target.clone(), cx)));
     }
@@ -1006,7 +1013,7 @@ pub fn key_field(
     };
     let placeholder = if saved { "Paste a new key to replace it" } else { "Paste a key" };
     let view = FieldView { id, label: &label, placeholder, initial: String::new(), error: None };
-    let mut out = div().flex().flex_col().child(field_input(view, &ui_state.fields, Some(save.into_any_element()), t, window, cx));
+    let mut out = div().flex().flex_col().child(field_input(view, &ui_state.fields, Some(pressed(save_id, can_save, save, window, cx)), t, window, cx));
     if let Some(var) = env_var {
         out = out.child(help_line(format!("Using the one in {var}. A key saved here is used instead."), t));
     }
@@ -1051,14 +1058,15 @@ fn render_provider_body(
         }
     } else if p.kind.is_local_server() {
         let check_pid = pid.clone();
-        let check = solid_button(SharedString::from(format!("prov-check-{pid}")), "Check", true, t)
+        let check_id = SharedString::from(format!("prov-check-{pid}"));
+        let check = solid_button(check_id.clone(), "Check", true, t)
             .button_stop(t).on_click(cx.listener(move |this, _, window, cx| {
                 this.commit_field(FieldId::Address(check_pid.clone()), cx);
                 this.blur_fields(window, cx);
                 let pid = check_pid.clone();
                 Models::cloned(cx).settings.update(cx, |st, cx| st.check_servers(Some(pid), cx));
-            }))
-            .into_any_element();
+            }));
+        let check = pressed(check_id, true, check, window, cx);
         let error = match &v.access {
             Access::Stopped(reason) => Some(format!("{reason}.")),
             _ => None,
@@ -1270,7 +1278,7 @@ fn render_new_provider(ui_state: &ProvidersUiState, ready: bool, t: &Theme, wind
                 quiet_button("new-provider-cancel".into(), "Cancel", false, t)
                     .button_stop(t).on_click(cx.listener(|this, _, _, cx| this.cancel_new_provider(cx))),
             )
-            .child(add),
+            .child(pressed("new-provider-add".into(), ready, add, window, cx)),
     )
 }
 
@@ -1313,8 +1321,9 @@ fn render_web_search(
         .child(pinned_label)
         .child(icon_with_stroke(Icon::ChevronDown, r(14.), Stroke::W17).text_color(t.c.faint));
 
+    let picker_btn = ui::pressable(&"search-engine-picker".into(), 0.97, tokens::PRESS, picker_btn, window, cx);
     let mut picker_wrap = div().relative().flex_none().child(picker_btn);
-    if ui_state.search_menu_open {
+    if ui::rising_live("search-engine-pop", ui_state.search_menu_open, window, cx) {
         let vh = f32::from(window.viewport_size().height);
         let search_max_h = (vh - 160.0).clamp(120.0, 280.0);
         let mut content = div()
@@ -1390,8 +1399,8 @@ fn render_web_search(
                     .children((pinned == Some(eng)).then(|| icon_with_stroke(Icon::Check, r(14.), Stroke::W18).text_color(t.c.graphite))),
             );
         }
-        if let Some(pop) = ui::popover("search-engine-pop", true, true, content, { let me = cx.entity().downgrade(); std::rc::Rc::new(move |_, cx| { let _ = me.update(cx, |this, cx| { this.providers_ui.search_menu_open = false; cx.notify(); }); }) }, window, cx) {
-            picker_wrap = picker_wrap.child(deferred(div().absolute().right_0().bottom(r(36.)).child(pop)).with_priority(35));
+        if let Some(pop) = ui::popover("search-engine-pop", ui_state.search_menu_open, ui::Origin::TopRight, content, { let me = cx.entity().downgrade(); std::rc::Rc::new(move |_, cx| { let _ = me.update(cx, |this, cx| { this.providers_ui.search_menu_open = false; cx.notify(); }); }) }, window, cx) {
+            picker_wrap = picker_wrap.child(deferred(div().absolute().right_0().top(r(36.)).child(pop)).with_priority(35));
         }
     }
 
