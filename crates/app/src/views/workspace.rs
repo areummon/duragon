@@ -93,6 +93,11 @@ pub struct Workspace {
 }
 
 impl Workspace {
+    /// How many toasts are drawn right now: the current one and any still leaving.
+    pub fn toasts_on_screen(&self) -> usize {
+        self.toast_trail.len()
+    }
+
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let models = Models::get(cx).clone();
         let focus = cx.focus_handle();
