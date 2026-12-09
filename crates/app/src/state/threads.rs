@@ -178,6 +178,22 @@ impl Threads {
             .collect()
     }
 
+    /// What an arrival shows is read from the clock at each draw, so a draw is owed as each window of it ends
+    /// (`Margin.svelte` clears `arrivedId` on a timer).
+    fn redraw_as_arrival_windows_end(&self, cx: &mut Context<Self>) {
+        cx.spawn(async move |this, cx| {
+            let mut waited = 0;
+            for end in [ANCHOR_FRESH_MS, TETHER_NEW_MS, JUST_ARRIVED_MS] {
+                cx.background_executor().timer(Duration::from_millis(end - waited)).await;
+                waited = end;
+                if this.update(cx, |_, cx| cx.notify()).is_err() {
+                    return;
+                }
+            }
+        })
+        .detach();
+    }
+
     pub fn is_just_arrived(&self, thread_id: &str, cx: &App) -> bool {
         let Some(at) = self.arrived.get(thread_id) else {
             return false;
@@ -261,6 +277,7 @@ impl Threads {
         } else {
             if mark_arrived {
                 self.arrived.insert(thread.id.clone(), now);
+                self.redraw_as_arrival_windows_end(cx);
             }
             self.list.push(thread);
         }
@@ -499,6 +516,7 @@ impl Threads {
                         self.note_message(m, None, now);
                     }
                     self.arrived.insert(thread.id.clone(), now);
+                    self.redraw_as_arrival_windows_end(cx);
                     self.list.push(thread);
                 }
                 self.drop_thinking(|t| ASKING_TASKS.contains(&t.task));
