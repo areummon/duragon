@@ -165,7 +165,7 @@ fn fresh_ink_text_animates_alpha_and_color_requests_frames_and_settles_to_zero_i
     });
     vcx.run_until_parked();
     let pending_reduced = vcx.update(|w, cx| w.simulate_next_frame(cx));
-    assert_eq!(pending_reduced, 0, "reduced_motion InkText must request 0 animation frames");
+    assert!(pending_reduced > 0, "reduced motion keeps ink-word, so a fresh InkText still animates (motion.css keeps ink-word under rm)");
 }
 
 #[test]
