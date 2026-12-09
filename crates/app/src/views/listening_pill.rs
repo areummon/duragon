@@ -6,7 +6,7 @@
 use gpui_kit::base::motion::Keyframes;
 use gpui_kit::*;
 
-use crate::motion::{frames, keyframes, presence, transition_visual, Ease, Enter, Motion, Reduced, Visual, VisualExt};
+use crate::motion::{frames, keyframes, presence, transition_value, Ease, Enter, Motion, Reduced, VisualExt};
 use crate::state::{Models, VoiceMode, LEVEL_BARS};
 use crate::theme::{theme, Theme, ThemeState};
 use crate::verify::test_id::{TestId, TestIdExt};
@@ -49,14 +49,7 @@ pub fn render_listening_pill(
             )
         } else {
             let target = 0.2 + 0.8 * level.clamp(0.0, 1.0);
-            transition_visual(
-                LEVEL_IDS[i],
-                Visual::SHOWN.with_reveal(target),
-                Motion::new(90, Ease::Linear),
-                window,
-                cx,
-            )
-            .reveal
+            transition_value(LEVEL_IDS[i], target, Motion::new(90, Ease::Linear), window, cx)
         };
         bars = bars.child(
             div()

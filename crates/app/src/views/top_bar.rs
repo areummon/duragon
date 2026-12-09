@@ -19,6 +19,21 @@ const SWAP_OPACITY: Motion = Motion::new(200, Ease::Ui);
 const SWAP_TRANSFORM: Motion = Motion::new(280, Ease::Step);
 const CHAT_PRESS: Motion = Motion::new(200, Ease::Ui);
 
+/// The brand pill's right padding as it grows to 16px once the page scrolls (200ms `ease-ui`, `TopBar.svelte:44`).
+fn brand_padding(scrolled: bool, window: &mut Window, cx: &mut App) -> f32 {
+    transition_visual("topbar-brand-pad", Visual::SHOWN.with_offset(if scrolled { 16.0 } else { 0.0 }, 0.0), tokens::PILL, window, cx).offset.x.into()
+}
+
+/// The Chat button leaving to 0.9 and returning, `TopBar.svelte:92-96`: 200ms `ease-ui`.
+fn chat_away(opacity: f32, away: bool, window: &mut Window, cx: &mut App) -> Visual {
+    transition_visual("topbar-chat-state", Visual::SHOWN.with_opacity(opacity).with_scale(if away { 0.9 } else { 1.0 }), CHAT_PRESS, window, cx)
+}
+
+/// The hamburger's left margin jumps to 4px with the scrolled pill; `TopBar.svelte:52` gives it no transition.
+fn hamburger_margin(scrolled: bool) -> f32 {
+    if scrolled { 4.0 } else { 0.0 }
+}
+
 pub struct TopBar;
 
 impl TopBar {
@@ -56,13 +71,7 @@ impl Render for TopBar {
             window,
             cx,
         );
-        let pill_pad = transition_visual(
-            "topbar-brand-pad",
-            Visual::SHOWN.with_offset(if scrolled { 16.0 } else { 0.0 }, if scrolled { 4.0 } else { 0.0 }),
-            tokens::PILL,
-            window,
-            cx,
-        );
+        let pill_pad = brand_padding(scrolled, window, cx);
 
         // Hamburger hover + icon swap (Menu <-> X).
         let ham_id = TestId::TopBarSidebar.element_id();
@@ -121,7 +130,7 @@ impl Render for TopBar {
             .flex_none()
             .size(r(32.))
             .mr(r(2.))
-            .ml(pill_pad.offset.y)
+            .ml(px(hamburger_margin(scrolled)))
             .text_color(t.c.graphite)
             .opacity(ham_opacity)
             .cursor(cursors::hand())
@@ -166,7 +175,7 @@ impl Render for TopBar {
             .h(px(32.))
             .ml(px(-1.))
             .pl(px(1.))
-            .pr(pill_pad.offset.x)
+            .pr(px(pill_pad))
             .rounded_full()
             .border_1()
             .border_color(pill_border)
@@ -201,15 +210,7 @@ impl Render for TopBar {
         } else {
             1.0
         };
-        let chat_v = transition_visual(
-            "topbar-chat-state",
-            Visual::SHOWN
-                .with_opacity(chat_target_opacity)
-                .with_scale(if chat_open { 0.9 } else { 1.0 }),
-            CHAT_PRESS,
-            window,
-            cx,
-        );
+        let chat_v = chat_away(chat_target_opacity, chat_open, window, cx);
         let mut chat_btn = div()
             .test_id(TestId::TopBarChat)
             .flex()
@@ -232,11 +233,8 @@ impl Render for TopBar {
                 Models::cloned(cx).session.update(cx, |s, cx| s.toggle_chat(window, cx));
             });
         }
-        let chat_el = if chat_open {
-            crate::motion::scale_box("topbar-chat-away-scale", chat_v.scale, chat_btn).into_any_element()
-        } else {
-            ui::pressable(&chat_id, 0.97, CHAT_PRESS, chat_btn, window, cx)
-        };
+        let chat_btn = if chat_open { chat_btn.into_any_element() } else { ui::pressable(&chat_id, 0.97, CHAT_PRESS, chat_btn, window, cx) };
+        let chat_el = crate::motion::scale_box("topbar-chat-away-scale", chat_v.scale, chat_btn);
 
         let mut bar = div()
             .absolute()
@@ -255,5 +253,37 @@ impl Render for TopBar {
             bar = bar.child(div().ml_auto().child(chat_el));
         }
         bar
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use core::prelude::v1::test;
+
+    use super::*;
+    use crate::motion::testkit::{assert_close, Rig};
+
+    /// `TopBar.svelte:44,52`: the brand padding eases in 200ms `ease-ui`; the hamburger's margin has no transition.
+    #[test]
+    fn scrolling_eases_the_brand_padding_but_jumps_the_hamburger_margin() {
+        let mut rig = Rig::new(false, |scrolled, window, cx| (brand_padding(scrolled, window, cx), hamburger_margin(scrolled)));
+        let pad = rig.quartiles(true, 200, |v| v.0);
+        let margin = [rig.frame().1, rig.at(50).1, rig.at(50).1, rig.at(100).1];
+        let q = |f: f32| Ease::Ui.sample(f);
+        assert_close("padding", &pad, &[0.0, 16.0 * q(0.25), 16.0 * q(0.5), 16.0]);
+        assert_close("margin", &margin, &[4.0; 4]);
+    }
+
+    /// The button returning as the chat closes grows from 0.9 and fades in; reduced motion keeps only the fade.
+    #[test]
+    fn the_chat_button_returns_from_90_percent_scale() {
+        let q = |f: f32| Ease::Ui.sample(f);
+        let mut rig = Rig::new(false, |open, window, cx| chat_away(1.0, !open, window, cx));
+        rig.quartiles(false, 200, |v| v.scale);
+        let scale = rig.quartiles(true, 200, |v| v.scale);
+        assert_close("scale", &scale, &[0.9, 0.9 + 0.1 * q(0.25), 0.9 + 0.1 * q(0.5), 1.0]);
+        let mut rig = Rig::new(true, |open, window, cx| chat_away(1.0, !open, window, cx));
+        rig.quartiles(false, 200, |v| v.scale);
+        assert_close("scale rm", &rig.quartiles(true, 200, |v| v.scale), &[1.0; 4]);
     }
 }
