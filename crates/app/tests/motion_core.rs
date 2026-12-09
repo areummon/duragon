@@ -399,3 +399,46 @@ fn a_fresh_drawing_with_no_steps_is_there_on_its_first_frame() {
     h.cx.update_window(win, |_, window, _| window.refresh()).expect("refresh");
     assert!(ink_pixels(&mut h, win) > 2000, "the drawing is not drawn on its first frame");
 }
+
+fn menu_veils() -> Vec<(String, f32)> {
+    let mut v: Vec<_> = duragon_app::motion::probe::keys()
+        .into_iter()
+        .filter(|k| k.starts_with("note-menu-view"))
+        .filter_map(|k| Some((k.clone(), duragon_app::motion::probe::get::<Option<Visual>>(&k)??.opacity)))
+        .collect();
+    v.sort_by(|a, b| a.0.cmp(&b.0));
+    v
+}
+
+/// Master's `in:veil` sits on the menu view's `{#key}`: it plays when the view changes, not when the menu opens.
+#[test]
+fn a_sidebar_menu_veils_between_views_but_not_when_it_opens() {
+    use duragon_app::views::sidebar::NoteMenuView;
+    let mut h = launch(Fixture::default());
+    h.cx.update_window(h.window, |_, window, cx| {
+        Models::cloned(cx).session.update(cx, |s, cx| s.set_sidebar(true, window, cx));
+    })
+    .expect("open sidebar");
+    h.advance(Duration::from_millis(450));
+    let ws = h.workspace.clone().expect("workspace");
+    let note_id = h.cx.update(|cx| Models::get(cx).session.read(cx).open_note_id().unwrap().to_string());
+    h.cx.update_window(h.window, |_, window, cx| {
+        ws.read(cx).sidebar.clone().update(cx, |sb, cx| sb.open_note_menu_for(&note_id, window, cx));
+    })
+    .expect("open the note menu");
+    h.draw();
+    let opening = h.sample(&[0, 32, 64, 96], |_| menu_veils());
+    for frame in &opening {
+        assert!(frame.iter().all(|(_, o)| *o == 1.0), "the menu's first view veiled in on open: {frame:?}");
+    }
+    h.cx.update_window(h.window, |_, _, cx| {
+        ws.read(cx).sidebar.clone().update(cx, |sb, cx| sb.set_note_menu_view(NoteMenuView::Move, cx));
+    })
+    .expect("switch view");
+    h.draw();
+    let times = [32, 64, 96, 128];
+    let seen = h.sample(&times, |_| menu_veils().into_iter().find(|(k, _)| k == "note-menu-view-1").map(|(_, o)| o));
+    for (ms, o) in times.iter().zip(seen) {
+        close(o.expect("the new view veils in"), Ease::Step.sample(*ms as f32 / 150.0), &format!("veil at {ms}ms"));
+    }
+}
