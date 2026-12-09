@@ -455,7 +455,8 @@ impl Render for Page {
         if let Some(scope) = &open_scope {
             page_col = page_col
                 .child(self.render_note_slot(scope, scrolled, &t, window, cx))
-                .child(self.margin.clone());
+                .child(AnyView::from(self.margin.clone()).cached(StyleRefinement::default().absolute().inset_0()))
+                .child(self.margin.read(cx).blots());
         }
 
         let stage = div()

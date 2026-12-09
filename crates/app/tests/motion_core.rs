@@ -343,3 +343,31 @@ fn an_autoplaying_drawing_idles_between_steps() {
     let waiting = renders.get() - before;
     assert!(waiting <= 2, "the card redrew {waiting} times in 600ms of waiting for the next step");
 }
+
+const STROMA_LINE: &str = "The light reactions make ATP in the stroma of the leaf.";
+
+fn margin_renders(h: &mut Harness) -> u64 {
+    let ws = h.workspace.clone().expect("workspace");
+    h.cx.update(|cx| ws.read(cx).page.read(cx).margin.read(cx).render_count())
+}
+
+/// Master's reading pencil draws for as long as its strokes take, then stops asking for frames; the blot breathes in its
+/// own element. The margin must not rebuild every frame while a passage is being read.
+#[test]
+fn a_reading_passage_stops_redrawing_the_margin_once_the_pencil_is_done() {
+    let doc = serde_json::json!({ "type": "doc", "content": [
+        { "type": "title", "content": [{ "type": "text", "text": "Stroma" }] },
+        { "type": "paragraph", "content": [{ "type": "text", "text": STROMA_LINE }] }
+    ]});
+    let mut h = launch(Fixture { notes: vec![("Stroma".into(), doc)], replace_default_note: true, ..Fixture::default() });
+    h.draw().advance(Duration::from_millis(400));
+    h.cx.update(|cx| {
+        let threads = Models::get(cx).session.read(cx).scope().map(|s| s.threads.clone()).expect("scope");
+        threads.update(cx, |th, cx| th.seed_thinking(duragon_core::model::AiTask::Read, STROMA_LINE.into(), cx));
+    });
+    h.draw().advance(Duration::from_millis(3000));
+    let before = margin_renders(&mut h);
+    h.advance(Duration::from_millis(1000));
+    let idle = margin_renders(&mut h) - before;
+    assert!(idle <= 2, "the margin rendered {idle} times in a second while only the blot was moving");
+}
