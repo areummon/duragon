@@ -2,6 +2,7 @@
 //!
 //! Switching Theme (System / Light / Dark) snapshots the live frame via G1 (`start_theme_cross_fade`)
 //! before updating `Settings::appearance` so the window cross-fades cleanly over 250ms `ease_theme`.
+use crate::ui::KeyStop;
 use duragon_core::model::{Appearance, InkColour, Lettering, Settings, TextSize};
 use gpui_kit::*;
 
@@ -199,6 +200,7 @@ pub fn render(s: &Settings, t: &Theme, window: &mut Window, cx: &mut App) -> Any
                 .border(px(1.5))
                 .border_color(ring)
                 .cursor(crate::cursors::hand())
+                .button_stop(t)
                 .on_click(move |_, _, cx| {
                     Models::cloned(cx)
                         .settings

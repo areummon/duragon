@@ -37,6 +37,7 @@ pub fn start(cx: &mut App, dirs: &DataDirs, rt: tokio::runtime::Handle) -> anyho
     keymap::install(cx);
     crate::editor::bindings::bind(cx);
     crate::ui::text_field::bind(cx);
+    crate::ui::bind_focus_keys(cx);
     Ok(())
 }
 

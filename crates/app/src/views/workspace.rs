@@ -161,6 +161,9 @@ impl Workspace {
         use crate::state::Modal;
         match layer {
             Layer::Modal(Modal::Palette) => Some(self.palette.read(cx).focus_handle(cx)),
+            Layer::Modal(Modal::Trash) => Some(self.trash.read(cx).focus_handle()),
+            Layer::Modal(Modal::ThreadFull(_)) => Some(self.thread_dialog.read(cx).focus_handle()),
+            Layer::Modal(Modal::Drawing(_)) => Some(self.drawing_dialog.read(cx).focus_handle()),
             Layer::Modal(Modal::History) => Some(self.history.read(cx).focus_handle()),
             Layer::Modal(Modal::Customize(_)) => Some(self.customize.read(cx).focus_handle()),
             Layer::Modal(Modal::Mind(_)) => Some(self.mind_dialog.read(cx).focus_handle()),
@@ -173,6 +176,13 @@ impl Workspace {
     /// A layer left. Focus it held goes back at once, since a layer on its way out takes no keys, and a layer that
     /// unmounts takes its focus with it on the next draw, which `restore_lost_focus` then answers.
     fn layer_closed(&mut self, layer: &Layer, window: &mut Window, cx: &mut Context<Self>) {
+        if matches!(layer, Layer::Sidebar(_)) && !Models::get(cx).layers.read(cx).sidebar_open() {
+            self.sidebar.update(cx, |s, cx| {
+                if s.has_open_popover() {
+                    s.close_popovers(window, cx);
+                }
+            });
+        }
         if let Some(saved) = Models::cloned(cx).layers.update(cx, |l, _| l.take_owed_focus()) {
             self.owed = Some((self.render_count, saved));
         }
@@ -185,6 +195,8 @@ impl Workspace {
     fn restore_lost_focus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.owed.as_ref().is_some_and(|(at, _)| self.render_count <= at + 1) {
             self.give_focus_back(window, cx);
+        } else if window.focused(cx).is_none() {
+            self.focus_fallback(None, window, cx);
         }
         self.owed = None;
     }
@@ -195,6 +207,10 @@ impl Workspace {
         let Some((_, saved)) = self.owed.take() else {
             return;
         };
+        self.focus_fallback(saved, window, cx);
+    }
+
+    fn focus_fallback(&mut self, saved: Option<FocusHandle>, window: &mut Window, cx: &mut Context<Self>) {
         let top_dialog = Models::get(cx).layers.read(cx).top_modal().map(|m| Layer::Modal(m.clone())).and_then(|l| self.layer_focus(&l, cx));
         let editor = Models::get(cx).session.read(cx).scope().and_then(|s| s.editor.clone()).map(|e| e.focus_handle(cx));
         let target = [saved, top_dialog, editor, Some(self.focus.clone())].into_iter().flatten().find(|h| window.is_focusable_now(h));

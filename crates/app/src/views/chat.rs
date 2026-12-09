@@ -9,6 +9,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use crate::ui::KeyStop;
 use duragon_core::model::{Author, DrawingState, Symbol, ThreadStatus, SUMMARY_MAX_CHARS};
 use futures::future::{FutureExt, Shared};
 use gpui_kit::*;
@@ -382,6 +383,7 @@ impl Render for ChatPanel {
                         .text_color(if copied { t.c.ink } else { t.c.faint })
                         .hover(|s| s.text_color(t.c.ink))
                         .cursor(crate::cursors::hand())
+                        .button_stop(&t)
                         .on_click(cx.listener(move |this, _, _, cx| {
                             this.copy_chat(&mind_for_copy, cx);
                         }))
@@ -397,6 +399,7 @@ impl Render for ChatPanel {
                         .text_color(t.c.faint)
                         .hover(|s| s.text_color(t.c.ink))
                         .cursor(crate::cursors::hand())
+                        .button_stop(&t)
                         .on_click(cx.listener(|this, _, window, cx| {
                             this.clear_chat(window, cx);
                         }))
@@ -417,6 +420,7 @@ impl Render for ChatPanel {
                     .text_color(pin_color)
                     .hover(|s| s.text_color(t.c.ink))
                     .cursor(crate::cursors::hand())
+                    .button_stop(&t)
                     .on_click(move |_, _, cx| {
                         if let Some(chat) = &pin_chat {
                             chat.update(cx, |c, cx| c.toggle_pinned(cx));
@@ -434,6 +438,7 @@ impl Render for ChatPanel {
                     .text_color(t.c.faint)
                     .hover(|s| s.text_color(t.c.ink))
                     .cursor(crate::cursors::hand())
+                    .button_stop(&t)
                     .on_click(|_, window, cx| Self::close(window, cx))
                     .child(icon_with_stroke(Icon::X, r(17.), Stroke::W15).text_color(t.c.faint)),
             );
@@ -507,6 +512,7 @@ impl Render for ChatPanel {
                     .text_color(if self.summary_open { t.c.ink } else { t.c.faint })
                     .hover(|s| s.text_color(t.c.ink))
                     .cursor(crate::cursors::hand())
+                    .button_stop(&t)
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.summary_open = !this.summary_open;
                         if !this.summary_open && this.summary_timer.take().is_some() {
@@ -578,6 +584,7 @@ impl Render for ChatPanel {
                         .text_color(t.c.graphite)
                         .hover(|s| s.text_color(t.c.ink).bg(t.c.riddle_wash))
                         .cursor(crate::cursors::hand())
+                        .button_stop(&t)
                         .on_click(cx.listener(move |this, _, window, cx| {
                             this.submit(Some(chip_text.clone()), window, cx);
                         }))
@@ -799,6 +806,7 @@ impl Render for ChatComposer {
         if can_send {
             send_btn = send_btn
                 .cursor(crate::cursors::hand())
+                .button_stop(&t)
                 .on_click(cx.listener(|_, _, _, cx| cx.emit(ComposerEvent::Submit)));
         } else {
             send_btn = send_btn.opacity(0.3);

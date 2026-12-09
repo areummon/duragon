@@ -788,13 +788,19 @@ impl NoteEditor {
         }
     }
 
-    fn run_editor_action(&mut self, action: EditorAction, propagate_on_pass: bool, cx: &mut Context<Self>) {
+    /// Runs a key action. Returns `true` when the note passed on it.
+    fn run_editor_action(&mut self, action: EditorAction, propagate_on_pass: bool, cx: &mut Context<Self>) -> bool {
         match keymap::run(&action, &self.state, self.now_ms()) {
             Outcome::Apply(tr) => self.dispatch(*tr, cx),
             Outcome::Handled => {}
-            Outcome::Pass if propagate_on_pass => cx.propagate(),
-            Outcome::Pass => {}
+            Outcome::Pass => {
+                if propagate_on_pass {
+                    cx.propagate();
+                }
+                return true;
+            }
         }
+        false
     }
 
     /// Computes the Duragon placeholder `(text, opacity)` for top-level block `index`, if empty
@@ -1876,9 +1882,14 @@ impl Render for NoteEditor {
                 let cmd = commands::delete_word(&this.state, 1, this.now_ms());
                 this.run_cmd(cmd, cx);
             }))
-            .on_action(cx.listener(|this, _: &bindings::Tab, _, cx| {
-                if !this.handle_inline_menu_accept(cx) {
-                    this.run_editor_action(EditorAction::Tab, true, cx);
+            .on_action(cx.listener(|this, _: &bindings::Tab, window, cx| {
+                if this.handle_inline_menu_accept(cx) || !this.run_editor_action(EditorAction::Tab, false, cx) {
+                    return;
+                }
+                if let Some(first) = cx.try_global::<super::toolbar::ActiveToolbar>().and_then(|t| t.0.upgrade()).and_then(|t| t.read(cx).first_stop()) {
+                    window.focus(&first, cx);
+                } else {
+                    cx.propagate();
                 }
             }))
             .on_action(cx.listener(|this, _: &bindings::ShiftTab, _, cx| {

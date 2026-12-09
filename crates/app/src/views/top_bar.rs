@@ -4,6 +4,7 @@
 //! the Chat pill button on the right. Transforms to a bordered pill once the page scrolls past 40px.
 use std::f32::consts::FRAC_PI_4;
 
+use crate::ui::KeyStop;
 use gpui_kit::*;
 
 use crate::cursors;
@@ -125,7 +126,7 @@ impl Render for TopBar {
             .opacity(ham_opacity)
             .cursor(cursors::hand())
             .on_hover(on_ham_hover)
-            .on_click(|_, window, cx| {
+            .button_stop(&t).on_click(|_, window, cx| {
                 Models::cloned(cx).session.update(cx, |s, cx| s.toggle_sidebar(window, cx));
             })
             .child(
@@ -227,7 +228,7 @@ impl Render for TopBar {
             .child(effects::blot("duragon", r(13.), t.c.riddle))
             .child("Chat");
         if !chat_open {
-            chat_btn = chat_btn.cursor(cursors::hand()).on_hover(on_chat_hover).on_click(|_, window, cx| {
+            chat_btn = chat_btn.cursor(cursors::hand()).on_hover(on_chat_hover).button_stop(&t).on_click(|_, window, cx| {
                 Models::cloned(cx).session.update(cx, |s, cx| s.toggle_chat(window, cx));
             });
         }

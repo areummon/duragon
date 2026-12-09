@@ -16,7 +16,7 @@ use crate::motion::{presence, tokens, transition_visual, Enter, Visual, VisualEx
 use crate::state::{AppAction, CustomizePage, Layer, Modal, Models, SidebarMode};
 use crate::theme::{theme, with_alpha, TextColor, Theme, ThemeState};
 use crate::ui::text_field::{TextField, TextFieldEvent};
-use crate::ui::{self, icon_with_stroke, r, Icon, Stroke};
+use crate::ui::{self, icon_with_stroke, r, Icon, KeyStop, Stroke};
 use crate::verify::test_id::{TestId, TestIdExt};
 
 const NEAR_EDGE_PX: f32 = 32.0;
@@ -188,6 +188,19 @@ impl Sidebar {
         self.just_dragged = true;
         cx.notify();
         true
+    }
+
+    /// How an open menu closes itself, on Tab or when focus moves elsewhere: focus is already where it should be.
+    fn menu_close(&self, cx: &mut Context<Self>) -> ui::CloseFn {
+        let me = cx.entity().downgrade();
+        Rc::new(move |_, cx| {
+            let _ = me.update(cx, |this, cx| {
+                this.note_menu = None;
+                this.folder_menu = None;
+                this.settings_open = false;
+                cx.notify();
+            });
+        })
     }
 
     pub fn has_open_popover(&self) -> bool {
@@ -508,8 +521,8 @@ impl Sidebar {
             .text_color(fg)
             .cursor(crate::cursors::hand())
             .on_hover(on_hover)
-            .on_mouse_down(
-                MouseButton::Left,
+            .press_inset(
+                t,
                 cx.listener(move |this, _, window, cx| {
                     cx.stop_propagation();
                     on_click(this, window, cx);
@@ -571,7 +584,7 @@ impl Sidebar {
                     this.press = Some(PressState { item: grab_item.clone(), origin: e.position });
                 }),
             )
-            .on_click(cx.listener(move |this, _, _, cx| {
+            .button_stop_inset(t).on_click(cx.listener(move |this, _, _, cx| {
                 if this.just_dragged {
                     this.just_dragged = false;
                     return;
@@ -615,8 +628,8 @@ impl Sidebar {
             .cursor(crate::cursors::hand())
             .on_hover(on_more_hover)
             .child(icon_with_stroke(Icon::Ellipsis, r(15.), Stroke::W15).text_color(more_fg))
-            .on_mouse_down(
-                MouseButton::Left,
+            .press_revealed(
+                t,
                 cx.listener(move |this, _, window, cx| {
                     cx.stop_propagation();
                     this.open_note_menu_for(&note_id_click, window, cx);
@@ -655,9 +668,7 @@ impl Sidebar {
         if lifted {
             row = row.opacity(0.4);
         }
-        if more_op > 0.01 || hovered || menu_open {
-            row = row.child(more_btn);
-        }
+        row = row.child(more_btn);
         row.into_any_element()
     }
 
@@ -750,7 +761,7 @@ impl Sidebar {
                         this.press = Some(PressState { item: grab_item.clone(), origin: e.position });
                     }),
                 )
-                .on_click(cx.listener(move |this, _, _, cx| {
+                .button_stop_inset(t).on_click(cx.listener(move |this, _, _, cx| {
                     if this.just_dragged {
                         this.just_dragged = false;
                         return;
@@ -803,8 +814,8 @@ impl Sidebar {
                     .size_full(),
                 )
                 .child(icon_with_stroke(Icon::Ellipsis, r(15.), Stroke::W15).text_color(more_fg))
-                .on_mouse_down(
-                    MouseButton::Left,
+                .press_revealed(
+                    t,
                     cx.listener(move |this, _, window, cx| {
                         cx.stop_propagation();
                         let at = this
@@ -827,9 +838,7 @@ impl Sidebar {
                 );
 
             row = row.child(open_btn);
-            if more_op > 0.01 || hovered || menu_open {
-                row = row.child(more_btn);
-            }
+            row = row.child(more_btn);
         }
 
         let mut container = div().flex().flex_col().gap(px(2.)).child(row);
@@ -891,8 +900,8 @@ impl Sidebar {
             .text_color(text_color)
             .cursor(crate::cursors::hand())
             .on_hover(on_hover)
-            .on_mouse_down(
-                MouseButton::Left,
+            .press_item(
+                t,
                 cx.listener(move |this, _, window, cx| {
                     cx.stop_propagation();
                     on_click(this, window, cx);
@@ -1041,7 +1050,7 @@ impl Sidebar {
             div().w(r(190.)).into_any_element()
         };
 
-        let pop = ui::popover("sidebar-note-menu", open, false, content, window, cx)?;
+        let pop = ui::popover("sidebar-note-menu", open, false, content, self.menu_close(cx), window, cx)?;
         Some(div().absolute().left(px(at_x)).top(px(at_y)).child(pop).into_any_element())
     }
 
@@ -1147,7 +1156,7 @@ impl Sidebar {
             div().w(r(190.)).into_any_element()
         };
 
-        let pop = ui::popover("sidebar-folder-menu", open, false, content, window, cx)?;
+        let pop = ui::popover("sidebar-folder-menu", open, false, content, self.menu_close(cx), window, cx)?;
         Some(div().absolute().left(px(at_x)).top(px(at_y)).child(pop).into_any_element())
     }
 
@@ -1260,7 +1269,7 @@ impl Sidebar {
                 cx,
             ));
 
-        let pop = ui::popover("sidebar-settings-menu", self.settings_open, true, content, window, cx)?;
+        let pop = ui::popover("sidebar-settings-menu", self.settings_open, true, content, self.menu_close(cx), window, cx)?;
         // Anchored directly above the Settings row (12px bottom pad + 40px row + 6px gap = 58px).
         Some(div().absolute().left(px(12.)).bottom(px(58.)).child(pop).into_any_element())
     }

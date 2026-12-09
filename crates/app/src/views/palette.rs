@@ -4,6 +4,7 @@
 //! Searches notes through `duragon_core::db::Db::search_notes` (newest result wins, capped at 8),
 //! appends `New note: <typed>` when no exact case-insensitive title matches, and supports Up/Down/Enter.
 use duragon_core::model::NoteMeta;
+use gpui_kit::base::FocusTrapElement;
 use gpui_kit::*;
 
 use crate::services::Services;
@@ -20,6 +21,7 @@ pub struct CommandPalette {
     results: Vec<NoteMeta>,
     index: usize,
     seq: u64,
+    scope: FocusHandle,
 }
 
 impl CommandPalette {
@@ -48,7 +50,7 @@ impl CommandPalette {
         })
         .detach();
 
-        Self { input, results: Vec::new(), index: 0, seq: 0 }
+        Self { input, results: Vec::new(), index: 0, seq: 0, scope: cx.focus_handle() }
     }
 
     pub fn focus_handle(&self, cx: &App) -> FocusHandle {
@@ -203,8 +205,10 @@ impl Render for CommandPalette {
             .on_mouse_down(MouseButton::Left, move |_, window, cx| TextField::focus(&field, window, cx))
             .child(self.input.clone());
 
+        let scope = self.scope.clone();
         let mut box_el = div()
             .test_id(TestId::PaletteBox)
+            .focus_trap("palette-trap", &scope)
             .capture_key_down(cx.listener(Self::on_capture_key))
             .on_key_down(cx.listener(Self::on_key_down))
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())

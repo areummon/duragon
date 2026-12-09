@@ -2,6 +2,7 @@
 //!
 //! Unfolds under `NoteHeaderRow` when `Layer::TellCard` is open. `Mod+Enter` saves the trimmed
 //! brief via `Session::update_meta` and closes; `Escape` cancels via `Layers`.
+use crate::ui::KeyStop;
 use duragon_core::model::NoteMetaPatch;
 use gpui_kit::*;
 
@@ -157,6 +158,7 @@ impl Render for TellCard {
             .cursor(crate::cursors::hand())
             .on_hover(on_cancel_hov)
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .button_stop(&t)
             .on_click(cx.listener(|this, _, window, cx| this.cancel(window, cx)))
             .child("Cancel");
 
@@ -178,6 +180,7 @@ impl Render for TellCard {
         if changed {
             save_btn = save_btn
                 .cursor(crate::cursors::hand())
+                .button_stop(&t)
                 .on_click(cx.listener(|this, _, window, cx| this.save(window, cx)));
         } else {
             save_btn = save_btn.opacity(0.3);
@@ -261,6 +264,7 @@ pub fn render_brief_bar(
         .cursor(crate::cursors::hand())
         .on_hover(on_hover)
         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        .button_stop(t)
         .on_click(|_, window, cx| {
             Models::cloned(cx).layers.update(cx, |l, cx| l.open(Layer::TellCard, window, cx));
         })

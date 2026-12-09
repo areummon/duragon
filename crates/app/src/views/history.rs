@@ -2,7 +2,9 @@
 //!
 //! Lists saved snapshots for the open note from `duragon-core`, previews the selected revision's
 //! body (with its title line stripped), supports Up/Down selection, and restores a draft via `Session`.
+use crate::ui::KeyStop;
 use duragon_core::model::NoteRevision;
+use gpui_kit::base::FocusTrapElement;
 use gpui_kit::*;
 
 use crate::motion::{presence, tokens, Enter, VisualExt};
@@ -225,7 +227,7 @@ impl Render for HistoryDialog {
                 let card_w = 460.0f32.min(vw - 48.0).max(260.0);
                 div()
                     .test_id(TestId::HistoryDialog)
-                    .track_focus(&self.focus)
+                    .focus_trap("history-trap", &self.focus)
                     .relative()
                     .w(px(card_w))
                     .rounded(px(14.))
@@ -298,7 +300,7 @@ impl Render for HistoryDialog {
                         .gap(px(2.))
                         .cursor(crate::cursors::hand())
                         .on_hover(on_hover)
-                        .on_click(cx.listener(move |this, _, _, cx| {
+                        .button_stop(&t).on_click(cx.listener(move |this, _, _, cx| {
                             this.select(rev_id.clone(), cx);
                         }))
                         .child(
@@ -387,7 +389,7 @@ impl Render for HistoryDialog {
                     if self.restoring {
                         restore_btn = restore_btn.opacity(0.5);
                     } else {
-                        restore_btn = restore_btn.cursor(crate::cursors::hand()).on_click(cx.listener(|this, _, window, cx| {
+                        restore_btn = restore_btn.cursor(crate::cursors::hand()).button_stop(&t).on_click(cx.listener(|this, _, window, cx| {
                             this.restore_selected(window, cx);
                         }));
                     }
@@ -469,7 +471,7 @@ impl Render for HistoryDialog {
 
                 div()
                     .test_id(TestId::HistoryDialog)
-                    .track_focus(&self.focus)
+                    .focus_trap("history-trap", &self.focus)
                     .on_key_down(cx.listener(Self::on_key_down))
                     .relative()
                     .w(px(card_w))

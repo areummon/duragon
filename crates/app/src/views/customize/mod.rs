@@ -14,6 +14,8 @@ pub mod voice;
 
 use std::time::Duration;
 
+use crate::ui::KeyStop;
+use gpui_kit::base::FocusTrapElement;
 use gpui_kit::*;
 
 use crate::motion::{presence, tokens, Enter, VisualExt};
@@ -808,7 +810,7 @@ impl Render for CustomizeDialog {
             .items_center()
             .justify_center()
             .p(r(24.))
-            .track_focus(&self.focus)
+            .focus_trap("customize-trap", &self.focus)
             .on_key_down(cx.listener(Self::on_key_down))
             .child(
                 div()
@@ -882,8 +884,8 @@ impl Render for CustomizeDialog {
                     .text_color(fg)
                     .cursor(crate::cursors::hand())
                     .on_hover(on_hov)
-                    .on_mouse_down(
-                        MouseButton::Left,
+                    .press(
+                        &t,
                         cx.listener(move |this, _, window, cx| {
                             cx.stop_propagation();
                             this.cancel_rebind(cx);

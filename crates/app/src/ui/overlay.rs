@@ -1,20 +1,23 @@
 //! Popover, menu, tooltip, dialog, sheet and toast: the surfaces that mount and unmount.
 use gpui_kit::*;
 
-use super::{card, close_button, color, hover, icon, pressable, r, shadows, theme_of, ClickHandler, Icon};
+use super::{card, close_button, color, hover, icon, menu_keys, pressable, r, shadows, theme_of, ClickHandler, CloseFn, Icon, KeyStop};
 use crate::motion::{presence, tokens, transition_visual, Enter, Visual, VisualExt};
 
 /// A popover card (spec 4.7, `Popover.svelte`, `ui.css:1-14`): paper, 1px rule, radius 10, `lift`, padding 4,
 /// min-width 200, 14px/1.3. It rises from 4px below (or above, when it opens upward) with scale 0.97 over 180ms
 /// `quintOut`, scaling from top-left (or bottom-left when upward). Returns nothing once it is gone.
-pub fn popover(id: impl Into<ElementId>, open: bool, upward: bool, content: impl IntoElement, window: &mut Window, cx: &mut App) -> Option<AnyElement> {
+/// It answers the menu keys (`focus.ts` `menuKeys`); `on_close` is what Tab does to it.
+pub fn popover(id: impl Into<ElementId>, open: bool, upward: bool, content: impl IntoElement, on_close: CloseFn, window: &mut Window, cx: &mut App) -> Option<AnyElement> {
     let id: ElementId = id.into();
     let t = theme_of(cx);
+    let keys = menu_keys(&id, open, on_close, window, cx);
     let enter = Enter::Rise { y: if upward { 4.0 } else { -4.0 }, scale: 0.97, ms: 180 };
     let v = presence((id.clone(), "presence"), open, enter, window, cx)?;
     let origin = if upward { point(0.0, 1.0) } else { point(0.0, 0.0) };
     let max_h = (f32::from(window.viewport_size().height) - 24.0).max(120.0);
-    let body = card(&t)
+    let body = keys
+        .wrap(card(&t).id((id.clone(), "menu")))
         .min_w(r(200.))
         .max_h(px(max_h))
         .overflow_hidden()
@@ -29,7 +32,7 @@ pub fn popover(id: impl Into<ElementId>, open: bool, upward: bool, content: impl
 }
 
 /// A menu: a popover whose content is rows.
-pub fn menu(id: impl Into<ElementId>, open: bool, items: Vec<MenuEntry>, window: &mut Window, cx: &mut App) -> Option<AnyElement> {
+pub fn menu(id: impl Into<ElementId>, open: bool, items: Vec<MenuEntry>, on_close: CloseFn, window: &mut Window, cx: &mut App) -> Option<AnyElement> {
     let id: ElementId = id.into();
     let rows: Vec<AnyElement> = items
         .into_iter()
@@ -45,7 +48,7 @@ pub fn menu(id: impl Into<ElementId>, open: bool, items: Vec<MenuEntry>, window:
             }
         })
         .collect();
-    popover(id, open, false, div().flex().flex_col().children(rows), window, cx)
+    popover(id, open, false, div().flex().flex_col().children(rows), on_close, window, cx)
 }
 
 pub enum MenuEntry {
@@ -88,6 +91,7 @@ pub fn menu_item(
         .text_color(t.c.ink)
         .cursor(crate::cursors::hand())
         .on_hover(on_hover)
+        .item_stop(&t)
         .child(div().child(label.into()));
     let mut has_right = false;
     if let Some(k) = kbd {
@@ -264,6 +268,7 @@ pub fn toast_with_action(
             .text_color(t.c.paper)
             .text_size(r(13.))
             .cursor(crate::cursors::hand())
+            .button_stop(&t)
             .child(label);
         if let Some(cb) = on_action {
             pill = pill.on_click(move |e, window, cx| cb(e, window, cx));

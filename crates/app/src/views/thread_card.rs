@@ -3,6 +3,7 @@
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use crate::ui::KeyStop;
 use duragon_core::model::{Author, DrawingState, Message, Source, Thread, ThreadStatus};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
@@ -127,7 +128,7 @@ pub fn render_sources(sources: &[Source], t: &Theme) -> Option<AnyElement> {
                 .id(SharedString::from(format!("source-{i}-{label}")))
                 .cursor(crate::cursors::hand())
                 .hover(|s| s.text_color(t.c.ink).underline())
-                .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                .press(t, move |_, _, cx| {
                     cx.stop_propagation();
                     if url.starts_with("https://") || url.starts_with("http://") {
                         cx.open_url(&url);
@@ -155,6 +156,10 @@ pub struct ThreadMenuProps<'a> {
 /// Renders the `ThreadMenu` popover (`ThreadMenu.svelte`, spec 4.6).
 pub fn render_thread_menu(props: ThreadMenuProps<'_>, t: &Theme, window: &mut Window, cx: &mut App) -> AnyElement {
     let ThreadMenuProps { menu_id, thread, actions, threads, on_close, on_leave } = props;
+    let keys = {
+        let close = on_close.clone();
+        ui::menu_keys(&menu_id.clone().into(), true, std::rc::Rc::new(move |w, cx| close(w, cx)), window, cx)
+    };
     let last_mind = thread.messages.iter().rev().find(|m| m.author == Author::Riddled).cloned();
     let playing = cx.try_global::<Models>().is_some_and(|m| {
         let v = m.voice.read(cx);
@@ -162,8 +167,8 @@ pub fn render_thread_menu(props: ThreadMenuProps<'_>, t: &Theme, window: &mut Wi
     });
 
     let max_h = (f32::from(window.viewport_size().height) - 48.0).clamp(120.0, 360.0);
-    let mut list = div()
-        .id(menu_id.clone())
+    let mut list = keys
+        .wrap(div().id(menu_id.clone()))
         .min_w(px(148.))
         .max_h(px(max_h))
         .overflow_hidden()
@@ -217,7 +222,7 @@ pub fn render_thread_menu(props: ThreadMenuProps<'_>, t: &Theme, window: &mut Wi
                 .text_color(t.c.graphite)
                 .cursor(crate::cursors::hand())
                 .hover(|s| s.bg(t.c.shelf).text_color(t.c.ink))
-                .on_mouse_down(MouseButton::Left, move |_, window, cx| {
+                .press_item(t, move |_, window, cx| {
                     cx.stop_propagation();
                     on_close_c(window, cx);
                     match action {
@@ -507,7 +512,7 @@ impl ThreadCard {
             .text_color(t.c.faint)
             .cursor(crate::cursors::hand())
             .hover(|s| s.text_color(t.c.ink))
-            .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+            .press(t, move |_, _, cx| {
                 cx.stop_propagation();
                 if let Some(models) = cx.try_global::<Models>() {
                     let voice = models.voice.clone();
@@ -779,7 +784,7 @@ impl Render for ThreadCard {
                 .flex()
                 .flex_col()
                 .cursor(crate::cursors::hand())
-                .on_mouse_down(MouseButton::Left, move |_, window, cx| {
+                .press(&t, move |_, window, cx| {
                     cx.stop_propagation();
                     threads_open.update(cx, |th, cx| th.open_thread_in(Some(tid_open.clone()), window, cx));
                 });
@@ -1008,8 +1013,8 @@ impl Render for ThreadCard {
             .text_color(t.c.riddle)
             .opacity(if has_draft { 1.0 } else { 0.25 })
             .when(has_draft, |d| {
-                d.cursor(crate::cursors::hand()).hover(|s| s.opacity(0.7)).on_mouse_down(
-                    MouseButton::Left,
+                d.cursor(crate::cursors::hand()).hover(|s| s.opacity(0.7)).press(
+                    &t,
                     cx.listener(|this, _, _, cx| {
                         cx.stop_propagation();
                         this.submit(cx);
@@ -1093,8 +1098,8 @@ impl Render for ThreadCard {
                     .id(SharedString::from(format!("thread-resolve-{}", self.thread_id)))
                     .cursor(crate::cursors::hand())
                     .hover(|s| s.text_color(t.c.ink))
-                    .on_mouse_down(
-                        MouseButton::Left,
+                    .press_text(
+                        &t,
                         cx.listener(|this, _, _, cx| {
                             cx.stop_propagation();
                             this.leave(ThreadStatus::Resolved, cx);
@@ -1110,8 +1115,8 @@ impl Render for ThreadCard {
                     .id(SharedString::from(format!("thread-dismiss-{}", self.thread_id)))
                     .cursor(crate::cursors::hand())
                     .hover(|s| s.text_color(t.c.ink))
-                    .on_mouse_down(
-                        MouseButton::Left,
+                    .press_text(
+                        &t,
                         cx.listener(|this, _, _, cx| {
                             cx.stop_propagation();
                             this.leave(ThreadStatus::Dismissed, cx);
@@ -1142,8 +1147,8 @@ impl Render for ThreadCard {
                 .text_color(pin_color)
                 .cursor(crate::cursors::hand())
                 .hover(|s| s.text_color(t.c.ink).bg(rule_50))
-                .on_mouse_down(
-                    MouseButton::Left,
+                .press(
+                    &t,
                     cx.listener(|this, _, _, cx| {
                         cx.stop_propagation();
                         let tid = this.thread_id.clone();
@@ -1167,7 +1172,7 @@ impl Render for ThreadCard {
                     .text_color(t.c.faint)
                     .cursor(crate::cursors::hand())
                     .hover(|s| s.text_color(t.c.ink).bg(rule_50))
-                    .on_mouse_down(MouseButton::Left, move |_, window, cx| {
+                    .press(&t, move |_, window, cx| {
                         cx.stop_propagation();
                         if let Some(models) = cx.try_global::<Models>() {
                             let layers = models.layers.clone();
@@ -1194,8 +1199,8 @@ impl Render for ThreadCard {
                 .when(self.menu_open, |d| d.bg(rule_50))
                 .cursor(crate::cursors::hand())
                 .hover(|s| s.text_color(t.c.ink).bg(rule_50))
-                .on_mouse_down(
-                    MouseButton::Left,
+                .press(
+                    &t,
                     cx.listener(|this, _, _, cx| {
                         cx.stop_propagation();
                         this.menu_open = !this.menu_open;

@@ -1,4 +1,5 @@
 //! Voice page (`VoicePage.svelte`, `VoiceRow.svelte`, `VoicePicker.svelte`, spec 4.21).
+use crate::ui::KeyStop;
 use duragon_core::model::Settings;
 use duragon_core::voice::listen_models::LocalWhisperState;
 use duragon_core::voice::{ModelKind, ModelState, VoiceOption, VoiceStatus};
@@ -237,7 +238,7 @@ pub fn render(
                         if voice.busy {
                             b
                         } else {
-                            b.on_click(move |_, _, cx| {
+                            b.button_stop(t).on_click(move |_, _, cx| {
                                 Models::cloned(cx).voice.update(cx, |v, cx| v.remove_model(kind, cx));
                             })
                         }
@@ -271,7 +272,7 @@ pub fn render(
                     b.opacity(0.35).into_any_element()
                 } else {
                     b.cursor(crate::cursors::hand())
-                        .on_click(move |_, _, cx| {
+                        .button_stop(t).on_click(move |_, _, cx| {
                             Models::cloned(cx).voice.update(cx, |v, cx| v.install_model(kind, cx));
                         })
                         .into_any_element()
@@ -373,7 +374,7 @@ pub fn render(
                                 .text_size(r(12.5))
                                 .text_color(t.c.ink)
                                 .cursor(crate::cursors::hand())
-                                .on_click(|_, _, cx| pick_path(cx, |v, path, cx| v.add_whisper_model(path, cx)))
+                                .button_stop(t).on_click(|_, _, cx| pick_path(cx, |v, path, cx| v.add_whisper_model(path, cx)))
                                 .child("Add model…"),
                         )
                         .child(
@@ -383,7 +384,7 @@ pub fn render(
                                 true,
                                 t,
                             )
-                            .on_click(|_, _, cx| pick_path(cx, |v, path, cx| v.set_whisper_bin(Some(path), cx))),
+                            .button_stop(t).on_click(|_, _, cx| pick_path(cx, |v, path, cx| v.set_whisper_bin(Some(path), cx))),
                         ),
                 ),
         );
@@ -433,7 +434,7 @@ pub fn render(
                         .child(badge(l.bin_missing))
                         .child(
                             text_button("whisper-bin-reset".into(), "Reset", true, t)
-                                .on_click(|_, _, cx| Models::cloned(cx).voice.update(cx, |v, cx| v.set_whisper_bin(None, cx))),
+                                .button_stop(t).on_click(|_, _, cx| Models::cloned(cx).voice.update(cx, |v, cx| v.set_whisper_bin(None, cx))),
                         ),
                 ),
             );
@@ -448,7 +449,7 @@ pub fn render(
                         .gap(r(10.))
                         .child(badge(m.missing))
                         .child(
-                            text_button(SharedString::from(format!("whisper-model-rm-{i}")), "Remove", true, t).on_click(
+                            text_button(SharedString::from(format!("whisper-model-rm-{i}")), "Remove", true, t).button_stop(t).on_click(
                                 move |_, _, cx| {
                                     let path = path.clone();
                                     Models::cloned(cx).voice.update(cx, |v, cx| v.remove_whisper_model(path, cx));
@@ -564,8 +565,8 @@ fn render_voice_row(
     cx: &mut Context<CustomizeDialog>,
 ) -> Div {
     let open = picker == Some(which);
-    let trigger = ui::select_trigger(id, value.to_string(), open, window, cx).w(r(220.)).on_mouse_down(
-        MouseButton::Left,
+    let trigger = ui::select_trigger(id, value.to_string(), open, window, cx).w(r(220.)).press(
+        t,
         cx.listener(move |this, _, window, cx| {
             cx.stop_propagation();
             this.toggle_job_picker(which, window, cx);
@@ -714,7 +715,7 @@ fn render_voice_picker(
                         .text_size(r(12.))
                         .text_color(t.c.faint)
                         .child("Play")
-                        .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                        .press(t, move |_, _, cx| {
                             cx.stop_propagation();
                             let id = sample_id.clone();
                             Models::cloned(cx).voice.update(cx, |v, cx| v.toggle_sample(&id, cx));

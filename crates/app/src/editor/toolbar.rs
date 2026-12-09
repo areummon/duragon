@@ -16,7 +16,7 @@ use crate::state::Models;
 use crate::theme::{theme, ThemeState};
 use crate::state::keymap::Chord;
 use crate::ui::text_field::{TextField, TextFieldEvent};
-use crate::ui::{icon_with_stroke, r, shadows, title_tip, Icon, Stroke};
+use crate::ui::{icon_with_stroke, r, shadows, title_tip, Icon, KeyStop, Stroke};
 
 use super::project::text_color_of;
 use super::view::NoteEditor;
@@ -101,6 +101,7 @@ pub struct SelectionToolbar {
     pinned_range: Option<Range<Pos>>,
     last_layout_key: (i32, i32, bool, bool),
     last_position: Option<(f32, f32)>,
+    first_stop: FocusHandle,
     pub last_action: Option<SelectionAction>,
 }
 
@@ -127,8 +128,14 @@ impl SelectionToolbar {
             pinned_range: None,
             last_layout_key: (0, 0, false, false),
             last_position: None,
+            first_stop: cx.focus_handle().tab_stop(true),
             last_action: None,
         }
+    }
+
+    /// The first toolbar button, while the toolbar is on screen: where Tab goes from the note (`SelectionMenu.svelte` `tab`).
+    pub fn first_stop(&self) -> Option<FocusHandle> {
+        self.last_position.map(|_| self.first_stop.clone())
     }
 
     pub fn last_position(&self) -> Option<(f32, f32)> {
@@ -285,6 +292,22 @@ impl SelectionToolbar {
         Some((from, to, text))
     }
 
+    /// Shift+Tab from the first button goes back to the note (`SelectionMenu.svelte` `tab`); from any other it steps back as usual.
+    fn on_toolbar_back(
+        &mut self,
+        _: &crate::ui::ToolbarBack,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match active_editor(cx).filter(|_| self.first_stop.is_focused(window)) {
+            Some(ed) => {
+                let fh = ed.focus_handle(cx);
+                window.focus(&fh, cx);
+            }
+            None => cx.propagate(),
+        }
+    }
+
     fn on_ask_key_down(&mut self, e: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         if e.keystroke.key == "escape" {
             cx.stop_propagation();
@@ -406,6 +429,7 @@ impl Render for SelectionToolbar {
         let is_code = commands::is_mark_active_state(&st, &Mark::Code);
         let active_color = commands::active_text_color(&st);
 
+        let first_stop = self.first_stop.clone();
         let ic_btn = |id: &'static str, tip: &str, ico: Icon, on: bool, run: EditorAction| {
             let ed = editor.clone();
             let fg = if on { t.c.ink } else { t.c.graphite };
@@ -422,9 +446,12 @@ impl Render for SelectionToolbar {
                 .text_color(fg)
                 .when(on, |d| d.bg(t.c.riddle_wash))
                 .hover(|s| s.bg(t.c.riddle_wash).text_color(t.c.ink))
-                .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                .when(id == "sel-blk-text", |d| d.track_focus(&first_stop))
+                .press_keep(&t, move |_, window, cx| {
                     cx.stop_propagation();
                     ed.update(cx, |e, cx| run(e, cx));
+                    let fh = ed.read(cx).focus_handle(cx);
+                    window.focus(&fh, cx);
                 })
                 .child(icon_with_stroke(ico, r(16.), Stroke::W15).text_color(fg))
         };
@@ -476,11 +503,13 @@ impl Render for SelectionToolbar {
                     .text_color(t.c.ink)
                     .when(on, |d| d.bg(t.c.riddle_wash).border_1().border_color(t.c.riddle_line))
                     .hover(|s| s.bg(t.c.riddle_wash))
-                    .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                    .press_keep(&t, move |_, window, cx| {
                         cx.stop_propagation();
                         ed.update(cx, |e, cx| {
                             e.apply_cmd(commands::unset_mark(e.state(), Mark::TextColor(DocColor::Gray), e.now_ms()), cx);
                         });
+                        let fh = ed.read(cx).focus_handle(cx);
+                        window.focus(&fh, cx);
                     })
                     .child("A"),
             );
@@ -506,11 +535,13 @@ impl Render for SelectionToolbar {
                     .text_color(col)
                     .when(on, |d| d.bg(t.c.riddle_wash).border_1().border_color(t.c.riddle_line))
                     .hover(|s| s.bg(t.c.riddle_wash))
-                    .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                    .press_keep(&t, move |_, window, cx| {
                         cx.stop_propagation();
                         ed.update(cx, |e, cx| {
                             e.apply_cmd(commands::set_mark(e.state(), Mark::TextColor(c), e.now_ms()), cx);
                         });
+                        let fh = ed.read(cx).focus_handle(cx);
+                        window.focus(&fh, cx);
                     })
                     .child("A"),
             );
@@ -551,7 +582,7 @@ impl Render for SelectionToolbar {
                     .line_height(relative(1.3))
                     .cursor(crate::cursors::hand())
                     .hover(|s| s.bg(t.c.riddle_wash))
-                    .on_mouse_down(MouseButton::Left, cx.listener(move |this, _, window, cx| {
+                    .press_keep(&t, cx.listener(move |this, _, window, cx| {
                         cx.stop_propagation();
                         handler(this, window, cx);
                     }))
@@ -590,6 +621,8 @@ impl Render for SelectionToolbar {
 
         div()
             .id("selection-toolbar")
+            .key_context(crate::ui::TOOLBAR_KEY_CONTEXT)
+            .on_action(cx.listener(Self::on_toolbar_back))
             .absolute()
             .left(px(left))
             .top(px(top))
