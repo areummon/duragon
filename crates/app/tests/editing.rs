@@ -317,3 +317,36 @@ fn autofocus_and_mouse_click_selection() {
     let copied = h.cx.update(|cx| duragon_editor::clipboard::copy(ed.read(cx).state()));
     assert_eq!(copied.map(|c| c.plain), Some("word".into()));
 }
+
+#[test]
+fn caret_blink_redraws_the_caret_without_repainting_the_note() {
+    use duragon_app::editor::caret::CaretOverlay;
+
+    let mut h = launch(Fixture {
+        notes: vec![("Blink".into(), simple_doc("Blink", "hello"))],
+        replace_default_note: true,
+        ..Fixture::default()
+    });
+    h.draw();
+    h.draw();
+    h.advance(Duration::from_millis(50));
+    let ed = active_editor(&mut h);
+    let ws = h.workspace.clone().expect("workspace");
+    let shown = |h: &mut Harness| h.cx.update(|cx| cx.global::<CaretOverlay>().slot.0.borrow().visible);
+    let caret_painted = h.cx.update(|cx| cx.global::<CaretOverlay>().slot.0.borrow().paint.is_some());
+    assert!(caret_painted, "the focused editor hands its caret to the overlay");
+
+    let editor_frames = h.cx.update(|cx| ed.read(cx).stats.borrow().frames.len());
+    let workspace_renders = h.cx.update(|cx| ws.read(cx).render_count());
+    let before = shown(&mut h);
+    h.advance(Duration::from_millis(CARET_BLINK_MS + 20));
+    h.cx.capture_screenshot(h.window).expect("frame");
+
+    assert_ne!(shown(&mut h), before, "the caret blinked");
+    assert!(h.cx.update(|cx| ws.read(cx).render_count()) > workspace_renders, "the blink drew a frame");
+    assert_eq!(
+        h.cx.update(|cx| ed.read(cx).stats.borrow().frames.len()),
+        editor_frames,
+        "the note was not repainted for the blink"
+    );
+}

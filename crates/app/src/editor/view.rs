@@ -23,6 +23,7 @@ use gpui_kit::base::text::TextViewStyle;
 use gpui_kit::*;
 
 use super::bindings;
+use super::caret::CaretOverlay;
 use super::element::{EditorElement, LeafInfo};
 use super::geometry::FrameGeometry;
 use super::layout::{estimate, gap, Ctx, ITEM_GAP};
@@ -675,7 +676,10 @@ impl NoteEditor {
                             return false;
                         }
                         editor.caret_visible = !editor.caret_visible;
-                        cx.notify();
+                        match cx.try_global::<CaretOverlay>().cloned() {
+                            Some(overlay) => overlay.set_visible(editor.caret_visible, cx),
+                            None => cx.notify(),
+                        }
                         true
                     })
                     .unwrap_or(false);
@@ -1777,9 +1781,13 @@ impl Render for NoteEditor {
         el.dotted_underlines = dotted_underlines;
         el.hand_ranges = hand_ranges;
         el.input_handler = Some((self.focus.clone(), cx.entity()));
-        if focused && sel.is_empty(&self.state.doc) && self.caret_visible {
+        let caret_overlay = cx.try_global::<CaretOverlay>().cloned();
+        if focused && sel.is_empty(&self.state.doc) && (self.caret_visible || caret_overlay.is_some()) {
             el.caret = Some((sel.head(&self.state.doc), t.c.ink.into()));
             el.caret_block = self.vim_block_caret(cx);
+        }
+        if let Some(overlay) = caret_overlay {
+            el.caret_slot = Some((overlay.slot, self.focus.clone(), self.caret_visible));
         }
         if let Some(marked) = &self.marked_range {
             el.marked = Some((marked.clone(), t.c.ink.into()));

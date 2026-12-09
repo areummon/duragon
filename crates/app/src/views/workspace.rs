@@ -10,6 +10,7 @@ use gpui_kit::*;
 
 use duragon_editor::vim::{Pending, VimMode};
 
+use crate::editor::caret::CaretLayer;
 use crate::editor::find_bar::{ActiveFindBar, FindBar};
 use crate::editor::menus::render_inline_menu;
 use crate::editor::toolbar::{ActiveToolbar, SelectionToolbar};
@@ -75,6 +76,8 @@ pub struct Workspace {
     last_toast_seq: u64,
     /// The listening pill is its own view so mic levels do not redraw the workspace.
     listening_pill: Entity<ListeningPillView>,
+    /// Draws the note caret above the page, so a blink redraws only the caret.
+    caret: Entity<CaretLayer>,
     /// Number of times `Workspace::render` has run (used by idle-frame tests).
     render_count: u64,
     /// What the latest close owes back, with the render count it was owed at.
@@ -134,6 +137,7 @@ impl Workspace {
             last_toast_action: None,
             last_toast_seq: 0,
             listening_pill: cx.new(ListeningPillView::new),
+            caret: CaretLayer::install(cx),
             render_count: 0,
             owed: None,
             observed_editor: None,
@@ -366,7 +370,8 @@ impl Render for Workspace {
                 }),
             )
             // 1. Page stage (z auto)
-            .child(self.page.clone().cached_flow(StyleRefinement::default().size_full()));
+            .child(self.page.clone().cached_flow(StyleRefinement::default().size_full()))
+            .child(self.caret.clone());
 
         // 2. Vim mode pill (z 5, hidden while an overlay is open).
         if vim_mode {

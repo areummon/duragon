@@ -15,6 +15,7 @@ use gpui_kit::{
     Pixels, Window,
 };
 
+use super::caret::{CaretPaint, CaretSlot};
 use super::geometry::{FrameGeometry, FrameLeaf, LeafGeo};
 use super::leafmap::LeafMap;
 use super::project::Underline;
@@ -53,10 +54,13 @@ pub struct EditorElement {
     /// Inline ranges that show the custom hand cursor on hover (note links, inline math atoms, Question anchors).
     pub hand_ranges: Vec<Range<Pos>>,
     geometry: Rc<RefCell<FrameGeometry>>,
-    /// Caret position and color when focused and blink-visible.
+    /// Caret position and color: when focused and blink-visible, or for `caret_slot`, whenever focused.
     pub caret: Option<(Pos, Hsla)>,
     /// When true (Vim normal mode), paints a 7px, 1.5px-radius, 28%-opacity block caret (spec 7.9).
     pub caret_block: bool,
+    /// Hands the caret to the workspace caret layer instead of painting it: the slot, the editor focus, and whether
+    /// the blink currently shows it.
+    pub caret_slot: Option<(CaretSlot, FocusHandle, bool)>,
     /// IME marked composition range and underline color.
     pub marked: Option<(Range<Pos>, Hsla)>,
     /// Optional IME input handler registration `(focus_handle, editor_entity)`.
@@ -78,6 +82,7 @@ impl EditorElement {
             geometry,
             caret: None,
             caret_block: false,
+            caret_slot: None,
             marked: None,
             input_handler: None,
             caret_bounds_out: None,
@@ -177,7 +182,23 @@ impl Element for EditorElement {
                 window.paint_quad(fill(Bounds::new(point(r.origin.x, y), size(r.size.width, px(1.5))), *color));
             }
         }
-        if let Some((pos, color)) = self.caret {
+        if let Some((slot, focus, visible)) = &self.caret_slot {
+            let paint = self.caret.and_then(|(pos, color)| {
+                Some(CaretPaint {
+                    rect: frame.caret(pos)?,
+                    color,
+                    block: self.caret_block,
+                    mask: window.content_mask(),
+                    opacity: window.element_opacity(),
+                    focus: focus.clone(),
+                })
+            });
+            let mut state = slot.0.borrow_mut();
+            if paint.is_some() || state.paint.as_ref().is_some_and(|p| p.focus == *focus) {
+                state.paint = paint;
+                state.visible = *visible;
+            }
+        } else if let Some((pos, color)) = self.caret {
             if let Some(mut rect) = frame.caret(pos) {
                 if self.caret_block {
                     rect.size.width = px(7.0);

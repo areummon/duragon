@@ -1,5 +1,6 @@
 //! The note editor view: projection, leaf maps, geometry, IME, bindings, and the element that paints them.
 pub mod bindings;
+pub mod caret;
 pub mod code;
 pub mod code_tools;
 pub mod element;
