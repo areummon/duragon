@@ -12,7 +12,7 @@ use duragon_core::model::{DeleteMode, Folder, NoteMeta};
 use gpui_kit::*;
 
 use crate::effects;
-use crate::motion::{presence, tokens, transition_visual, Enter, Visual, VisualExt};
+use crate::motion::{tokens, transition_visual, Enter, Visual, VisualExt};
 use crate::state::{AppAction, CustomizePage, Layer, Modal, Models, SidebarMode};
 use crate::theme::{theme, with_alpha, TextColor, Theme, ThemeState};
 use crate::ui::text_field::{TextField, TextFieldEvent};
@@ -521,7 +521,7 @@ impl Sidebar {
             .text_color(fg)
             .cursor(crate::cursors::hand())
             .on_hover(on_hover)
-            .press_inset(
+            .press(
                 t,
                 cx.listener(move |this, _, window, cx| {
                     cx.stop_propagation();
@@ -584,7 +584,7 @@ impl Sidebar {
                     this.press = Some(PressState { item: grab_item.clone(), origin: e.position });
                 }),
             )
-            .button_stop_inset(t).on_click(cx.listener(move |this, _, _, cx| {
+            .button_stop(t).on_click(cx.listener(move |this, _, _, cx| {
                 if this.just_dragged {
                     this.just_dragged = false;
                     return;
@@ -761,7 +761,7 @@ impl Sidebar {
                         this.press = Some(PressState { item: grab_item.clone(), origin: e.position });
                     }),
                 )
-                .button_stop_inset(t).on_click(cx.listener(move |this, _, _, cx| {
+                .button_stop(t).on_click(cx.listener(move |this, _, _, cx| {
                     if this.just_dragged {
                         this.just_dragged = false;
                         return;
@@ -845,7 +845,7 @@ impl Sidebar {
         let child_folders: Vec<&Folder> = folders.iter().filter(|c| c.parent_id.as_deref() == Some(folder.id.as_str())).collect();
         let child_notes: Vec<&NoteMeta> = notes.iter().filter(|n| n.folder_id.as_deref() == Some(folder.id.as_str())).collect();
         if !child_folders.is_empty() || !child_notes.is_empty() {
-            let unfold_v = presence(
+            let unfold_v = crate::motion::presence_local(
                 SharedString::from(format!("folder-unfold-{}", folder.id)),
                 !is_collapsed,
                 Enter::Unfold { ms: 200 },
@@ -1043,10 +1043,10 @@ impl Sidebar {
                         ));
                 }
             }
-            let view_key = SharedString::from(format!("note-menu-view-{:?}", menu.view));
-            let veil_v = presence(view_key.clone(), true, Enter::Veil { ms: 150 }, window, cx).unwrap_or(Visual::SHOWN);
+            let (view_key, veil_v) = crate::motion::on_switch("note-menu", &format!("{:?}", menu.view), Enter::Veil { ms: 150 }, window, cx);
             body.visual(view_key, veil_v)
         } else {
+            crate::motion::reset_switches("note-menu", window, cx);
             div().w(r(190.)).into_any_element()
         };
 
@@ -1149,10 +1149,10 @@ impl Sidebar {
                         cx,
                     ));
             }
-            let view_key = SharedString::from(format!("folder-menu-view-{}", menu.confirm));
-            let veil_v = presence(view_key.clone(), true, Enter::Veil { ms: 150 }, window, cx).unwrap_or(Visual::SHOWN);
+            let (view_key, veil_v) = crate::motion::on_switch("folder-menu", &menu.confirm.to_string(), Enter::Veil { ms: 150 }, window, cx);
             body.visual(view_key, veil_v)
         } else {
+            crate::motion::reset_switches("folder-menu", window, cx);
             div().w(r(190.)).into_any_element()
         };
 

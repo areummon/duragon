@@ -72,12 +72,17 @@ impl Render for CaretLayer {
                     return;
                 };
                 window.with_content_mask(Some(p.mask), |window| {
+                    let mut rect = p.rect;
+                    rect.origin.x = rect.origin.x.round();
+                    rect.origin.y = rect.origin.y.round();
+                    rect.size.height = rect.size.height.round();
                     if p.block {
-                        let mut quad = fill(p.rect, p.color.opacity(0.28 * p.opacity));
+                        rect.size.width = px(7.0);
+                        let mut quad = fill(rect, p.color.opacity(0.28 * p.opacity));
                         quad.corner_radii = Corners::all(px(1.5));
                         window.paint_quad(quad);
                     } else {
-                        window.paint_quad(fill(p.rect, p.color.opacity(p.opacity)));
+                        window.paint_quad(fill(rect, p.color.opacity(p.opacity)));
                     }
                 });
             },

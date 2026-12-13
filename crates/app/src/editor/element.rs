@@ -67,6 +67,8 @@ pub struct EditorElement {
     pub input_handler: Option<(FocusHandle, Entity<NoteEditor>)>,
     /// Optional caret bounds sink for scroll-into-view.
     pub caret_bounds_out: Option<(Pos, CaretBoundsCell)>,
+    /// Where a dragged selection would land: a 1px line in the ink colour (ProseMirror's dropcursor).
+    pub drop_cursor: Option<(Pos, Hsla)>,
     /// Set by prepaint and paint, for the frame-time bench.
     pub frame_done: Option<Rc<dyn Fn()>>,
 }
@@ -86,6 +88,7 @@ impl EditorElement {
             marked: None,
             input_handler: None,
             caret_bounds_out: None,
+            drop_cursor: None,
             frame_done: None,
         }
     }
@@ -209,6 +212,11 @@ impl Element for EditorElement {
                     window.paint_quad(fill(rect, color));
                 }
             }
+        }
+        if let Some(rect) = self.drop_cursor.and_then(|(pos, color)| Some((frame.caret(pos)?, color))) {
+            let (mut rect, color) = rect;
+            rect.size.width = px(1.0);
+            window.paint_quad(fill(rect, color));
         }
         if let Some(done) = &self.frame_done {
             done();

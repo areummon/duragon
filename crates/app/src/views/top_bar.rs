@@ -168,17 +168,18 @@ impl Render for TopBar {
             .pl(px(1.))
             .pr(pill_pad.offset.x)
             .rounded_full()
-            .border_1()
+            .border(t.size.border_thickness)
             .border_color(pill_border)
             .bg(pill_bg)
             .child(hamburger)
             .child(div().mt(px(8.)).flex().child(effects::blot("duragon", r(14.), t.c.riddle)))
             .child(
                 div()
-                    .font_family(t.font.voice)
-                    .text_size(px(17.))
+                    .font_family(t.font.small_caps)
+                    .text_size(px(18.))
+                    .font_weight(FontWeight(500.0))
                     .line_height(px(32.))
-                    .letter_spacing(px(17. * 0.005))
+                    .letter_spacing(relative(0.075))
                     .ml(px(3.))
                     .text_color(t.c.ink)
                     .child("duragon."),
@@ -190,6 +191,13 @@ impl Render for TopBar {
         let chat_bg = ui::color(
             "topbar-chat-bg",
             if chat_open { t.c.riddle_wash } else { with_alpha(t.c.riddle_wash, 0.0) },
+            tokens::UI,
+            window,
+            cx,
+        );
+        let chat_border = ui::color(
+            "topbar-chat-border",
+            if chat_hover { t.c.ink } else { t.c.rule },
             tokens::UI,
             window,
             cx,
@@ -219,10 +227,13 @@ impl Render for TopBar {
             .h(r(36.))
             .px(r(14.))
             .rounded_full()
-            .border_1()
-            .border_color(t.c.rule)
+            .border(t.size.border_thickness)
+            .border_color(chat_border)
             .bg(chat_bg)
-            .text_size(r(14.))
+            .font_family(t.font.small_caps)
+            .text_size(r(15.))
+            .font_weight(FontWeight(500.0))
+            .letter_spacing(relative(0.075))
             .text_color(t.c.ink)
             .opacity(chat_v.opacity)
             .child(effects::blot("duragon", r(13.), t.c.riddle))

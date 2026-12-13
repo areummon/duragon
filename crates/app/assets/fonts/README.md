@@ -1,11 +1,15 @@
 # Fonts
 
-`static/` holds 20 static TTFs: Newsreader and Instrument Sans, weights 400, 420, 500, 600 and 700, normal and italic.
-gpui's Linux text system never sets variable font axes, so the weights are instanced ahead of time.
-They are generated, not edited. To regenerate, copy the four `*-latin-wght-*.woff2` files from `node_modules/@fontsource-variable/{newsreader,instrument-sans}/files` (the ones the Tauri app ships) into one directory:
+`static/` holds 18 static TTFs:
+- Alegreya: weights 400, 450, 500, 600, 700, 800, normal and italic (12 files).
+- Alegreya SC: weights 400 and 500, normal (2 files).
+- Courier Prime: weights 400 and 700, normal and italic (4 files).
+
+gpui's Linux text system never sets variable font axes, so variable weights are instanced ahead of time and static woff2 faces are converted to TTF.
+They are generated, not edited. To regenerate, place the 8 `*-latin-*.woff2` files into one directory and run:
 
     nix-shell -p 'python3.withPackages (p: [p.fonttools p.brotli])' --run \
       "python3 make_fonts.py <woff2 dir> static"
 
-`make_fonts.py` expects the four `*-latin-wght-{normal,italic}.woff2` files of both families in one directory. It gives each face its own full name and PostScript name (`InstrumentSans-Medium`, `Newsreader-SemiBoldItalic`, and `W420` for the in-between weight), because CoreText and DirectWrite identify faces by them. The output is byte-identical only under nix-shell, which sets `SOURCE_DATE_EPOCH`.
-Both families are SIL OFL 1.1: see `Newsreader-OFL.txt` and `InstrumentSans-OFL.txt`.
+`make_fonts.py` gives each face its own full name and PostScript name (`Alegreya-Medium`, `Alegreya-SemiBoldItalic`, `Alegreya-W450`, `AlegreyaSC-Medium`, `CourierPrime-BoldItalic`), because CoreText and DirectWrite identify faces by them. The output is byte-identical only under nix-shell, which sets `SOURCE_DATE_EPOCH`.
+All three families are SIL OFL 1.1.

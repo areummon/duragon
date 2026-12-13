@@ -29,3 +29,5 @@ pub const THEME: Motion = m(250, Ease::Theme);
 /// Chevrons: 160ms `ease-ui`.
 pub const CHEVRON: Motion = m(160, Ease::Ui);
 pub const TOAST_LIFETIME_MS: u64 = 6000;
+/// Anchor wash, `--dur-quote` with the default `ease`.
+pub const QUOTE: Motion = m(180, Ease::Css);

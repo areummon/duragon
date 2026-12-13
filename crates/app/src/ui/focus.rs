@@ -26,27 +26,22 @@ pub fn bind(cx: &mut App) {
 
 pub const TOOLBAR_KEY_CONTEXT: &str = TOOLBAR_CONTEXT;
 
-/// `button:focus-visible` (`ui.css:49`): a 1px `riddle-line` outline 2px off the control. Shadows paint in order, so the
-/// `paper` gap goes over the wider line ring.
-fn ring(t: &Theme) -> Vec<BoxShadow> {
-    let spread = |px_: f32, color: Rgba| BoxShadow {
-        color: Hsla::from(color),
-        offset: point(px(0.), px(0.)),
-        blur_radius: px(0.),
-        spread_radius: px(px_),
-        inset: false,
-    };
-    vec![spread(3., t.c.riddle_line), spread(2., t.c.paper)]
+/// `button:focus-visible` (`ui.css:49`): a 1px `riddle-line` outline 2px off the control, which fills nothing.
+fn ring(t: &Theme) -> OutlineRing {
+    OutlineRing {
+        width: px(1.),
+        offset: px(2.),
+        color: Hsla::from(t.c.riddle_line),
+    }
 }
 
-fn inset_ring(t: &Theme) -> Vec<BoxShadow> {
-    vec![BoxShadow {
+/// `.head:focus-visible` of the Customize rows: the same outline 4px inside the row, which takes radius 11.
+fn inside_ring(t: &Theme) -> OutlineRing {
+    OutlineRing {
+        width: px(1.),
+        offset: px(-4.),
         color: Hsla::from(t.c.riddle_line),
-        offset: point(px(0.), px(0.)),
-        blur_radius: px(0.),
-        spread_radius: px(1.),
-        inset: true,
-    }]
+    }
 }
 
 fn keyboard_press(e: &ClickEvent) -> Option<MouseDownEvent> {
@@ -66,30 +61,27 @@ pub trait KeyStop: StatefulInteractiveElement + Styled + Sized {
     /// Reachable by Tab, drawn with the focus ring when keyboard focus lands on it. Enter and Space click it.
     fn button_stop(self, t: &Theme) -> Self {
         let ring = ring(t);
-        self.focusable()
-            .tab_stop(true)
-            .focus_visible(move |s| s.shadow(ring))
+        self.focusable().tab_stop(true).focus_visible(move |s| s.outline(ring))
     }
 
-    /// A transparent control on a surface that is not paper, or a row that fills its parent: an outer ring would paint
-    /// its paper gap under the control, so the line is drawn inside the edge.
-    fn button_stop_inset(self, t: &Theme) -> Self {
-        let ring = inset_ring(t);
+    /// A row whose focus ring sits inside its edge (`.head:focus-visible`): the outline 4px in, with radius 11.
+    fn button_stop_inside(self, t: &Theme) -> Self {
+        let ring = inside_ring(t);
         self.focusable()
             .tab_stop(true)
-            .focus_visible(move |s| s.shadow(ring))
+            .focus_visible(move |s| s.outline(ring).rounded(px(11.)))
     }
 
-    /// [`press`](Self::press) with the inset ring.
-    fn press_inset(
+    /// [`press`](Self::press) with the inside ring.
+    fn press_inside(
         self,
         t: &Theme,
         f: impl Fn(&MouseDownEvent, &mut Window, &mut App) + 'static,
     ) -> Self {
-        activate(self.button_stop_inset(t), false, f)
+        activate(self.button_stop_inside(t), false, f)
     }
 
-    /// Text that acts like a link (`.close:focus-visible`): a riddle-line underline in place of the ring.
+    /// Text that acts like a link (`.close:focus-visible`): a dotted riddle-line underline in place of the ring.
     fn press_text(
         self,
         t: &Theme,
@@ -99,7 +91,7 @@ pub trait KeyStop: StatefulInteractiveElement + Styled + Sized {
         activate(
             self.focusable()
                 .tab_stop(true)
-                .focus_visible(move |s| s.underline().text_decoration_color(line)),
+                .focus_visible(move |s| s.dotted_underline(line)),
             false,
             f,
         )
@@ -115,7 +107,7 @@ pub trait KeyStop: StatefulInteractiveElement + Styled + Sized {
         activate(
             self.focusable()
                 .tab_stop(true)
-                .focus_visible(move |s| s.shadow(ring).opacity(1.)),
+                .focus_visible(move |s| s.outline(ring).opacity(1.)),
             false,
             f,
         )

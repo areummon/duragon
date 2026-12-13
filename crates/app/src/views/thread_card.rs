@@ -9,7 +9,7 @@ use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 
 use crate::effects;
-use crate::motion::{presence, Enter, VisualExt};
+use crate::motion::{presence, tokens, Enter, VisualExt};
 use crate::state::chat::ink_window_ms;
 use crate::state::threads::Threads;
 use crate::state::{Layer, Modal, Models};
@@ -102,7 +102,7 @@ fn host_of(url: &str) -> String {
 }
 
 /// Renders up to 3 source links (`Sources.svelte`, spec 4.17).
-pub fn render_sources(sources: &[Source], t: &Theme) -> Option<AnyElement> {
+pub fn render_sources(sources: &[Source], t: &Theme, window: &mut Window, cx: &mut App) -> Option<AnyElement> {
     if sources.is_empty() {
         return None;
     }
@@ -124,11 +124,16 @@ pub fn render_sources(sources: &[Source], t: &Theme) -> Option<AnyElement> {
         }
         let url = src.url.clone();
         let label = host_of(&src.url);
+        let link_id = ElementId::from(SharedString::from(format!("source-{i}-{label}")));
+        let (hot, on_hover) = ui::hot(&link_id, window, cx);
+        let ink = hot.color("fg", t.c.faint, t.c.ink, tokens::UI, window, cx);
         row = row.child(
             div()
-                .id(SharedString::from(format!("source-{i}-{label}")))
+                .id(link_id)
+                .text_color(ink)
                 .cursor(crate::cursors::hand())
-                .hover(|s| s.text_color(t.c.ink).underline())
+                .on_hover(on_hover)
+                .hover(|s| s.underline())
                 .press(t, move |_, _, cx| {
                     cx.stop_propagation();
                     if url.starts_with("https://") || url.starts_with("http://") {
@@ -174,9 +179,9 @@ pub fn render_thread_menu(props: ThreadMenuProps<'_>, t: &Theme, window: &mut Wi
         .max_h(px(max_h))
         .overflow_hidden()
         .p(px(4.))
-        .rounded(px(10.))
+        .rounded(px(8.))
         .bg(t.c.paper)
-        .border_1()
+        .border(t.size.border_thickness)
         .border_color(t.c.rule)
         .shadow(ui::shadows(&t.shadow.lift))
         .flex()
@@ -449,13 +454,14 @@ impl ThreadCard {
         };
 
         if m.author == Author::You {
+            let is_margin = matches!(self.variant, ThreadVariant::Margin(_));
             let ink = render_ink_text(
                 InkTextProps {
                     id: SharedString::from(format!("thread-ink-{}-{}", self.thread_id, m.id)).into(),
                     text: &m.text,
-                    font_family: t.font.sans,
-                    font_size: 15.0,
-                    line_height: 1.55,
+                    font_family: if is_margin { t.font.serif } else { t.font.sans },
+                    font_size,
+                    line_height,
                     para_gap: 10.0,
                     color: t.c.graphite,
                     elapsed_ms: None,
@@ -488,11 +494,12 @@ impl ThreadCard {
             threads_for_ask.update(cx, |th, cx| th.reply(tid_for_ask.clone(), prompt, cx));
         }));
 
+        let msg_font = if matches!(self.variant, ThreadVariant::Margin(_)) { t.font.serif } else { t.font.voice };
         let ink_el = render_ink_text(
             InkTextProps {
                 id: SharedString::from(format!("thread-ink-{}-{}", self.thread_id, m.id)).into(),
                 text: &m.text,
-                font_family: t.font.voice,
+                font_family: msg_font,
                 font_size,
                 line_height,
                 para_gap: font_size * 0.7,
@@ -508,8 +515,11 @@ impl ThreadCard {
 
         let mid_speak = m.id.clone();
         let mtext_speak = m.text.clone();
+        let speak_id = ElementId::from(SharedString::from(format!("thread-speak-{}", m.id)));
+        let (speak_hot, on_speak_hover) = ui::hot(&speak_id, window, cx);
+        let speak_ink = speak_hot.color("fg", t.c.faint, t.c.ink, tokens::UI, window, cx);
         let speak_btn = div()
-            .id(SharedString::from(format!("thread-speak-{}", m.id)))
+            .id(speak_id)
             .flex_none()
             .size(px(20.))
             .ml(px(6.))
@@ -517,9 +527,9 @@ impl ThreadCard {
             .flex()
             .items_center()
             .justify_center()
-            .text_color(t.c.faint)
+            .text_color(speak_ink)
             .cursor(crate::cursors::hand())
-            .hover(|s| s.text_color(t.c.ink))
+            .on_hover(on_speak_hover)
             .press(t, move |_, _, cx| {
                 cx.stop_propagation();
                 if let Some(models) = cx.try_global::<Models>() {
@@ -563,7 +573,7 @@ impl ThreadCard {
             .flex_col()
             .child(div().flex().items_end().w_full().child(text_el).child(speak_btn));
 
-        if let Some(src_el) = render_sources(&m.sources, t) {
+        if let Some(src_el) = render_sources(&m.sources, t, window, cx) {
             msg_col = msg_col.child(src_el);
         }
 
@@ -615,6 +625,16 @@ impl ThreadCard {
     }
 }
 
+/// The colours of a 28px round icon button (`Thread.svelte .icon`): graphite-to-ink and a rule wash on hover, 150ms.
+/// `lit` holds the ink (a pinned pin, an open menu), `washed` the wash.
+pub(crate) fn icon_button_colors(id: &ElementId, lit: bool, washed: bool, t: &Theme, window: &mut Window, cx: &mut App) -> (Rgba, Rgba, impl Fn(&bool, &mut Window, &mut App) + 'static) {
+    let (hot, on_hover) = ui::hot(id, window, cx);
+    let fg = hot.color("fg", if lit { t.c.ink } else { t.c.faint }, t.c.ink, tokens::UI, window, cx);
+    let clear = crate::theme::with_alpha(t.c.rule, 0.0);
+    let bg = hot.color("bg", if washed { crate::theme::with_alpha(t.c.rule, 0.5) } else { clear }, crate::theme::with_alpha(t.c.rule, 0.5), tokens::UI, window, cx);
+    (fg, bg, on_hover)
+}
+
 impl Render for ThreadCard {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = theme(cx);
@@ -650,16 +670,17 @@ impl Render for ThreadCard {
 
         let note_size = f32::from(t.size.note);
         let (font_size, line_height) = match self.variant {
-            ThreadVariant::Dialog => (17.0, 1.5),
-            ThreadVariant::Card | ThreadVariant::Inline => (note_size * 1.06, 1.55),
-            ThreadVariant::Margin(_) => (16.0, 1.5),
+            ThreadVariant::Dialog => (note_size, 1.45),
+            ThreadVariant::Card | ThreadVariant::Inline => (note_size * 1.0, 1.45),
+            ThreadVariant::Margin(_) => ((note_size * 0.875).round(), 1.35),
         };
+        let body_font = if matches!(self.variant, ThreadVariant::Margin(_)) { t.font.serif } else { t.font.voice };
 
         let mut root = div()
             .id(SharedString::from(format!("thread-card-{}-{:?}", self.thread_id, self.variant)))
             .relative()
             .w_full()
-            .font_family(t.font.voice)
+            .font_family(body_font)
             .text_size(px(font_size))
             .line_height(relative(line_height))
             .text_color(t.c.riddle);
@@ -728,7 +749,7 @@ impl Render for ThreadCard {
                     .pt(px(18.))
                     .pb(px(14.))
                     .rounded(px(14.))
-                    .border_1()
+                    .border(t.size.border_thickness)
                     .border_color(t.c.rule)
                     .bg(t.c.paper);
             }
@@ -815,7 +836,7 @@ impl Render for ThreadCard {
                     InkTextProps {
                         id: SharedString::from(format!("thread-collapsed-ink-{}", m.id)).into(),
                         text: &m.text,
-                        font_family: t.font.voice,
+                        font_family: body_font,
                         font_size,
                         line_height,
                         para_gap: font_size * 0.7,
@@ -954,7 +975,7 @@ impl Render for ThreadCard {
                 .px(px(10.))
                 .py(px(2.))
                 .rounded_full()
-                .border_1()
+                .border(t.size.border_thickness)
                 .border_color(t.c.rule)
                 .font_family(t.font.sans)
                 .text_size(px(12.))
@@ -1015,8 +1036,8 @@ impl Render for ThreadCard {
             .min_w_0()
             .pb(px(6.))
             .font_family(t.font.sans)
-            .text_size(px(15.))
-            .line_height(relative(1.55))
+            .text_size(px((f32::from(t.size.note) * 0.9).round()))
+            .line_height(relative(1.45))
             .text_color(t.c.ink)
             .cursor_text()
             .on_mouse_down(
@@ -1028,14 +1049,17 @@ impl Render for ThreadCard {
             )
             .child(self.reply.clone());
 
+        let send_id = ElementId::from(SharedString::from(format!("thread-send-{}", self.thread_id)));
+        let (send_hot, on_send_hover) = ui::hot(&send_id, window, cx);
+        let send_opacity = ui::fade((send_id.clone(), "opacity"), if !has_draft { 0.25 } else if send_hot.on { 0.7 } else { 1.0 }, tokens::UI, window, cx);
         let send_btn = div()
-            .id(SharedString::from(format!("thread-send-{}", self.thread_id)))
+            .id(send_id)
             .flex_none()
             .mb(px(8.))
             .text_color(t.c.riddle)
-            .opacity(if has_draft { 1.0 } else { 0.25 })
+            .opacity(send_opacity)
             .when(has_draft, |d| {
-                d.cursor(crate::cursors::hand()).hover(|s| s.opacity(0.7)).press(
+                d.cursor(crate::cursors::hand()).on_hover(on_send_hover).press(
                     &t,
                     cx.listener(|this, _, _, cx| {
                         cx.stop_propagation();
@@ -1116,11 +1140,15 @@ impl Render for ThreadCard {
             .text_color(t.c.faint);
 
         if !matches!(self.variant, ThreadVariant::Inline) {
+            let resolve_id = ElementId::from(SharedString::from(format!("thread-resolve-{}", self.thread_id)));
+            let (resolve_hot, on_resolve_hover) = ui::hot(&resolve_id, window, cx);
+            let resolve_ink = resolve_hot.color("fg", t.c.faint, t.c.ink, tokens::UI, window, cx);
             controls = controls.child(
                 div()
-                    .id(SharedString::from(format!("thread-resolve-{}", self.thread_id)))
+                    .id(resolve_id)
+                    .text_color(resolve_ink)
                     .cursor(crate::cursors::hand())
-                    .hover(|s| s.text_color(t.c.ink))
+                    .on_hover(on_resolve_hover)
                     .press_text(
                         &t,
                         cx.listener(|this, _, _, cx| {
@@ -1132,12 +1160,16 @@ impl Render for ThreadCard {
             );
         }
 
+        let dismiss_id = ElementId::from(SharedString::from(format!("thread-dismiss-{}", self.thread_id)));
+        let (dismiss_hot, on_dismiss_hover) = ui::hot(&dismiss_id, window, cx);
+        let dismiss_ink = dismiss_hot.color("fg", t.c.faint, t.c.ink, tokens::UI, window, cx);
         controls = controls
             .child(
                 div()
-                    .id(SharedString::from(format!("thread-dismiss-{}", self.thread_id)))
+                    .id(dismiss_id)
+                    .text_color(dismiss_ink)
                     .cursor(crate::cursors::hand())
-                    .hover(|s| s.text_color(t.c.ink))
+                    .on_hover(on_dismiss_hover)
                     .press_text(
                         &t,
                         cx.listener(|this, _, _, cx| {
@@ -1149,8 +1181,8 @@ impl Render for ThreadCard {
             )
             .child(div().flex_1());
 
-        let rule_50 = Hsla::from(t.c.rule).opacity(0.5);
-        let pin_color = if thread.pinned { t.c.ink } else { t.c.faint };
+        let pin_id = ElementId::from(SharedString::from(format!("thread-pin-{}", self.thread_id)));
+        let (pin_color, pin_bg, on_pin_hover) = icon_button_colors(&pin_id, thread.pinned, false, &t, window, cx);
         let pin_turn = thread_motion::pin_turn(SharedString::from(format!("thread-pin-turn-{}", self.thread_id)), thread.pinned, window, cx);
         self.motion.pin_turn = pin_turn;
         let pin_icon = icon_with_stroke(Icon::Pin, r(14.), Stroke::W16)
@@ -1158,7 +1190,7 @@ impl Render for ThreadCard {
             .with_transformation(Transformation::rotate(radians(pin_turn)));
         controls = controls.child(
             div()
-                .id(SharedString::from(format!("thread-pin-{}", self.thread_id)))
+                .id(pin_id)
                 .size(px(28.))
                 .mr(px(-12.))
                 .rounded_full()
@@ -1167,7 +1199,8 @@ impl Render for ThreadCard {
                 .justify_center()
                 .text_color(pin_color)
                 .cursor(crate::cursors::hand())
-                .hover(|s| s.text_color(t.c.ink).bg(rule_50))
+                .bg(pin_bg)
+                .on_hover(on_pin_hover)
                 .press(
                     &t,
                     cx.listener(|this, _, _, cx| {
@@ -1181,18 +1214,21 @@ impl Render for ThreadCard {
 
         if !matches!(self.variant, ThreadVariant::Dialog) {
             let tid_full = self.thread_id.clone();
+            let full_id = ElementId::from(SharedString::from(format!("thread-full-{}", self.thread_id)));
+            let (full_fg, full_bg, on_full_hover) = icon_button_colors(&full_id, false, false, &t, window, cx);
             controls = controls.child(
                 div()
-                    .id(SharedString::from(format!("thread-full-{}", self.thread_id)))
+                    .id(full_id)
                     .size(px(28.))
                     .mr(px(-12.))
                     .rounded_full()
                     .flex()
                     .items_center()
                     .justify_center()
-                    .text_color(t.c.faint)
+                    .text_color(full_fg)
+                    .bg(full_bg)
                     .cursor(crate::cursors::hand())
-                    .hover(|s| s.text_color(t.c.ink).bg(rule_50))
+                    .on_hover(on_full_hover)
                     .press(&t, move |_, window, cx| {
                         cx.stop_propagation();
                         if let Some(models) = cx.try_global::<Models>() {
@@ -1202,14 +1238,15 @@ impl Render for ThreadCard {
                             });
                         }
                     })
-                    .child(icon_with_stroke(Icon::Maximize2, r(14.), Stroke::W16).text_color(t.c.faint)),
+                    .child(icon_with_stroke(Icon::Maximize2, r(14.), Stroke::W16).text_color(full_fg)),
             );
         }
 
-        let more_color = if self.menu_open { t.c.ink } else { t.c.faint };
+        let more_id = ElementId::from(SharedString::from(format!("thread-more-{}", self.thread_id)));
+        let (more_color, more_bg, on_more_hover) = icon_button_colors(&more_id, self.menu_open, self.menu_open, &t, window, cx);
         let mut more_wrap = div().relative().child(
             div()
-                .id(SharedString::from(format!("thread-more-{}", self.thread_id)))
+                .id(more_id)
                 .size(px(28.))
                 .mr(px(-12.))
                 .rounded_full()
@@ -1217,9 +1254,9 @@ impl Render for ThreadCard {
                 .items_center()
                 .justify_center()
                 .text_color(more_color)
-                .when(self.menu_open, |d| d.bg(rule_50))
+                .bg(more_bg)
                 .cursor(crate::cursors::hand())
-                .hover(|s| s.text_color(t.c.ink).bg(rule_50))
+                .on_hover(on_more_hover)
                 .press(
                     &t,
                     cx.listener(|this, _, _, cx| {

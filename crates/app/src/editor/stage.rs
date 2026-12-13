@@ -19,7 +19,8 @@ pub struct Stage {
 }
 
 impl Render for Stage {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        crate::theme::paint_switch(window, cx);
         let t = theme(cx);
         div().size_full().bg(t.c.paper).child(div().absolute().left(px(self.left)).top(px(0.)).w(px(self.width)).h_full().child(self.view.clone()))
     }

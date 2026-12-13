@@ -195,7 +195,10 @@ impl FrameGeometry {
     pub fn caret(&self, p: Pos) -> Option<Bounds<Pixels>> {
         let leaf = self.leaf_at_pos(p)?;
         let top = leaf.geo.position_for_index(leaf.map.to_byte(p));
-        Some(Bounds::new(point(top.x, top.y + leaf.geo.caret_pad()), size(px(1.5), leaf.geo.caret_height())))
+        Some(Bounds::new(
+            point(top.x.round(), (top.y + leaf.geo.caret_pad()).round()),
+            size(px(2.0), leaf.geo.caret_height().round()),
+        ))
     }
 
     /// The rectangles of a document range, one per visual line, across the leaves that are on screen.

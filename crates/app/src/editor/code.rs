@@ -2,10 +2,12 @@
 //! gpui-component's own highlighter uses) with their TextMate scopes folded into the seven `code-*` roles of spec 1.3.
 //!
 //! highlight.js, which the Tauri app runs, names a language by its own name or an alias (`js`, `py`) and falls back to
-//! auto-detection for an unlabeled block. Here a label resolves through `LANGUAGES`, and a block with no label or an
-//! unknown one is plain text. Auto-detection is a known deviation, and bat has no grammar for vbnet or wasm: 35 of the 37.
+//! auto-detection for an unlabeled or unknown-language block. Here a label resolves through `LANGUAGES`, and `detect` stands in
+//! for `highlightAuto` on the rest. bat has no grammar for vbnet or wasm: 35 of the 37.
+use std::collections::HashMap;
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::ops::Range;
-use std::sync::LazyLock;
+use std::sync::{LazyLock, Mutex};
 
 use gpui_kit::{FontStyle, HighlightStyle};
 use syntect::parsing::{ParseState, Scope, ScopeStack, SyntaxReference, SyntaxSet};
@@ -99,9 +101,93 @@ pub fn syntax_for(label: &str) -> Option<&'static SyntaxReference> {
         .filter(|s| s.name != "Plain Text")
 }
 
+/// Markers that vote for a language when a block names none, as highlight.js's `highlightAuto` lets each grammar's
+/// keywords vote. A marker is a literal; its weight is how little it appears in anything else. Prose scores nothing.
+const MARKERS: &[(&str, &[(&str, u32)])] = &[
+    ("rs", &[("fn ", 1), ("let mut ", 3), ("println!", 3), ("-> ", 1), ("impl ", 2), ("&self", 3), ("use std::", 3), ("pub fn ", 3), ("#[derive", 3), ("match ", 1), ("::new(", 2), ("&mut ", 2)]),
+    ("py", &[("def ", 2), ("import ", 1), ("self.", 2), ("elif ", 3), ("print(", 2), ("__init__", 3), ("None", 1), ("lambda ", 2), ("from ", 1), (":\n    ", 2), ("True", 1)]),
+    ("js", &[("function ", 2), ("const ", 2), ("=> ", 2), ("console.log", 3), ("let ", 1), ("require(", 3), ("document.", 2), ("===", 2), ("var ", 1), ("export ", 2), ("undefined", 2)]),
+    ("ts", &[("interface ", 2), (": string", 3), (": number", 3), ("export type ", 3), (" as const", 3), ("readonly ", 3), (": boolean", 3), ("<T>", 2)]),
+    ("go", &[("func ", 3), ("package ", 3), (":= ", 3), ("fmt.", 3), ("go func", 3), ("chan ", 3), ("defer ", 3)]),
+    ("java", &[("public class ", 4), ("public static void main", 5), ("System.out.", 4), ("private ", 1), ("new ", 1), ("import java.", 4), ("@Override", 3), ("extends ", 1)]),
+    ("cs", &[("using System", 5), ("namespace ", 2), ("Console.Write", 4), ("public static void", 2), ("string[] ", 3), ("var ", 1), (" async Task", 4)]),
+    ("c", &[("#include <", 5), ("int main(", 4), ("printf(", 3), ("malloc(", 3), ("->", 1), ("void ", 1), ("sizeof(", 3), ("#define ", 3), ("char *", 2)]),
+    ("cpp", &[("std::", 4), ("#include <iostream>", 4), ("cout <<", 4), ("template <", 3), ("nullptr", 3), ("namespace ", 1), ("::", 1), ("vector<", 3)]),
+    ("rb", &[("def ", 1), ("end\n", 2), ("puts ", 3), ("attr_accessor", 4), ("require '", 3), ("do |", 3), ("@", 1), ("elsif ", 3), (".each ", 2), ("unless ", 3)]),
+    ("php", &[("<?php", 6), ("$this->", 4), ("echo ", 1), ("function ", 1), ("$_", 3), ("->", 1), ("foreach (", 3), ("array(", 2)]),
+    ("lua", &[("local ", 3), ("function(", 1), ("end\n", 1), ("then\n", 3), ("require(\"", 2), ("nil", 2), ("elseif ", 4), ("ipairs(", 4)]),
+    ("swift", &[("func ", 1), ("let ", 1), ("var ", 1), ("guard ", 4), ("import UIKit", 5), ("import Foundation", 5), ("-> ", 1), ("@objc", 4), ("if let ", 4)]),
+    ("kt", &[("fun ", 4), ("val ", 3), ("println(", 2), ("data class ", 5), ("when (", 3), ("override fun", 5), ("?.", 1)]),
+    ("sql", &[("SELECT ", 4), ("FROM ", 2), ("WHERE ", 2), ("INSERT INTO ", 5), ("CREATE TABLE ", 5), ("JOIN ", 2), ("GROUP BY ", 3), ("ORDER BY ", 3), ("select ", 2), ("from ", 0), ("where ", 1), ("insert into ", 5), ("create table ", 5)]),
+    ("css", &[("{\n  ", 1), (": #", 2), ("px;", 3), ("margin", 2), ("padding", 2), ("display:", 3), ("color:", 3), ("background", 2), ("font-", 2), ("@media", 3), ("rem;", 3)]),
+    ("html", &[("</div>", 3), ("</", 1), ("<div", 2), ("<span", 2), ("class=\"", 3), ("<a href", 3), ("<!DOCTYPE", 5), ("<html", 4), ("<p>", 2), ("/>", 1)]),
+    ("yaml", &[(": \n  - ", 4), ("\n  - ", 2), ("---\n", 3), (": true", 1), (": false", 1), ("apiVersion:", 5), ("name: ", 1)]),
+    ("sh", &[("#!/bin/", 6), ("echo ", 1), ("fi\n", 3), ("then\n", 2), (" && ", 1), ("$(", 2), ("sudo ", 3), ("apt ", 3), (" | grep", 3), ("export ", 1), ("; do", 3), ("done\n", 3)]),
+    ("diff", &[("\n+++ ", 5), ("\n--- ", 5), ("@@ -", 5), ("diff --git", 6), ("\n+", 1), ("\n-", 1)]),
+];
+const DETECT_THRESHOLD: u32 = 5;
+const DETECT_WINDOW: usize = 6 * 1024;
+const DETECT_CACHE: usize = 200;
+
+
+
+/// highlight.js's `highlightAuto`, cheaply: a shebang or `<?xml` line, whole-block JSON, then the language whose markers
+/// score highest. Under a threshold the block stays plain, as it does when no grammar finds relevance. Cached by text.
+pub fn detect(code: &str) -> Option<&'static SyntaxReference> {
+    static CACHE: LazyLock<Mutex<HashMap<u64, Option<&'static SyntaxReference>>>> = LazyLock::new(Default::default);
+    let key = {
+        let mut h = DefaultHasher::new();
+        code.hash(&mut h);
+        h.finish()
+    };
+    let mut cache = CACHE.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(found) = cache.get(&key) {
+        return *found;
+    }
+    let found = detect_syntax(code);
+    if cache.len() >= DETECT_CACHE {
+        cache.clear();
+    }
+    cache.insert(key, found);
+    found
+}
+
+fn detect_syntax(code: &str) -> Option<&'static SyntaxReference> {
+    let code = code.trim_start();
+    if code.is_empty() {
+        return None;
+    }
+    if let Some(first) = SYNTAXES.find_syntax_by_first_line(code.lines().next().unwrap_or("")) {
+        if first.name != "Plain Text" {
+            return Some(first);
+        }
+    }
+    if matches!(code.as_bytes()[0], b'{' | b'[') && serde_json::from_str::<serde_json::Value>(code).is_ok() {
+        return SYNTAXES.find_syntax_by_token("json");
+    }
+    let mut end = code.len().min(DETECT_WINDOW);
+    while !code.is_char_boundary(end) {
+        end -= 1;
+    }
+    let window = &code[..end];
+    MARKERS
+        .iter()
+        .map(|(token, markers)| (*token, markers.iter().filter(|(m, _)| window.contains(m)).map(|(_, w)| w).sum::<u32>()))
+        .filter(|(_, score)| *score >= DETECT_THRESHOLD)
+        .max_by_key(|(_, score)| *score)
+        .and_then(|(token, _)| SYNTAXES.find_syntax_by_token(token))
+        .filter(|s| s.name != "Plain Text")
+}
+
+/// Whether a label is one highlight.js has registered, so the block is highlighted as that language or, for `plaintext`, as none.
+fn names_a_language(label: Option<&str>) -> bool {
+    let label = label.map(|l| l.trim().to_ascii_lowercase()).unwrap_or_default();
+    LANGUAGES.iter().any(|(name, aliases, _)| *name == label || aliases.contains(&label.as_str()))
+}
+
 /// The coloured spans of `code`: ordered, non-overlapping, with plain stretches left out.
 pub fn highlight(label: Option<&str>, code: &str) -> Vec<(Range<usize>, Role)> {
-    let Some(syntax) = label.and_then(syntax_for) else {
+    let Some(syntax) = label.and_then(syntax_for).or_else(|| (!names_a_language(label)).then(|| detect(code)).flatten()) else {
         return Vec::new();
     };
     let mut parser = ParseState::new(syntax);
@@ -243,7 +329,27 @@ mod tests {
     }
 
     #[test]
-    fn an_unlabeled_block_is_plain() {
-        assert!(highlight(None, "fn main() {}").is_empty());
+    fn an_unlabeled_block_is_detected_and_prose_stays_plain() {
+        let spans = highlight(None, "fn main() { let mut x = 42; println!(\"{}\", x); }");
+        assert!(spans.iter().any(|(_, r)| *r == Role::Keyword), "{spans:?}");
+        assert!(highlight(Some("nope"), "def f(self):\n    print(1)\n").iter().any(|(_, r)| *r == Role::Keyword), "an unknown label is auto-detected");
+        assert!(highlight(None, "the quick brown fox jumps over the lazy dog").is_empty());
+        assert!(highlight(Some("plaintext"), "fn main() { let mut x = 42; println!(\"{}\", x); }").is_empty());
+        assert!(highlight(None, "").is_empty());
+    }
+
+    #[test]
+    fn detection_picks_the_language_of_common_snippets() {
+        for (code, want) in [
+            ("#!/bin/sh\necho hi\n", "Bourne Again Shell (bash)"),
+            ("{\"a\": [1, 2]}", "JSON"),
+            ("def f(self):\n    print(1)\n", "Python"),
+            ("package main\nfunc main() {\n    fmt.Println(1)\n}", "Go"),
+            ("SELECT id FROM t WHERE a = 1 ORDER BY id", "SQL"),
+            ("<?xml version=\"1.0\"?><a/>", "XML"),
+            ("console.log(1);\nconst a = () => 2;", "JavaScript"),
+        ] {
+            assert_eq!(detect(code).map(|s| s.name.as_str()), Some(want), "{code}");
+        }
     }
 }

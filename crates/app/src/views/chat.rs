@@ -63,7 +63,7 @@ impl ChatPanel {
         let models = Models::get(cx).clone();
         let composer = cx.new(ChatComposer::new);
         let composer_focus = composer.read(cx).input.read(cx).focus_handle();
-        let summary = cx.new(|cx| TextField::new(cx).multi_line(EnterKey::Newline).max_len(SUMMARY_MAX_CHARS));
+        let summary = cx.new(|cx| TextField::new(cx).multi_line(EnterKey::Newline).rows(6).max_len(SUMMARY_MAX_CHARS));
         cx.subscribe_in(&summary, window, |this, _, event, _, cx| match event {
             TextFieldEvent::Focus => {
                 this.summary_base = Self::stored_summary(cx);
@@ -275,6 +275,12 @@ impl ChatPanel {
     }
 }
 
+/// A chat panel control's ink: `rest` to ink on hover, 150ms (`ChatPanel.svelte .t`, `.i`).
+fn hot_ink(id: ElementId, rest: Rgba, t: &crate::theme::Theme, window: &mut Window, cx: &mut App) -> (Rgba, impl Fn(&bool, &mut Window, &mut App) + 'static) {
+    let (hot, on_hover) = crate::ui::hot(&id, window, cx);
+    (hot.color("fg", rest, t.c.ink, tokens::UI, window, cx), on_hover)
+}
+
 impl Render for ChatPanel {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = theme(cx);
@@ -372,6 +378,8 @@ impl Render for ChatPanel {
 
         if !messages.is_empty() {
             let mind_for_copy = mind_name.clone();
+            let (copy_ink, on_copy_hover) = hot_ink(TestId::ChatCopy.element_id(), if copied { t.c.ink } else { t.c.faint }, &t, window, cx);
+            let (clear_ink, on_clear_hover) = hot_ink(TestId::ChatClear.element_id(), t.c.faint, &t, window, cx);
             tools = tools
                 .child(
                     div()
@@ -380,8 +388,8 @@ impl Render for ChatPanel {
                         .py(px(4.))
                         .text_size(px(13.))
                         .line_height(relative(1.2))
-                        .text_color(if copied { t.c.ink } else { t.c.faint })
-                        .hover(|s| s.text_color(t.c.ink))
+                        .text_color(copy_ink)
+                        .on_hover(on_copy_hover)
                         .cursor(crate::cursors::hand())
                         .button_stop(&t)
                         .on_click(cx.listener(move |this, _, _, cx| {
@@ -396,8 +404,8 @@ impl Render for ChatPanel {
                         .py(px(4.))
                         .text_size(px(13.))
                         .line_height(relative(1.2))
-                        .text_color(t.c.faint)
-                        .hover(|s| s.text_color(t.c.ink))
+                        .text_color(clear_ink)
+                        .on_hover(on_clear_hover)
                         .cursor(crate::cursors::hand())
                         .button_stop(&t)
                         .on_click(cx.listener(|this, _, window, cx| {
@@ -408,7 +416,8 @@ impl Render for ChatPanel {
         }
 
         let pin_chat = active_chat.clone();
-        let pin_color = if pinned { t.c.ink } else { t.c.faint };
+        let (pin_color, on_pin_hover) = hot_ink(TestId::ChatPin.element_id(), if pinned { t.c.ink } else { t.c.faint }, &t, window, cx);
+        let (close_ink, on_close_hover) = hot_ink(TestId::ChatClose.element_id(), t.c.faint, &t, window, cx);
         tools = tools
             .child(
                 div()
@@ -418,7 +427,7 @@ impl Render for ChatPanel {
                     .items_center()
                     .justify_center()
                     .text_color(pin_color)
-                    .hover(|s| s.text_color(t.c.ink))
+                    .on_hover(on_pin_hover)
                     .cursor(crate::cursors::hand())
                     .button_stop(&t)
                     .on_click(move |_, _, cx| {
@@ -435,12 +444,12 @@ impl Render for ChatPanel {
                     .flex()
                     .items_center()
                     .justify_center()
-                    .text_color(t.c.faint)
-                    .hover(|s| s.text_color(t.c.ink))
+                    .text_color(close_ink)
+                    .on_hover(on_close_hover)
                     .cursor(crate::cursors::hand())
                     .button_stop(&t)
                     .on_click(|_, window, cx| Self::close(window, cx))
-                    .child(icon_with_stroke(Icon::X, r(17.), Stroke::W15).text_color(t.c.faint)),
+                    .child(icon_with_stroke(Icon::X, r(17.), Stroke::W15).text_color(close_ink)),
             );
 
         let header = div()
@@ -500,6 +509,7 @@ impl Render for ChatPanel {
         if !summary.is_empty() || summary_focused {
             let mut earlier = div().flex().flex_col().gap(px(8.)).mb(px(-6.));
             let chev_rot = if self.summary_open { std::f32::consts::FRAC_PI_2 } else { 0.0 };
+            let (earlier_ink, on_earlier_hover) = hot_ink("chat-earlier-toggle".into(), if self.summary_open { t.c.ink } else { t.c.faint }, &t, window, cx);
             earlier = earlier.child(
                 div()
                     .id("chat-earlier-toggle")
@@ -509,8 +519,8 @@ impl Render for ChatPanel {
                     .gap(px(6.))
                     .text_size(px(13.))
                     .line_height(relative(1.3))
-                    .text_color(if self.summary_open { t.c.ink } else { t.c.faint })
-                    .hover(|s| s.text_color(t.c.ink))
+                    .text_color(earlier_ink)
+                    .on_hover(on_earlier_hover)
                     .cursor(crate::cursors::hand())
                     .button_stop(&t)
                     .on_click(cx.listener(|this, _, _, cx| {
@@ -571,6 +581,9 @@ impl Render for ChatPanel {
             let mut chips_col = div().flex().flex_col().items_start().gap(px(8.)).mt(px(-8.));
             for (ci, chip) in CHIPS.iter().enumerate() {
                 let chip_text = (*chip).to_string();
+                let (chip_hot, on_chip_hover) = crate::ui::hot(&TestId::ChatChip(ci).element_id(), window, cx);
+                let chip_ink = chip_hot.color("fg", t.c.graphite, t.c.ink, tokens::UI, window, cx);
+                let chip_bg = chip_hot.color("bg", crate::theme::with_alpha(t.c.riddle_wash, 0.0), t.c.riddle_wash, tokens::UI, window, cx);
                 chips_col = chips_col.child(
                     div()
                         .test_id(TestId::ChatChip(ci))
@@ -581,8 +594,9 @@ impl Render for ChatPanel {
                         .border_color(t.c.rule)
                         .text_size(px(13.5))
                         .line_height(relative(1.3))
-                        .text_color(t.c.graphite)
-                        .hover(|s| s.text_color(t.c.ink).bg(t.c.riddle_wash))
+                        .text_color(chip_ink)
+                        .bg(chip_bg)
+                        .on_hover(on_chip_hover)
                         .cursor(crate::cursors::hand())
                         .button_stop(&t)
                         .on_click(cx.listener(move |this, _, window, cx| {

@@ -6,7 +6,7 @@ use duragon_core::model::{NoteMetaPatch, ReadingMode, Riddler};
 use gpui_kit::*;
 
 use crate::effects::blot::blot;
-use crate::motion::tokens;
+use crate::motion::{self, tokens};
 use crate::state::{CustomizePage, ExportFormat, Layer, MindTarget, Modal, Models};
 use crate::theme::{theme, Theme, ThemeState};
 use crate::ui::{self, icon_with_stroke, r, Icon, KeyStop, Stroke};
@@ -21,6 +21,7 @@ pub enum HeaderMenu {
 
 pub struct NoteHeaderRow {
     open_menu: Option<HeaderMenu>,
+    reflow: motion::Reflow,
 }
 
 struct ItemBtnSpec {
@@ -39,7 +40,7 @@ impl NoteHeaderRow {
         cx.observe(&models.layout, |_, _, cx| cx.notify()).detach();
         cx.observe(&models.settings, |_, _, cx| cx.notify()).detach();
         cx.observe_global::<ThemeState>(|_, cx| cx.notify()).detach();
-        Self { open_menu: None }
+        Self { open_menu: None, reflow: motion::Reflow::default() }
     }
 
     pub fn open_menu(&self) -> Option<HeaderMenu> {
@@ -103,6 +104,7 @@ impl NoteHeaderRow {
             .h(px(30.))
             .rounded(px(6.))
             .bg(bg)
+            .font_family(t.font.serif)
             .text_size(px(14.))
             .line_height(relative(1.0))
             .text_color(fg)
@@ -117,9 +119,9 @@ impl NoteHeaderRow {
             );
 
         btn = if spec.icon_only {
-            btn.w(px(30.)).justify_center()
+            btn.w(px(28.)).justify_center()
         } else {
-            btn.px(px(6.)).gap(px(spec.gap_px))
+            btn.px(px(5.)).gap(px(spec.gap_px))
         };
 
         btn.children(children)
@@ -449,13 +451,14 @@ impl NoteHeaderRow {
         let card = keys
             .wrap(div().id("header-export-card"))
             .bg(t.c.paper)
-            .border_1()
+            .border(t.size.border_thickness)
             .border_color(t.c.rule)
             .shadow(ui::shadows(&t.shadow.lift))
             .w(r(150.))
             .overflow_hidden()
             .p(r(4.))
-            .rounded(r(10.))
+            .rounded(r(8.))
+            .font_family(t.font.serif)
             .text_size(r(14.))
             .line_height(relative(1.3))
             .text_color(t.c.ink)
@@ -571,11 +574,11 @@ impl Render for NoteHeaderRow {
         // 4. Voice switch
         let voice_on = note.voice_on;
         let voice_btn = self.render_item_button(
-            ItemBtnSpec { test_id: TestId::HeaderVoice, expanded: false, icon_only: false, gap_px: 7.0 },
+            ItemBtnSpec { test_id: TestId::HeaderVoice, expanded: false, icon_only: false, gap_px: 5.0 },
             vec![
-                icon_with_stroke(Icon::Volume2, r(15.), Stroke::W15).text_color(t.c.graphite).into_any_element(),
+                icon_with_stroke(Icon::Volume2, r(14.), Stroke::W15).text_color(t.c.graphite).into_any_element(),
                 div().whitespace_nowrap().child("Voice").into_any_element(),
-                div().ml(px(2.)).child(ui::toggle("header-voice-toggle", voice_on, window, cx)).into_any_element(),
+                div().ml(px(1.)).child(ui::toggle("header-voice-toggle", voice_on, window, cx)).into_any_element(),
             ],
             move |_, _, cx| {
                 let patch = NoteMetaPatch { voice_on: Some(!voice_on), ..Default::default() };
@@ -589,11 +592,11 @@ impl Render for NoteHeaderRow {
         // 5. Web switch
         let web_on = note.web_on;
         let web_btn = self.render_item_button(
-            ItemBtnSpec { test_id: TestId::HeaderWeb, expanded: false, icon_only: false, gap_px: 7.0 },
+            ItemBtnSpec { test_id: TestId::HeaderWeb, expanded: false, icon_only: false, gap_px: 5.0 },
             vec![
-                icon_with_stroke(Icon::Globe, r(15.), Stroke::W15).text_color(t.c.graphite).into_any_element(),
+                icon_with_stroke(Icon::Globe, r(14.), Stroke::W15).text_color(t.c.graphite).into_any_element(),
                 div().whitespace_nowrap().child("Web").into_any_element(),
-                div().ml(px(2.)).child(ui::toggle("header-web-toggle", web_on, window, cx)).into_any_element(),
+                div().ml(px(1.)).child(ui::toggle("header-web-toggle", web_on, window, cx)).into_any_element(),
             ],
             move |_, _, cx| {
                 let patch = NoteMetaPatch { web_on: Some(!web_on), ..Default::default() };
@@ -661,19 +664,24 @@ impl Render for NoteHeaderRow {
             .items_center()
             .gap(px(2.))
             .min_h(px(30.))
-            .border_1()
+            .border(t.size.border_thickness)
             .border_color(border_col)
             .bg(bg_col)
+            .font_family(t.font.serif)
             .text_size(px(14.))
             .line_height(relative(1.0))
             .text_color(t.c.graphite)
-            .child(mind_slot);
+            .child(self.reflow.item("header-reflow-mind", false, mind_slot));
 
         if let Some(tell) = tell_el {
-            row = row.child(tell);
+            row = row.child(self.reflow.item("header-reflow-tell", false, tell));
         }
 
-        row = row.child(mode_slot).child(voice_btn).child(web_btn).child(end_group);
+        row = row
+            .child(self.reflow.item("header-reflow-mode", false, mode_slot))
+            .child(self.reflow.item("header-reflow-voice", false, voice_btn))
+            .child(self.reflow.item("header-reflow-web", false, web_btn))
+            .child(self.reflow.item("header-reflow-end", true, end_group));
 
         if scrolled {
             let pill_w = (page_w + 36.0).min((vw - 32.0).max(280.0));
@@ -682,6 +690,6 @@ impl Render for NoteHeaderRow {
             row = row.mx(px(-6.)).rounded_full();
         }
 
-        row.into_any_element()
+        self.reflow.row(row).into_any_element()
     }
 }

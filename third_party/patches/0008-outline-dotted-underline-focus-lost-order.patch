@@ -1,0 +1,175 @@
+diff -ruN a/gpui-pre/src/styled.rs b/gpui-pre/src/styled.rs
+--- a/gpui-pre/src/styled.rs	2026-12-08 23:33:17.695133756 -0600
++++ b/gpui-pre/src/styled.rs	2026-12-08 23:33:19.249036519 -0600
+@@ -1,4 +1,5 @@
+ use crate::{
++    OutlineRing,
+     self as gpui, AbsoluteLength, AlignContent, AlignItems, AlignSelf, BorderStyle, CursorStyle,
+     DefiniteLength, Display, Fill, FlexDirection, FlexWrap, Font, FontFeatures, FontStyle,
+     FontWeight, GridPlacement, GridTemplate, GridTemplateMinSize, Hsla, JustifyContent, Length,
+@@ -33,6 +34,18 @@
+     gpui_macros::border_style_methods!();
+     gpui_macros::box_shadow_style_methods!();
+ 
++    /// Draws a ring around the element without filling it or taking layout space.
++    fn outline(mut self, outline: OutlineRing) -> Self {
++        self.style().outline = Some(outline);
++        self
++    }
++
++    /// Draws a dotted line under a one-line label's text.
++    fn dotted_underline(mut self, color: impl Into<Hsla>) -> Self {
++        self.style().dotted_underline = Some(color.into());
++        self
++    }
++
+     /// Sets the display type of the element to `block`.
+     /// [Docs](https://tailwindcss.com/docs/display)
+     fn block(mut self) -> Self {
+diff -ruN a/gpui-pre/src/style.rs b/gpui-pre/src/style.rs
+--- a/gpui-pre/src/style.rs	2026-12-08 23:33:17.761367038 -0600
++++ b/gpui-pre/src/style.rs	2026-12-08 23:33:19.284340834 -0600
+@@ -9,7 +9,7 @@
+     CornersRefinement, CursorStyle, DefiniteLength, DevicePixels, Edges, EdgesRefinement, Font,
+     FontFallbacks, FontFeatures, FontStyle, FontWeight, GridLocation, Hsla, Length, Pixels, Point,
+     PointRefinement, Rgba, SharedString, Size, SizeRefinement, Styled, TextRun, Window, black, phi,
+-    point, px, quad, rems, size,
++    fill, point, px, quad, rems, size,
+ };
+ use collections::HashSet;
+ use refineable::Refineable;
+@@ -291,6 +291,12 @@
+     /// Box shadow of the element
+     pub box_shadow: Vec<BoxShadow>,
+ 
++    /// A CSS-style outline: a ring drawn outside the border box that takes no layout space and fills nothing.
++    pub outline: Option<OutlineRing>,
++
++    /// A dotted line along the element's baseline edge, like `text-decoration: underline dotted` on a one-line label.
++    pub dotted_underline: Option<Hsla>,
++
+     /// The text style of this element
+     #[refineable]
+     pub text: TextStyleRefinement,
+@@ -344,6 +350,17 @@
+     Hidden,
+ }
+ 
++/// A ring around an element, like CSS `outline` with `outline-offset`.
++#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
++pub struct OutlineRing {
++    /// Ring thickness.
++    pub width: Pixels,
++    /// Gap between the border box and the ring. Negative draws the ring inside.
++    pub offset: Pixels,
++    /// Ring color.
++    pub color: Hsla,
++}
++
+ /// The possible values of the box-shadow property
+ #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+ pub struct BoxShadow {
+@@ -768,6 +785,45 @@
+             ));
+         }
+ 
++        if let Some(color) = self.dotted_underline {
++            let y = bounds.bottom() - px(2.);
++            let mut x = bounds.left();
++            while x < bounds.right() {
++                window.paint_quad(fill(
++                    Bounds {
++                        origin: point(x, y),
++                        size: size(px(1.).min(bounds.right() - x), px(1.)),
++                    },
++                    color,
++                ));
++                x += px(2.);
++            }
++        }
++
++        if let Some(o) = self.outline {
++            let grow = o.offset + o.width;
++            let ring = Bounds {
++                origin: bounds.origin - point(grow, grow),
++                size: bounds.size + size(grow * 2., grow * 2.),
++            };
++            let radii = Corners {
++                top_left: (corner_radii.top_left + grow).max(px(0.)),
++                top_right: (corner_radii.top_right + grow).max(px(0.)),
++                bottom_right: (corner_radii.bottom_right + grow).max(px(0.)),
++                bottom_left: (corner_radii.bottom_left + grow).max(px(0.)),
++            };
++            let mut transparent = o.color;
++            transparent.a = 0.;
++            window.paint_quad(quad(
++                ring,
++                radii,
++                transparent,
++                Edges::all(o.width),
++                o.color,
++                BorderStyle::default(),
++            ));
++        }
++
+         #[cfg(debug_assertions)]
+         if self.debug_below {
+             cx.remove_global::<DebugBelow>();
+@@ -819,6 +875,8 @@
+             border_style: BorderStyle::default(),
+             corner_radii: Corners::default(),
+             box_shadow: Default::default(),
++            outline: None,
++            dotted_underline: None,
+             text: TextStyleRefinement::default(),
+             mouse_cursor: None,
+             opacity: None,
+diff -ruN a/gpui-pre/src/window.rs b/gpui-pre/src/window.rs
+--- a/gpui-pre/src/window.rs	2026-12-08 23:33:17.698772336 -0600
++++ b/gpui-pre/src/window.rs	2026-12-08 23:33:19.276036857 -0600
+@@ -3979,18 +3979,8 @@
+         if previous_focus_path != current_focus_path
+             || previous_window_active != current_window_active
+         {
+-            if !previous_focus_path.is_empty() && current_focus_path.is_empty() {
+-                self.focus_lost_path = previous_focus_path.clone();
+-                self.focus_lost_listeners
+-                    .clone()
+-                    .retain(|listener| listener(self, cx));
+-                self.focus_lost_path = SmallVec::new();
+-                // The focus-lost fallback (e.g. a workspace refocusing itself) may target
+-                // an element that isn't part of the element tree, in which case scheduling
+-                // a redraw below would dispatch focus-lost again, looping forever. Only
+-                // track focus movement caused by the focus listeners.
+-                focus_before_listeners = self.focus;
+-            }
++            let focus_lost = !previous_focus_path.is_empty() && current_focus_path.is_empty();
++            let lost_path = focus_lost.then(|| previous_focus_path.clone());
+ 
+             let event = WindowFocusEvent {
+                 previous_focus_path: if previous_window_active {
+@@ -4007,6 +3997,24 @@
+             self.focus_listeners
+                 .clone()
+                 .retain(|listener| listener(&event, self, cx));
++
++            // Focus listeners (an open menu taking back the item that unmounted) answer a lost
++            // focus first, so the fallback only runs for focus nobody claimed.
++            if let Some(path) = lost_path {
++                let claimed = self.focus != focus_before_listeners;
++                self.focus_lost_path = path;
++                self.focus_lost_listeners
++                    .clone()
++                    .retain(|listener| listener(self, cx));
++                self.focus_lost_path = SmallVec::new();
++                // The focus-lost fallback (e.g. a workspace refocusing itself) may target
++                // an element that isn't part of the element tree, in which case scheduling
++                // a redraw below would dispatch focus-lost again, looping forever. Only
++                // track focus movement caused by the focus listeners.
++                if !claimed {
++                    focus_before_listeners = self.focus;
++                }
++            }
+         }
+ 
+         debug_assert!(self.rendered_entity_stack.is_empty());

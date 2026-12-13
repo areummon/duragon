@@ -563,24 +563,24 @@ fn render_voice_row(
     t: &Theme,
     window: &mut Window,
     cx: &mut Context<CustomizeDialog>,
-) -> Div {
+) -> Stateful<Div> {
     let open = picker == Some(which);
-    let trigger = ui::select_trigger(id, value.to_string(), open, window, cx).w(r(220.)).press(
+    let trigger = ui::select_trigger(id, value.to_string(), open, window, cx).w(r(220.));
+    let mut control = div().relative().flex_none().child(trigger);
+    if open {
+        control = control.child(render_voice_picker(which, options, current, query, picked, scroll, t, window, cx));
+    }
+    let mut row = div().id(SharedString::from(format!("{id}-row"))).flex().items_center().justify_between().gap(r(12.)).min_h(r(60.)).px(r(16.)).py(r(10.));
+    if which == OpenJobPicker::Listen {
+        row = row.border_t_1().border_color(t.c.rule);
+    }
+    row.press_inside(
         t,
         cx.listener(move |this, _, window, cx| {
             cx.stop_propagation();
             this.toggle_job_picker(which, window, cx);
         }),
-    );
-    let mut control = div().relative().flex_none().child(trigger);
-    if open {
-        control = control.child(render_voice_picker(which, options, current, query, picked, scroll, t, window, cx));
-    }
-    let mut row = div().flex().items_center().justify_between().gap(r(12.)).min_h(r(60.)).px(r(16.)).py(r(10.));
-    if which == OpenJobPicker::Listen {
-        row = row.border_t_1().border_color(t.c.rule);
-    }
-    row
+    )
         .child(
             div()
                 .flex_1()

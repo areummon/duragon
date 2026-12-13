@@ -1,8 +1,8 @@
 //! The theme as typed data every view reads: the palette (spec 1.2), the roles (1.3) and the colours derived from
 //! them (1.4), light and dark. `Theme::resolve` is pure. `theme(cx)` is the one accessor.
 //!
-//! The theme-switch cross-fade (spec 1.1) lands with G1 and P3. The seam for it is `ThemeState::fading_from`: the
-//! theme a switch came from, kept until the fade ends.
+//! A light/dark switch is master's `showTheme` (settings.svelte.ts): the first frame that paints the new theme snaps
+//! transitions (`data-switching`), and the window cross-fades from a picture of the old frame (`views::workspace`).
 mod color;
 pub mod kit;
 mod palette;
@@ -11,7 +11,7 @@ use std::sync::Arc;
 
 use duragon_core::model::{Appearance, InkColour, Lettering, Settings, TextSize};
 pub use duragon_editor::schema::TextColor;
-use gpui_kit::{App, Global, Pixels, Rgba, px};
+use gpui_kit::{App, Global, Pixels, Rgba, Window, px};
 
 pub use color::{channels, mix, over, to_hex, with_alpha};
 use color::{fade, TRANSPARENT};
@@ -117,6 +117,7 @@ pub struct Shadows {
 pub struct Fonts {
     pub sans: &'static str,
     pub serif: &'static str,
+    pub small_caps: &'static str,
     /// The assistant's voice: serif, or sans when the lettering is the notes'.
     pub voice: &'static str,
     pub mono: &'static str,
@@ -131,6 +132,7 @@ pub struct Sizes {
     pub page_max: Pixels,
     pub top_bar: Pixels,
     pub sidebar: Pixels,
+    pub border_thickness: Pixels,
 }
 
 #[derive(Clone, PartialEq, Debug)]
@@ -142,7 +144,7 @@ pub struct Theme {
     pub size: Sizes,
     pub shadow: Shadows,
     pub reduced_motion: bool,
-    /// True while a theme switch repaints, so motion helpers snap (spec 1.1). Set by the cross-fade.
+    /// True from a light/dark switch until the frame after the one that first paints it, so transitions snap.
     pub switching: bool,
 }
 
@@ -190,7 +192,7 @@ impl Theme {
             blue: pick(BLUE_600, BLUE_400),
             purple: pick(PURPLE_600, PURPLE_400),
         };
-        let base_riddle = pick(SAND_900, INK_1000);
+        let base_riddle = pick(LIGHT_INK, DARK_INK);
         // The ink choice replaces `riddle` (and `riddle-ink`) with the matching text role.
         let riddle = match i.ink {
             InkColour::Ink => base_riddle,
@@ -202,16 +204,16 @@ impl Theme {
             InkColour::Orange => text.orange,
         };
         let c = Colors {
-            paper: pick(SAND_50, INK_100),
-            shelf: pick(SAND_100, INK_50),
-            code: pick(SAND_200, INK_50),
-            ink: pick(SAND_1000, INK_900),
-            graphite: pick(SAND_800, INK_800),
-            faint: pick(SAND_600, INK_600),
-            rule: pick(SAND_300, INK_300),
+            paper: pick(LIGHT_PAPER, DARK_PAPER),
+            shelf: pick(LIGHT_SHELF, DARK_SHELF),
+            code: pick(LIGHT_CODE, DARK_CODE),
+            ink: pick(LIGHT_INK, DARK_INK),
+            graphite: pick(LIGHT_GRAPHITE, DARK_GRAPHITE),
+            faint: pick(LIGHT_FAINT, DARK_FAINT),
+            rule: pick(LIGHT_RULE, DARK_RULE),
             riddle,
-            riddle_wash: pick(SAND_1000_A14, INK_900_A20),
-            riddle_line: pick(SAND_1000_A82, INK_900_A87),
+            riddle_wash: pick(BLACK_A14, DARK_INK_A20),
+            riddle_line: pick(BLACK_A82, DARK_INK_A87),
             bulb: pick(GOLD_600, GOLD_400),
             veil: pick(SAND_1000_A51, BLACK_A115),
             veil_soft: pick(SAND_1000_A31, BLACK_A77),
@@ -251,20 +253,22 @@ impl Theme {
             font: Fonts {
                 sans: fonts::SANS,
                 serif: fonts::SERIF,
+                small_caps: fonts::SMALL_CAPS,
                 voice: if i.lettering == Lettering::Notes { fonts::SANS } else { fonts::SERIF },
                 mono: fonts::mono(),
             },
             size: Sizes {
                 note: px(match i.text_size {
-                    TextSize::Small => 15.0,
-                    TextSize::Default => 16.0,
-                    TextSize::Large => 18.0,
+                    TextSize::Small => 17.0,
+                    TextSize::Default => 19.0,
+                    TextSize::Large => 21.5,
                 }),
-                page_default: px(690.0),
+                page_default: px(680.0),
                 page_min: px(520.0),
                 page_max: px(1100.0),
                 top_bar: px(72.0),
                 sidebar: px(288.0),
+                border_thickness: px(1.5),
             },
             shadow,
             reduced_motion,
@@ -303,14 +307,15 @@ impl Derived {
     }
 }
 
-/// The current theme, and the one a switch came from while it fades.
+/// The current theme.
 pub struct ThemeState {
     current: Arc<Theme>,
-    fading_from: Option<Arc<Theme>>,
     inputs: ThemeInputs,
     reduced_motion: bool,
-    /// Bumped by every switch, so a switch's end timer ignores a switch that came after it.
+    /// Bumped by every light/dark switch, so ending one ignores a switch that came after it.
     generation: u64,
+    /// The last switch a root view has painted.
+    painted: std::cell::Cell<u64>,
 }
 
 impl Global for ThemeState {}
@@ -320,13 +325,13 @@ impl ThemeState {
         &self.current
     }
 
-    /// The theme a switch came from, until its cross-fade ends. The cross-fade (G1m) reads it.
-    pub fn fading_from(&self) -> Option<&Arc<Theme>> {
-        self.fading_from.as_ref()
-    }
-
     pub fn inputs(&self) -> ThemeInputs {
         self.inputs
+    }
+
+    /// Counts light/dark switches.
+    pub fn generation(&self) -> u64 {
+        self.generation
     }
 }
 
@@ -388,10 +393,10 @@ pub(crate) fn install_with_reduced_override(cx: &mut App, inputs: ThemeInputs, f
     let reduced_motion = cx.reduce_motion();
     cx.set_global(ThemeState {
         current: Arc::new(Theme::resolve(&inputs, reduced_motion)),
-        fading_from: None,
         inputs,
         reduced_motion,
         generation: 0,
+        painted: std::cell::Cell::new(0),
     });
     kit::project(cx);
 }
@@ -401,8 +406,8 @@ pub fn system_dark(cx: &App) -> bool {
     matches!(cx.window_appearance(), Dark | VibrantDark)
 }
 
-/// Resolves the theme for `change(inputs)` and installs it if it differs. A switch sets `switching` and keeps the old
-/// theme in `fading_from` until [`SWITCH_MS`] have passed.
+/// Resolves the theme for `change(inputs)` and installs it if it differs. Only a change between light and dark is a
+/// switch: ink, lettering and text size restyle in place, as in master.
 pub fn update_inputs(cx: &mut App, change: impl FnOnce(&mut ThemeInputs)) {
     let reduced = sync_reduced_motion(cx);
     let state = cx.global::<ThemeState>();
@@ -417,28 +422,39 @@ pub fn update_inputs(cx: &mut App, change: impl FnOnce(&mut ThemeInputs)) {
     if (Theme { switching: false, ..(*state.current).clone() }) == next {
         return;
     }
-    next.switching = true;
-    state.fading_from = Some(std::mem::replace(&mut state.current, Arc::new(next)));
-    state.generation += 1;
-    let generation = state.generation;
+    if next.dark != state.current.dark {
+        state.generation += 1;
+        next.switching = true;
+    } else {
+        next.switching = state.current.switching;
+    }
+    state.current = Arc::new(next);
     kit::project(cx);
-    let ms = if reduced { 0 } else { SWITCH_MS };
-    cx.spawn(async move |cx| {
-        cx.background_executor().timer(std::time::Duration::from_millis(ms)).await;
-        cx.update(|cx| end_switch(generation, cx));
-    })
-    .detach();
 }
 
-/// How long a switch keeps `switching` set: the cross-fade of spec 1.1.
+/// How long the cross-fade of a light/dark switch runs (`--dur-theme`).
 pub const SWITCH_MS: u64 = 250;
+
+/// A window's root view calls this as it renders. It returns true on the first frame that paints a light/dark switch,
+/// while the window still holds the old frame, and ends the switch on the frame after it.
+pub fn paint_switch(window: &mut Window, cx: &App) -> bool {
+    let Some(state) = cx.try_global::<ThemeState>() else {
+        return false;
+    };
+    if !state.current.switching || state.painted.get() == state.generation {
+        return false;
+    }
+    let generation = state.generation;
+    state.painted.set(generation);
+    window.on_next_frame(move |_, cx| end_switch(generation, cx));
+    true
+}
 
 fn end_switch(generation: u64, cx: &mut App) {
     let state = cx.global_mut::<ThemeState>();
     if state.generation != generation {
         return;
     }
-    state.fading_from = None;
     state.current = Arc::new(Theme { switching: false, ..(*state.current).clone() });
 }
 
@@ -463,10 +479,10 @@ mod tests {
             assert_eq!(to_hex(f(&l)), light, "{name} light");
             assert_eq!(to_hex(f(&d)), dark, "{name} dark");
         };
-        exact("close hover border", &|t| t.mix.close_hover_border, "#b7b5af", "#575653");
-        exact("find focus border", &|t| t.mix.find_focus_border, "#b4b1ab", "#5b5a56");
-        exact("job border strong", &|t| t.mix.job_border_strong, "#aca9a4", "#62615e");
-        exact("history bubble", &|t| t.mix.history_bubble, "#3c3b39", "#cccac6");
+        exact("close hover border", &|t| t.mix.close_hover_border, "#adaaa4", "#656b71");
+        exact("find focus border", &|t| t.mix.find_focus_border, "#a8a6a0", "#686e74");
+        exact("job border strong", &|t| t.mix.job_border_strong, "#a09e98", "#6f747a");
+        exact("history bubble", &|t| t.mix.history_bubble, "#242424", "#cbc9c3");
 
         let near = |name: &str, f: &dyn Fn(&Theme) -> Rgba, light: &str, dark: &str| {
             for (t, want) in [(&l, light), (&d, dark)] {
@@ -477,26 +493,26 @@ mod tests {
                 }
             }
         };
-        near("selection", &|t| t.mix.selection, "#d9d8d5", "#373735");
-        near("quote highlight end", &|t| t.mix.quote_highlight_end, "#e6e5e3", "#2b2a29");
-        near("resolved anchor active", &|t| t.mix.resolved_anchor_active, "#edece9", "#242423");
-        near("bulb highlight", &|t| t.mix.bulb_highlight, "#edd6a9", "#66512b");
-        near("icon hover", &|t| t.mix.icon_hover, "#ebe9e4", "#272624");
-        near("riddle wash", &|t| t.c.riddle_wash, "#ecebe8", "#2a2a29");
+        near("selection", &|t| t.mix.selection, "#dbdbdb", "#343433");
+        near("quote highlight end", &|t| t.mix.quote_highlight_end, "#ebebeb", "#282827");
+        near("resolved anchor active", &|t| t.mix.resolved_anchor_active, "#f2f2f2", "#212121");
+        near("bulb highlight", &|t| t.mix.bulb_highlight, "#f2dcb0", "#644f29");
+        near("icon hover", &|t| t.mix.icon_hover, "#eceae6", "#2e3237");
+        near("riddle wash", &|t| t.c.riddle_wash, "#f1f1f1", "#272727");
     }
 
     #[test]
     fn roles_match_the_spec_table() {
         let (l, d) = (resolve(false), resolve(true));
         for (name, role, light, dark) in [
-            ("paper", (&l.c.paper, &d.c.paper), "#f8f7f4", "#1a1a19"),
-            ("shelf", (&l.c.shelf, &d.c.shelf), "#f1f0ec", "#151514"),
-            ("code", (&l.c.code, &d.c.code), "#ebe9e3", "#151514"),
-            ("ink", (&l.c.ink, &d.c.ink), "#1d1c1a", "#e9e7e2"),
-            ("graphite", (&l.c.graphite, &d.c.graphite), "#5c5953", "#a9a69e"),
-            ("faint", (&l.c.faint, &d.c.faint), "#8e8a83", "#7a776f"),
-            ("rule", (&l.c.rule, &d.c.rule), "#dedbd4", "#33322f"),
-            ("riddle", (&l.c.riddle, &d.c.riddle), "#2a2824", "#ebe8e2"),
+            ("paper", (&l.c.paper, &d.c.paper), "#ffffff", "#171717"),
+            ("shelf", (&l.c.shelf, &d.c.shelf), "#f7f7f5", "#1f2226"),
+            ("code", (&l.c.code, &d.c.code), "#f7f7f5", "#24292e"),
+            ("ink", (&l.c.ink, &d.c.ink), "#000000", "#e8e6df"),
+            ("graphite", (&l.c.graphite, &d.c.graphite), "#3a3a38", "#b5b3ac"),
+            ("faint", (&l.c.faint, &d.c.faint), "#6b6a66", "#86847d"),
+            ("rule", (&l.c.rule, &d.c.rule), "#d8d5cd", "#444c56"),
+            ("riddle", (&l.c.riddle, &d.c.riddle), "#000000", "#e8e6df"),
             ("bulb", (&l.c.bulb, &d.c.bulb), "#d99a1e", "#f2b84b"),
             ("code-keyword", (&l.c.syntax.keyword, &d.c.syntax.keyword), "#8a3a5e", "#e0a2c0"),
         ] {
@@ -518,8 +534,14 @@ mod tests {
             );
         }
         // Alpha roles.
-        assert_eq!(l.c.riddle_line, hexa(0x1d1c1a52));
+        assert_eq!(l.c.riddle_wash, hexa(0x0000000e));
+        assert_eq!(d.c.riddle_wash, hexa(0xe8e6df14));
+        assert_eq!(l.c.riddle_line, hexa(0x00000052));
+        assert_eq!(d.c.riddle_line, hexa(0xe8e6df57));
         assert_eq!(d.c.veil, hexa(0x00000073));
+        assert_eq!(l.font.small_caps, fonts::SMALL_CAPS);
+        assert_eq!(l.size.page_default, px(680.0));
+        assert_eq!(l.size.border_thickness, px(1.5));
     }
 
     #[test]
@@ -537,7 +559,7 @@ mod tests {
         let inputs = ThemeInputs { appearance: Appearance::Dark, ink: InkColour::Blue, ..Default::default() };
         let t = Theme::resolve(&inputs, false);
         assert_eq!(to_hex(t.c.riddle), "#84afe3");
-        assert_eq!(to_hex(t.c.ink), "#e9e7e2");
+        assert_eq!(to_hex(t.c.ink), "#e8e6df");
     }
 
     #[test]
