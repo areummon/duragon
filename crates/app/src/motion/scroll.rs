@@ -177,7 +177,7 @@ impl FollowScroll {
             if done {
                 self.run = None;
             }
-        } else if !run.reduced && elapsed >= Duration::from_millis(FOLLOW_MS) {
+        } else if elapsed >= Duration::from_millis(FOLLOW_MS) {
             self.run = None;
         }
         next
