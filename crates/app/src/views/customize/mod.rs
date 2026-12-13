@@ -12,9 +12,11 @@ pub mod minds;
 pub mod providers;
 pub mod voice;
 
+use std::cell::Cell;
+use std::rc::Rc;
 use std::time::Duration;
 
-use crate::motion::scroll::{SmoothScroll, Target};
+use crate::motion::scroll::{FollowScroll, SmoothScroll, Target};
 use crate::ui::KeyStop;
 use gpui_kit::base::FocusTrapElement;
 use gpui_kit::*;
@@ -62,10 +64,37 @@ pub enum Pick {
     Nothing,
 }
 
+/// Reports the window-space vertical bounds of the currently unfolding block to [`FollowScroll`].
+#[derive(Clone, Default)]
+pub struct FollowTracker {
+    pub target: Option<SharedString>,
+    pub bounds: Rc<Cell<Option<(f32, f32)>>>,
+}
+
+impl FollowTracker {
+    pub fn track(&self, id: &str, el: Div) -> Div {
+        if self.target.as_deref() != Some(id) {
+            return el;
+        }
+        let slot = self.bounds.clone();
+        el.relative().child(
+            canvas(
+                move |bounds, _, _| slot.set(Some((f32::from(bounds.top()), f32::from(bounds.bottom())))),
+                |_, _, _, _| {},
+            )
+            .absolute()
+            .size_full(),
+        )
+    }
+}
+
 pub struct CustomizeDialog {
     focus: FocusHandle,
     scroll: ScrollHandle,
     smooth: SmoothScroll,
+    follow: FollowScroll,
+    follow_id: Option<SharedString>,
+    follow_bounds: Rc<Cell<Option<(f32, f32)>>>,
     last_page: Option<CustomizePage>,
     /// Active Keyboard rebinding state.
     rebinding: Option<AppAction>,
@@ -151,9 +180,11 @@ impl CustomizeDialog {
             LayersEvent::Closed(Layer::Modal(Modal::Customize(_))) => {
                 this.flush_about(cx);
                 this.cancel_rebind(cx);
+                this.cancel_follow();
                 this.providers_ui.open_picker = None;
                 this.providers_ui.add_menu_open = false;
                 this.providers_ui.search_menu_open = false;
+                this.providers_ui.reset_rows();
                 this.drop_fields(cx);
             }
             _ => {}
@@ -164,6 +195,9 @@ impl CustomizeDialog {
             focus,
             scroll: ScrollHandle::new(),
             smooth: SmoothScroll::default(),
+            follow: FollowScroll::default(),
+            follow_id: None,
+            follow_bounds: Rc::new(Cell::new(None)),
             last_page: None,
             rebinding: None,
             rebind_error: None,
@@ -177,7 +211,26 @@ impl CustomizeDialog {
 
     /// Scrolls the page to its end, where the Voice page keeps its models.
     pub fn scroll_to_end(&mut self, window: &mut Window, cx: &mut App) {
+        self.cancel_follow();
         self.smooth.scroll(&self.scroll, Target::Bottom, window, cx);
+    }
+
+    /// Keeps an unfolding block (`id`) in view inside the Customize scroll container for [`FOLLOW_MS`].
+    pub fn follow_fold(&mut self, id: impl Into<SharedString>, cx: &mut Context<Self>) {
+        self.follow_id = Some(id.into());
+        self.follow_bounds.set(None);
+        self.follow.start(&self.scroll, cx);
+        cx.notify();
+    }
+
+    pub fn cancel_follow(&mut self) {
+        self.follow.cancel();
+        self.follow_id = None;
+        self.follow_bounds.set(None);
+    }
+
+    pub fn scroll_offset_y(&self) -> f32 {
+        -f32::from(self.scroll.offset().y)
     }
 
     pub fn focus_handle(&self) -> FocusHandle {
@@ -495,6 +548,7 @@ impl CustomizeDialog {
         self.providers_ui.fields.get_mut().retain(|id, _| !matches!(id, FieldId::New(_)));
         self.providers_ui.creating = true;
         self.providers_ui.new_kind = Some(ProviderKind::OpenAi);
+        self.follow_fold("prov-new-fold", cx);
         self.focus_field(FieldId::New(NewField::Name), window, cx);
     }
 
@@ -583,7 +637,8 @@ impl CustomizeDialog {
         self.providers_ui.creating = false;
         self.providers_ui.fields.get_mut().retain(|id, _| !matches!(id, FieldId::New(_)));
         self.providers_ui.pinned_providers.insert(id.clone());
-        self.providers_ui.expanded_providers.insert(id);
+        self.providers_ui.expanded_providers.insert(id.clone());
+        self.follow_fold(format!("prov-row-fold-{id}"), cx);
         Models::cloned(cx).settings.update(cx, |st, cx| {
             st.update(move |s| {
                 let mut all = s.resolved_providers();
@@ -766,6 +821,11 @@ impl CustomizeDialog {
 impl Render for CustomizeDialog {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.smooth.drive(&self.scroll, window, cx);
+        self.follow.drive(&self.scroll, self.follow_bounds.get(), window, cx);
+        if !self.follow.active() && self.follow_id.is_some() {
+            self.follow_id = None;
+            self.follow_bounds.set(None);
+        }
         let models = Models::get(cx).clone();
         let active_page = models
             .layers
@@ -785,11 +845,15 @@ impl Render for CustomizeDialog {
         let page = active_page.or(self.last_page).unwrap_or(CustomizePage::General);
         if self.last_page != Some(page) {
             self.blur_fields(window, cx);
+            self.cancel_follow();
             self.last_page = Some(page);
             self.scroll.set_offset(point(px(0.), px(0.)));
             self.providers_ui.open_picker = None;
             self.providers_ui.add_menu_open = false;
             self.providers_ui.search_menu_open = false;
+            if page != CustomizePage::Providers {
+                self.providers_ui.reset_rows();
+            }
         }
 
         let t = theme(cx);
@@ -923,6 +987,10 @@ impl Render for CustomizeDialog {
                 self.about.update(cx, |f, cx| f.set_text(&stored, cx));
             }
             let current_title = NAV.iter().find(|n| n.page == page).map(|n| n.title).unwrap_or("General");
+            let follow = FollowTracker { target: self.follow_id.clone(), bounds: self.follow_bounds.clone() };
+            if page == CustomizePage::Providers {
+                self.providers_ui.sync_shown(&provider_views, cx.background_executor().now(), t.reduced_motion);
+            }
             let page_body: AnyElement = match page {
                 CustomizePage::General => general::render(&settings_val, &t, window, cx),
                 CustomizePage::Appearance => appearance::render(&settings_val, &t, window, cx),
@@ -930,6 +998,7 @@ impl Render for CustomizeDialog {
                     &settings_val,
                     self.rebinding,
                     self.rebind_error.as_ref(),
+                    &follow,
                     &t,
                     window,
                     cx,
@@ -942,6 +1011,7 @@ impl Render for CustomizeDialog {
                     search_error.as_deref(),
                     &self.providers_ui,
                     &self.picker_query,
+                    &follow,
                     &t,
                     window,
                     cx,
@@ -1026,7 +1096,10 @@ impl Render for CustomizeDialog {
                         .min_h_0()
                         .overflow_y_scroll()
                         .track_scroll(&self.scroll)
-                        .on_scroll(|_, _, cx| cx.stop_propagation())
+                        .on_scroll(cx.listener(|this, _, _, cx| {
+                            this.cancel_follow();
+                            cx.stop_propagation();
+                        }))
                         .pt(r(24.))
                         .px(r(40.))
                         .pb(r(40.))

@@ -23,7 +23,7 @@ pub use focus::{
 };
 pub use icon::{icon, icon_with_stroke, Icon, Stroke};
 pub use list::{command_list, scroll_area, CommandIcon, CommandRow};
-pub use overlay::{dialog, menu, rising, rising_live, unfolding, unfolding_live, Origin, Rising, menu_item, menu_separator, popover, sheet, title_tip, toast, toast_with_action, tooltip, Drawer, MenuEntry, Side};
+pub use overlay::{dialog, menu, rising, rising_live, unfolding, unfolding_live, unfolding_local, Origin, Rising, menu_item, menu_separator, popover, sheet, title_tip, toast, toast_with_action, tooltip, Drawer, MenuEntry, Side};
 
 use crate::motion::{self, Motion};
 use crate::theme::{self, ShadowSpec, Theme};

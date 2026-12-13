@@ -669,7 +669,6 @@ impl Render for SelectionToolbar {
             .id("selection-toolbar")
             .key_context(crate::ui::TOOLBAR_KEY_CONTEXT)
             .on_action(cx.listener(Self::on_toolbar_back))
-            .absolute()
             .w(r(MENU_WIDTH))
             .p(r(6.))
             .border_1()

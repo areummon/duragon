@@ -71,6 +71,13 @@ pub fn unfolding(id: impl Into<ElementId>, open: bool, ms: u32, el: impl IntoEle
     Some(el.visual((id, "unfold-visual"), v))
 }
 
+/// [`unfolding`] whose first render adopts `open` as it is, so existing rows do not animate in on page mount.
+pub fn unfolding_local(id: impl Into<ElementId>, open: bool, ms: u32, el: impl IntoElement, window: &mut Window, cx: &mut App) -> Option<AnyElement> {
+    let id: ElementId = id.into();
+    let v = crate::motion::presence_local((id.clone(), "unfold"), open, Enter::Unfold { ms }, window, cx)?;
+    Some(el.visual((id, "unfold-visual"), v))
+}
+
 /// Whether a block under [`unfolding`] with this `id` still needs building.
 pub fn unfolding_live(id: impl Into<ElementId>, open: bool, window: &mut Window, cx: &mut App) -> bool {
     let id: ElementId = id.into();

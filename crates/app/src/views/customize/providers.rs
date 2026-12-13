@@ -9,7 +9,7 @@ use duragon_core::model::{
 };
 use gpui_kit::*;
 
-use crate::motion::tokens;
+use crate::motion::{tokens, Ease, Motion};
 use crate::state::{Models, ServerState};
 use crate::theme::{with_alpha, TextColor, Theme};
 use crate::ui::text_field::TextField;
@@ -17,8 +17,30 @@ use crate::ui::{self, icon_with_stroke, r, Icon, Stroke};
 
 use super::controls::section_head;
 use super::fields::{field_input, FieldId, FieldView, Fields, KeyTarget};
-use super::Pick;
-use super::CustomizeDialog;
+use super::{CustomizeDialog, FollowTracker, Pick};
+
+const PROVIDER_ROW_FOLD_MS: u64 = 200;
+/// `ProviderRow.svelte:148-149`: 180ms `ease-ui` on status text color and warning dot background.
+pub const PROVIDER_STATUS_MOTION: Motion = Motion::new(180, Ease::Ui);
+
+/// Animated `(status_text_color, dot_bg_color)` for a provider row (`180ms var(--ease-ui)`).
+pub fn status_colors(pid: &str, has_warn: bool, t: &Theme, window: &mut Window, cx: &mut App) -> (Rgba, Rgba) {
+    let fg = ui::color(
+        SharedString::from(format!("prov-status-fg-{pid}")),
+        if has_warn { t.c.graphite } else { t.c.faint },
+        PROVIDER_STATUS_MOTION,
+        window,
+        cx,
+    );
+    let dot = ui::color(
+        SharedString::from(format!("prov-status-dot-{pid}")),
+        if has_warn { t.c.bulb } else { with_alpha(t.c.bulb, 0.0) },
+        PROVIDER_STATUS_MOTION,
+        window,
+        cx,
+    );
+    (fg, dot)
+}
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum JobKind {
@@ -259,9 +281,54 @@ pub struct ProvidersUiState {
     pub remove_errors: HashMap<String, String>,
     pub search_menu_open: bool,
     pub expanded_search: HashSet<SearchEngine>,
+    pub providers_mounted: bool,
+    pub initial_providers: HashSet<String>,
+    pub last_shown: Vec<ProviderView>,
+    pub leaving_providers: Vec<(usize, ProviderView, std::time::Instant)>,
 }
 
 impl ProvidersUiState {
+    pub fn reset_rows(&mut self) {
+        self.providers_mounted = false;
+        self.initial_providers.clear();
+        self.last_shown.clear();
+        self.leaving_providers.clear();
+    }
+
+    /// Reconciles `leaving_providers` against the current shown list, dropping leaving rows immediately under reduced motion.
+    pub fn sync_shown(&mut self, views: &[ProviderView], now: std::time::Instant, reduced_motion: bool) {
+        let shown: Vec<ProviderView> = views
+            .iter()
+            .filter(|v| v.listed || self.pinned_providers.contains(&v.provider.id))
+            .cloned()
+            .collect();
+        if !self.providers_mounted {
+            self.providers_mounted = true;
+            self.initial_providers = shown.iter().map(|v| v.provider.id.clone()).collect();
+            self.leaving_providers.clear();
+            self.last_shown = shown;
+            return;
+        }
+        if reduced_motion {
+            self.leaving_providers.clear();
+        } else {
+            let fold = std::time::Duration::from_millis(PROVIDER_ROW_FOLD_MS);
+            self.leaving_providers.retain(|(_, v, at)| {
+                now.saturating_duration_since(*at) < fold
+                    && !shown.iter().any(|s| s.provider.id == v.provider.id)
+            });
+            for (i, old) in self.last_shown.iter().enumerate() {
+                if !shown.iter().any(|s| s.provider.id == old.provider.id)
+                    && !self.leaving_providers.iter().any(|(_, v, _)| v.provider.id == old.provider.id)
+                {
+                    self.initial_providers.remove(&old.provider.id);
+                    self.leaving_providers.push((i, old.clone(), now));
+                }
+            }
+        }
+        self.last_shown = shown;
+    }
+
     /// The New provider form has a name, and an address or a command.
     pub fn new_ready(&self, cx: &App) -> bool {
         let kind = self.new_kind.unwrap_or(ProviderKind::OpenAi);
@@ -280,6 +347,7 @@ pub fn render(
     search_error: Option<&str>,
     ui_state: &ProvidersUiState,
     query: &Entity<TextField>,
+    follow: &FollowTracker,
     t: &Theme,
     window: &mut Window,
     cx: &mut Context<CustomizeDialog>,
@@ -499,6 +567,7 @@ pub fn render(
                                 this.providers_ui.add_menu_open = false;
                                 this.providers_ui.pinned_providers.insert(pid.clone());
                                 this.providers_ui.expanded_providers.insert(pid.clone());
+                                this.follow_fold(format!("prov-row-fold-{pid}"), cx);
                                 this.focus_field(first_field.clone(), window, cx);
                                 cx.notify();
                             }),
@@ -544,13 +613,18 @@ pub fn render(
     let creating = ui_state.creating;
     if ui::unfolding_live("prov-new-fold", creating, window, cx) {
         let ready = ui_state.new_ready(cx);
-        let form = render_new_provider(ui_state, ready, t, window, cx);
+        let form = follow.track("prov-new-fold", render_new_provider(ui_state, ready, t, window, cx));
         prov_list = prov_list.children(ui::unfolding("prov-new-fold", creating, 200, form, window, cx));
     }
 
-    for (i, v) in shown.iter().enumerate() {
+    let mut rows: Vec<(ProviderView, bool)> = shown.iter().map(|v| ((*v).clone(), true)).collect();
+    for (idx, leaving, _) in &ui_state.leaving_providers {
+        rows.insert((*idx).min(rows.len()), (leaving.clone(), false));
+    }
+
+    for (i, (v, present)) in rows.iter().enumerate() {
         let pid = v.provider.id.clone();
-        let expanded = ui_state.expanded_providers.contains(&pid);
+        let expanded = *present && ui_state.expanded_providers.contains(&pid);
         let jobs_text = if v.jobs.is_empty() {
             String::new()
         } else {
@@ -559,6 +633,7 @@ pub fn render(
         };
         let status_text = v.access.text();
         let has_warn = v.problem().is_some();
+        let (status_fg, dot_bg) = status_colors(&pid, has_warn, t, window, cx);
 
         let head_pid = pid.clone();
         let head = div()
@@ -573,6 +648,7 @@ pub fn render(
             .button_stop_inside(t).on_click(cx.listener(move |this, _, _, cx| {
                 if !this.providers_ui.expanded_providers.remove(&head_pid) {
                     this.providers_ui.expanded_providers.insert(head_pid.clone());
+                    this.follow_fold(format!("prov-fold-{head_pid}"), cx);
                 }
                 cx.notify();
             }))
@@ -600,8 +676,8 @@ pub fn render(
                     .items_center()
                     .gap(r(6.))
                     .text_size(r(12.5))
-                    .text_color(if has_warn { t.c.graphite } else { t.c.faint })
-                    .children(has_warn.then(|| div().size(r(6.)).rounded_full().bg(t.c.bulb)))
+                    .text_color(status_fg)
+                    .child(div().size(r(6.)).rounded_full().bg(dot_bg))
                     .child(status_text),
             )
             .child(
@@ -618,11 +694,21 @@ pub fn render(
 
         let fold_id = SharedString::from(format!("prov-fold-{pid}"));
         if ui::unfolding_live(fold_id.clone(), expanded, window, cx) {
-            let body = render_provider_body(v, search_status, ui_state, t, window, cx);
+            let body = follow.track(
+                fold_id.as_ref(),
+                render_provider_body(v, search_status, ui_state, follow, t, window, cx),
+            );
             item = item.children(ui::unfolding(fold_id, expanded, 200, body, window, cx));
         }
 
-        prov_list = prov_list.child(item);
+        let row_fold_id = SharedString::from(format!("prov-row-fold-{pid}"));
+        let item = follow.track(row_fold_id.as_ref(), item);
+        let row_el = if ui_state.initial_providers.contains(&pid) {
+            ui::unfolding_local(row_fold_id, *present, 200, item, window, cx)
+        } else {
+            ui::unfolding(row_fold_id, *present, 200, item, window, cx)
+        };
+        prov_list = prov_list.children(row_el);
     }
 
     let mut providers_panel = div()
@@ -656,7 +742,7 @@ pub fn render(
     providers_panel = providers_panel.child(prov_list);
 
     // 3. Web search section
-    let web_section = render_web_search(s, search_status, search_error, ui_state, t, window, cx);
+    let web_section = render_web_search(s, search_status, search_error, ui_state, follow, t, window, cx);
 
     div()
         .flex()
@@ -1025,10 +1111,12 @@ pub fn key_field(
     out
 }
 
+#[allow(clippy::too_many_arguments)]
 fn render_provider_body(
     v: &ProviderView,
     search_status: Option<&SearchStatus>,
     ui_state: &ProvidersUiState,
+    follow: &FollowTracker,
     t: &Theme,
     window: &mut Window,
     cx: &mut Context<CustomizeDialog>,
@@ -1050,16 +1138,22 @@ fn render_provider_body(
     let mut body = div().px(r(16.)).pt(r(2.)).pb(r(16.)).flex().flex_col();
     if http {
         body = body.child(key_field(key_target.clone(), v.saved, None, env_var, ui_state, t, window, cx));
-        if changing || p.base_url.is_none() {
-            body = body.child(div().pt(r(14.)).child(text_field(
-                FieldId::Address(pid.clone()),
-                "Address",
-                p.base_url.clone().unwrap_or_default(),
-                None,
-                None,
-                window,
-                cx,
-            )));
+        let addr_open = changing || p.base_url.is_none();
+        let addr_fold_id = SharedString::from(format!("prov-addr-fold-{pid}"));
+        if ui::unfolding_live(addr_fold_id.clone(), addr_open, window, cx) {
+            let addr = follow.track(
+                addr_fold_id.as_ref(),
+                div().pt(r(14.)).child(text_field(
+                    FieldId::Address(pid.clone()),
+                    "Address",
+                    p.base_url.clone().unwrap_or_default(),
+                    None,
+                    None,
+                    window,
+                    cx,
+                )),
+            );
+            body = body.children(ui::unfolding(addr_fold_id, addr_open, 200, addr, window, cx));
         }
     } else if p.kind.is_local_server() {
         let check_pid = pid.clone();
@@ -1156,6 +1250,7 @@ fn render_provider_body(
                     quiet_button(SharedString::from(format!("prov-change-{pid}")), "Change", false, t).button_stop(t).on_click(cx.listener(
                         move |this, _, window, cx| {
                             this.providers_ui.changing_address.insert(change_pid.clone());
+                            this.follow_fold(format!("prov-addr-fold-{change_pid}"), cx);
                             this.focus_field(FieldId::Address(change_pid.clone()), window, cx);
                         },
                     )),
@@ -1287,11 +1382,13 @@ fn render_new_provider(ui_state: &ProvidersUiState, ready: bool, t: &Theme, wind
     )
 }
 
+#[allow(clippy::too_many_arguments)]
 fn render_web_search(
     s: &Settings,
     status: Option<&SearchStatus>,
     search_error: Option<&str>,
     ui_state: &ProvidersUiState,
+    follow: &FollowTracker,
     t: &Theme,
     window: &mut Window,
     cx: &mut Context<CustomizeDialog>,
@@ -1394,6 +1491,7 @@ fn render_web_search(
                                 .settings
                                 .update(cx, |st, cx| st.update(|v| v.web_search_engine = Some(eng), cx));
                             if !eng_has_key && this.providers_ui.expanded_search.insert(eng) {
+                                this.follow_fold(format!("search-fold-{}", eng.as_str()), cx);
                                 this.focus_field(FieldId::Key(KeyTarget::Search(eng)), window, cx);
                             }
                             cx.notify();
@@ -1445,6 +1543,7 @@ fn render_web_search(
                 .button_stop_inside(t).on_click(cx.listener(move |this, _, _, cx| {
                     if !this.providers_ui.expanded_search.remove(&eng) {
                         this.providers_ui.expanded_search.insert(eng);
+                        this.follow_fold(format!("search-fold-{}", eng.as_str()), cx);
                     }
                     cx.notify();
                 }))
@@ -1492,14 +1591,17 @@ fn render_web_search(
                         .button_stop(t).on_click(cx.listener(move |this, _, _, cx| this.remove_key(del.clone(), cx))),
                 );
             }
-            let body = div()
-                .px(r(16.))
-                .pt(r(2.))
-                .pb(r(16.))
-                .flex()
-                .flex_col()
-                .child(key_field(target, saved, None, env, ui_state, t, window, cx))
-                .child(foot);
+            let body = follow.track(
+                fold_id.as_ref(),
+                div()
+                    .px(r(16.))
+                    .pt(r(2.))
+                    .pb(r(16.))
+                    .flex()
+                    .flex_col()
+                    .child(key_field(target, saved, None, env, ui_state, t, window, cx))
+                    .child(foot),
+            );
             row = row.children(ui::unfolding(fold_id, expanded, 200, body, window, cx));
         }
         list = list.child(row);
@@ -1540,4 +1642,121 @@ fn render_web_search(
         section = section.child(div().mt(r(12.)).text_size(r(13.)).text_color(t.c.text(TextColor::Red)).child(format!("{err}.")));
     }
     section.child(list)
+}
+
+#[cfg(test)]
+mod tests {
+    use core::prelude::v1::test;
+    use std::cell::Cell;
+    use std::rc::Rc;
+    use std::time::{Duration, Instant};
+
+    use super::*;
+    use crate::theme::{theme, ThemeInputs};
+    use crate::verify::probe::Rig;
+
+    fn dummy_view(id: &str, listed: bool) -> ProviderView {
+        ProviderView {
+            provider: ProviderConfig {
+                id: id.into(),
+                name: id.into(),
+                kind: ProviderKind::OpenAi,
+                base_url: Some("https://api.example.com".into()),
+                command: None,
+                args: vec![],
+                env_var: None,
+                models: vec![],
+                builtin: false,
+            },
+            access: Access::Missing,
+            saved: false,
+            jobs: vec![],
+            listed,
+        }
+    }
+
+    #[test]
+    fn provider_status_colors_ease_over_180ms_ui() {
+        let warn = Rc::new(Cell::new(false));
+        let flag = warn.clone();
+        let mut rig = Rig::new(false, move |w, cx| {
+            let t = theme(cx);
+            status_colors("openai", flag.get(), &t, w, cx)
+        });
+        let light = Theme::resolve(&ThemeInputs::default(), false);
+        let (fg0, dot0) = rig.frame();
+        assert!((fg0.r - light.c.faint.r).abs() < 1e-3);
+        assert!(dot0.a < 1e-3, "dot starts transparent: {dot0:?}");
+
+        warn.set(true);
+        rig.frame();
+        let (fg_mid, dot_mid) = rig.at(90);
+        let e = Ease::Ui.sample(0.5);
+        assert!((dot_mid.a - e).abs() < 2e-2, "dot at 90ms: {}, expected ~{e}", dot_mid.a);
+        assert!(fg_mid.r != light.c.faint.r && fg_mid.r != light.c.graphite.r, "text easing mid-way: {fg_mid:?}");
+
+        let (fg_end, dot_end) = rig.at(90);
+        assert!((fg_end.r - light.c.graphite.r).abs() < 1e-3);
+        assert!((dot_end.a - 1.0).abs() < 1e-3);
+    }
+
+    #[test]
+    fn sync_shown_tracks_leaving_rows_for_200ms_and_drops_immediately_under_reduced_motion() {
+        let t0 = Instant::now();
+        let a = dummy_view("a", true);
+        let b = dummy_view("b", true);
+
+        // Normal motion: removing `b` keeps it in `leaving_providers` until 200ms elapse.
+        let mut state = ProvidersUiState::default();
+        state.sync_shown(&[a.clone(), b.clone()], t0, false);
+        assert!(state.leaving_providers.is_empty());
+        assert!(state.initial_providers.contains("a") && state.initial_providers.contains("b"));
+
+        state.sync_shown(std::slice::from_ref(&a), t0 + Duration::from_millis(10), false);
+        assert_eq!(state.leaving_providers.len(), 1);
+        assert_eq!(state.leaving_providers[0].0, 1);
+        assert_eq!(state.leaving_providers[0].1.provider.id, "b");
+        assert!(!state.initial_providers.contains("b"));
+
+        state.sync_shown(std::slice::from_ref(&a), t0 + Duration::from_millis(10 + 100), false);
+        assert_eq!(state.leaving_providers.len(), 1);
+
+        state.sync_shown(std::slice::from_ref(&a), t0 + Duration::from_millis(10 + PROVIDER_ROW_FOLD_MS), false);
+        assert!(state.leaving_providers.is_empty());
+
+        // Reduced motion: removing `b` drops it immediately with no leaving row held.
+        let mut rm_state = ProvidersUiState::default();
+        rm_state.sync_shown(&[a.clone(), b], t0, true);
+        rm_state.sync_shown(&[a], t0 + Duration::from_millis(10), true);
+        assert!(rm_state.leaving_providers.is_empty());
+    }
+
+    #[test]
+    fn provider_address_fold_unfolds_over_200ms_and_snaps_under_reduced_motion() {
+        use crate::motion::{presence, Enter};
+        let open = Rc::new(Cell::new(false));
+        let flag = open.clone();
+        let mut rig = Rig::new(false, move |w, cx| {
+            presence(("prov-addr-fold-openai", "unfold"), flag.get(), Enter::Unfold { ms: 200 }, w, cx)
+        });
+        assert!(rig.frame().is_none());
+        open.set(true);
+        rig.frame();
+        let mid = rig.at(100).expect("mid unfold");
+        let e = Ease::QuintOut.sample(0.5);
+        assert!((mid.reveal - e).abs() < 2e-2, "mid reveal: {}, expected ~{e}", mid.reveal);
+        let end = rig.at(100).expect("end unfold");
+        assert!((end.reveal - 1.0).abs() < 1e-3);
+
+        // Under reduced motion, unfold snaps immediately to full reveal.
+        let rm_open = Rc::new(Cell::new(false));
+        let rm_flag = rm_open.clone();
+        let mut rm_rig = Rig::new(true, move |w, cx| {
+            presence(("prov-addr-fold-rm", "unfold"), rm_flag.get(), Enter::Unfold { ms: 200 }, w, cx)
+        });
+        assert!(rm_rig.frame().is_none());
+        rm_open.set(true);
+        let snapped = rm_rig.frame().expect("snapped unfold");
+        assert!((snapped.reveal - 1.0).abs() < 1e-3);
+    }
 }

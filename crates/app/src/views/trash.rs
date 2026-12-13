@@ -20,6 +20,20 @@ use std::time::Duration;
 
 const ROW_FOLD_MS: u64 = 200;
 
+/// Drops leaving rows once their 200ms fold has finished, or immediately under reduced motion.
+pub fn prune_leaving<T>(
+    leaving: &mut Vec<(usize, T, std::time::Instant)>,
+    now: std::time::Instant,
+    reduced_motion: bool,
+) {
+    if reduced_motion {
+        leaving.clear();
+    } else {
+        let fold = Duration::from_millis(ROW_FOLD_MS);
+        leaving.retain(|(_, _, at)| now.saturating_duration_since(*at) < fold);
+    }
+}
+
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub enum TrashAsk {
     Row(NoteId),
@@ -140,10 +154,14 @@ impl TrashDialog {
                 }
                 match res {
                     Ok(list) => {
-                        let now = cx.background_executor().now();
-                        for (i, old) in d.notes.iter().enumerate() {
-                            if !list.notes.iter().any(|n| n.id == old.id) {
-                                d.leaving.push((i, old.clone(), now));
+                        if theme(cx).reduced_motion {
+                            d.leaving.clear();
+                        } else {
+                            let now = cx.background_executor().now();
+                            for (i, old) in d.notes.iter().enumerate() {
+                                if !list.notes.iter().any(|n| n.id == old.id) {
+                                    d.leaving.push((i, old.clone(), now));
+                                }
                             }
                         }
                         d.notes = list.notes;
@@ -404,8 +422,7 @@ impl Render for TrashDialog {
                     .flex_col();
 
                 let now_i = cx.background_executor().now();
-                let fold = Duration::from_millis(ROW_FOLD_MS);
-                self.leaving.retain(|(_, _, at)| now_i.saturating_duration_since(*at) < fold);
+                prune_leaving(&mut self.leaving, now_i, t.reduced_motion);
                 let mut rows: Vec<(TrashedNote, bool)> = self.notes.iter().cloned().map(|n| (n, true)).collect();
                 for (i, n, _) in &self.leaving {
                     rows.insert((*i).min(rows.len()), (n.clone(), false));
@@ -598,5 +615,30 @@ impl Render for TrashDialog {
         }
 
         layer.into_any_element()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use core::prelude::v1::test;
+    use std::time::{Duration, Instant};
+
+    use super::{prune_leaving, ROW_FOLD_MS};
+
+    #[test]
+    fn prune_leaving_drops_immediately_under_reduced_motion() {
+        let t0 = Instant::now();
+        let mut leaving = vec![(0, "note-1", t0)];
+
+        // Normal motion keeps the leaving row for 200ms, then drops it.
+        prune_leaving(&mut leaving, t0 + Duration::from_millis(100), false);
+        assert_eq!(leaving.len(), 1);
+        prune_leaving(&mut leaving, t0 + Duration::from_millis(ROW_FOLD_MS), false);
+        assert!(leaving.is_empty());
+
+        // Reduced motion drops leaving rows immediately at elapsed = 0ms.
+        let mut leaving_rm = vec![(0, "note-2", t0)];
+        prune_leaving(&mut leaving_rm, t0, true);
+        assert!(leaving_rm.is_empty(), "reduced motion must not hold leaving rows for 200ms");
     }
 }

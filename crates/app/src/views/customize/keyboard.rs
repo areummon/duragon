@@ -13,7 +13,7 @@ use crate::ui::{self, r};
 use crate::verify::test_id::{TestId, TestIdExt};
 
 use super::controls::{ghost_pill, group_head, section_head, switch_row};
-use super::CustomizeDialog;
+use super::{CustomizeDialog, FollowTracker};
 
 const VIM_MOTIONS: &[(&str, &str)] = &[
     ("h j k l", "Move"),
@@ -41,6 +41,7 @@ pub fn render(
     s: &Settings,
     rebinding: Option<AppAction>,
     rebind_error: Option<&(AppAction, String)>,
+    follow: &FollowTracker,
     t: &Theme,
     window: &mut Window,
     cx: &mut Context<CustomizeDialog>,
@@ -53,15 +54,19 @@ pub fn render(
             .collect();
         (info, km.has_any_override())
     };
+    let me = cx.entity().downgrade();
     let mut editing_group = div().mt(r(18.)).flex().flex_col().child(switch_row(
         "kbd-vim-switch",
         "Vim keybindings",
         Some("Modal editing in the note (Normal, Insert, Visual) with quick shortcuts for chat, web, voice, and reading mode."),
         s.vim_mode,
-        |v, _, cx| {
+        move |v, _, cx| {
             Models::cloned(cx)
                 .settings
                 .update(cx, |st, cx| st.update(|s| s.vim_mode = v, cx));
+            if v {
+                let _ = me.update(cx, |d, cx| d.follow_fold("kbd-vim-ref", cx));
+            }
         },
         t,
         window,
@@ -108,18 +113,21 @@ pub fn render(
                 .child(list)
         };
 
-        let reference = div()
-            .mt(r(10.))
-            .px(r(16.))
-            .py(r(14.))
-            .border_1()
-            .border_color(t.c.rule)
-            .rounded(r(12.))
-            .bg(t.c.shelf)
-            .flex()
-                    .gap(r(20.))
-            .child(render_col("Motions & edits", VIM_MOTIONS))
-            .child(render_col("Duragon in Normal mode", VIM_DURAGON));
+        let reference = follow.track(
+            "kbd-vim-ref",
+            div()
+                .mt(r(10.))
+                .px(r(16.))
+                .py(r(14.))
+                .border_1()
+                .border_color(t.c.rule)
+                .rounded(r(12.))
+                .bg(t.c.shelf)
+                .flex()
+                .gap(r(20.))
+                .child(render_col("Motions & edits", VIM_MOTIONS))
+                .child(render_col("Duragon in Normal mode", VIM_DURAGON)),
+        );
         editing_group = editing_group.children(ui::unfolding("kbd-vim-ref", s.vim_mode, 200, reference, window, cx));
     }
 

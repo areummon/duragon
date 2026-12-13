@@ -926,6 +926,8 @@ fn render_code_block(
     if copyable {
         let src_copy = src.to_string();
         let copy_id: ElementId = (id.clone(), "copy").into();
+        let (copy_hot, on_copy_hover) = ui::hot(&copy_id, window, cx);
+        let copy_fg = copy_hot.color("fg", t.c.graphite, t.c.ink, crate::motion::tokens::UI_FAST, window, cx);
         let tools = code_tools_opacity((id, "tools"), hovered, window, cx);
         wrap = wrap.child(
             div()
@@ -940,8 +942,8 @@ fn render_code_block(
                 .flex()
                 .items_center()
                 .justify_center()
-                .text_color(t.c.graphite)
-                .hover(|s| s.text_color(t.c.ink))
+                .text_color(copy_fg)
+                .on_hover(on_copy_hover)
                 .cursor(cursors::hand())
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .button_stop(t)
@@ -949,7 +951,7 @@ fn render_code_block(
                     cx.stop_propagation();
                     cx.write_to_clipboard(ClipboardItem::new_string(src_copy.clone()));
                 })
-                .child(icon(Icon::Copy, r(14.))),
+                .child(icon(Icon::Copy, r(14.)).text_color(copy_fg)),
         );
     }
 

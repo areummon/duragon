@@ -201,17 +201,18 @@ pub fn render_pdf_html(title: &str, doc: &Value, theme: &Theme) -> String {
     padding: 0;
     background: var(--paper);
     color: var(--ink);
-    font-family: "Instrument Sans", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+    font-family: "Alegreya", Georgia, "Times New Roman", serif;
     font-size: 16px;
     line-height: 1.65;
     -webkit-font-smoothing: antialiased;
   }}
   main {{
-    max-width: 690px;
+    max-width: 680px;
     margin: 48px auto;
     padding: 0 24px 64px;
   }}
   h1.note-title {{
+    font-family: "Alegreya SC", "Alegreya", Georgia, serif;
     font-size: 32px;
     font-weight: 600;
     line-height: 1.2;
@@ -219,6 +220,7 @@ pub fn render_pdf_html(title: &str, doc: &Value, theme: &Theme) -> String {
     margin: 0 0 20px;
   }}
   h1, h2, h3, h4 {{
+    font-family: "Alegreya SC", "Alegreya", Georgia, serif;
     font-weight: 600;
     line-height: 1.3;
     letter-spacing: -0.015em;
@@ -232,13 +234,13 @@ pub fn render_pdf_html(title: &str, doc: &Value, theme: &Theme) -> String {
   blockquote {{
     margin: 14px 0;
     padding: 2px 0 2px 16px;
-    border-left: 2px solid var(--rule);
+    border-left: 1.5px solid var(--rule);
     color: var(--graphite);
   }}
   ul, ol {{ margin: 8px 0 14px; padding-left: 24px; }}
   li {{ margin: 4px 0; }}
   code {{
-    font-family: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+    font-family: "Courier Prime", ui-monospace, SFMono-Regular, Menlo, monospace;
     font-size: 0.86em;
     background: var(--code);
     padding: 0.1em 0.35em;
@@ -259,7 +261,7 @@ pub fn render_pdf_html(title: &str, doc: &Value, theme: &Theme) -> String {
   }}
   hr {{
     border: 0;
-    border-top: 1px solid var(--rule);
+    border-top: 1.5px solid var(--rule);
     margin: 24px 0;
   }}
   .note-link {{
@@ -269,7 +271,7 @@ pub fn render_pdf_html(title: &str, doc: &Value, theme: &Theme) -> String {
     text-underline-offset: 3px;
   }}
   @media print {{
-    html, body {{ background: #ffffff; color: #1d1c1a; }}
+    html, body {{ background: #ffffff; color: #000000; }}
     main {{ margin: 0 auto; padding: 0; max-width: none; }}
   }}
 </style>
@@ -484,5 +486,21 @@ mod tests {
         for (doc, want) in docs.iter().zip(&expected) {
             assert_eq!(&super::markdownish(doc), want);
         }
+    }
+
+    #[test]
+    fn pdf_html_uses_greene_typography_and_rules() {
+        let t = crate::theme::Theme::resolve(&crate::theme::ThemeInputs::default(), false);
+        let doc = serde_json::json!({ "type": "doc", "content": [] });
+        let html = super::render_pdf_html("Note", &doc, &t);
+        assert!(html.contains("\"Alegreya\""), "body font should be Alegreya");
+        assert!(html.contains("\"Alegreya SC\""), "heading font should be Alegreya SC");
+        assert!(html.contains("\"Courier Prime\""), "code font should be Courier Prime");
+        assert!(html.contains("max-width: 680px"), "column width should be 680px");
+        assert!(html.contains("1.5px solid var(--rule)"), "rule border should be 1.5px");
+        assert!(html.contains("background: #ffffff; color: #000000;"), "print colors should be #ffffff/#000000");
+        assert!(!html.contains("Instrument Sans"));
+        assert!(!html.contains("JetBrains Mono"));
+        assert!(!html.contains("#1d1c1a"));
     }
 }
