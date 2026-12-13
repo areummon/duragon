@@ -105,6 +105,9 @@ pub struct FrameGeometry {
     pub leaves: HashMap<u64, FrameLeaf>,
     /// The bounds of each rendered top-level block.
     pub blocks: Vec<(BlockKey, Bounds<Pixels>)>,
+    /// Window origin of `EditorElement` when `leaves` was populated, so callers can convert
+    /// window coordinates to editor-local coordinates even when `NoteEditor` is cached across scrolls.
+    pub origin: Option<Point<Pixels>>,
 }
 
 impl FrameGeometry {

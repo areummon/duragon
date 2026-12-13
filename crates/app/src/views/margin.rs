@@ -242,6 +242,9 @@ pub struct MarginLayer {
     margin_bottom: f32,
     last_top: HashMap<String, f32>,
     page_origin: Rc<Cell<Option<Point<Pixels>>>>,
+    /// Same-frame `page_col` and `editor` window origins recorded by `Page` (scroll-invariant difference).
+    page_col_origin: Rc<Cell<Option<Point<Pixels>>>>,
+    editor_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
     /// Tracks when each reading target started drawing so `ReadingPencil` animates linearly.
     pencil_started: HashMap<String, Instant>,
     /// Targets whose read ended, with when they started and when they began fading.
@@ -260,7 +263,11 @@ pub struct MarginLayer {
 }
 
 impl MarginLayer {
-    pub fn new(cx: &mut Context<Self>) -> Self {
+    pub fn new(
+        page_col_origin: Rc<Cell<Option<Point<Pixels>>>>,
+        editor_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let models = Models::get(cx).clone();
         cx.observe(&models.session, |_, _, cx| cx.notify()).detach();
         cx.observe(&models.settings, |_, _, cx| cx.notify()).detach();
@@ -278,6 +285,8 @@ impl MarginLayer {
             margin_bottom: 0.0,
             last_top: HashMap::new(),
             page_origin: Rc::new(Cell::new(None)),
+            page_col_origin,
+            editor_bounds,
             pencil_started: HashMap::new(),
             pencil_fading: HashMap::new(),
             blots: cx.new(|_| ReadingBlots { spots: blot_spots.clone(), color: Rgba::default() }),
@@ -483,7 +492,13 @@ impl Render for MarginLayer {
         // Compute margin slot layout when not in marks mode and margin room exists.
         let placed: Vec<PlacedSlot> = if !use_marks && margin_w > 0.0 && !question_threads.is_empty() {
             let geo = geo_rc.borrow();
-            let origin_y = origin_rc.get().map(|o| f32::from(o.y));
+            let geo_origin_y = geo.origin.map(|o| f32::from(o.y));
+            let editor_offset_y = self
+                .editor_bounds
+                .get()
+                .zip(self.page_col_origin.get())
+                .map(|(eb, po)| f32::from(eb.origin.y) - f32::from(po.y));
+            let fallback_origin_y = origin_rc.get().map(|o| f32::from(o.y));
             let heights = self.heights.borrow();
             let mut had_any_geo = false;
             let mut inputs = Vec::with_capacity(question_threads.len());
@@ -494,7 +509,14 @@ impl Render for MarginLayer {
                     .and_then(|r| geo.anchor_geometry(r))
                     .and_then(|ag| {
                         had_any_geo = true;
-                        origin_y.map(|oy| f32::from(ag.top) - oy)
+                        // Scroll-invariant: `ag.top - geo_origin_y` is editor-local from the same
+                        // prepaint, and `editor_offset_y` is page_col-local from `Page`'s prepaint,
+                        // so scrolling while `NoteEditor` is cached never shifts margin cards.
+                        if let (Some(goy), Some(eoff)) = (geo_origin_y, editor_offset_y) {
+                            Some(eoff + (f32::from(ag.top) - goy))
+                        } else {
+                            fallback_origin_y.map(|oy| f32::from(ag.top) - oy)
+                        }
                     });
                 if let Some(top) = anchor_top {
                     self.last_top.insert(tid.clone(), top);

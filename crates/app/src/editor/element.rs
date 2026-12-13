@@ -114,9 +114,10 @@ impl Element for EditorElement {
         (self.child.request_layout(window, cx), ())
     }
 
-    fn prepaint(&mut self, _: Option<&GlobalElementId>, _: Option<&InspectorElementId>, _: Bounds<Pixels>, _: &mut (), window: &mut Window, cx: &mut App) -> Vec<Hitbox> {
+    fn prepaint(&mut self, _: Option<&GlobalElementId>, _: Option<&InspectorElementId>, bounds: Bounds<Pixels>, _: &mut (), window: &mut Window, cx: &mut App) -> Vec<Hitbox> {
         let (_, mut host) = collect_leaf_geometry(std::mem::take(&mut self.decorations), || self.child.prepaint(window, cx));
         let mut frame = self.geometry.borrow_mut();
+        frame.origin = Some(bounds.origin);
         frame.leaves.clear();
         for leaf in &self.leaves {
             let Some(g) = host.remove(&leaf.key) else { continue };
@@ -144,47 +145,50 @@ impl Element for EditorElement {
         }
         let frame = self.geometry.borrow();
         let ts = window.text_system().clone();
-        for leaf in &self.leaves {
-            let Some(fl) = frame.leaves.get(&leaf.key) else { continue };
-            if leaf.underlines.is_empty() {
-                continue;
-            }
-            let font = Font { family: leaf.font.into(), features: FontFeatures::default(), fallbacks: None, weight: FontWeight::NORMAL, style: FontStyle::Normal };
-            let ascent = ts.ascent(ts.resolve_font(&font), px(leaf.font_size));
-            for u in &leaf.underlines {
-                for r in fl.geo.line_rects(&leaf.text, u.bytes.clone()) {
-                    let baseline = r.origin.y + ascent;
-                    let thickness = px(u.thickness.unwrap_or(1.0));
-                    window.paint_quad(fill(Bounds::new(point(r.origin.x, baseline + px(u.offset)), size(r.size.width, thickness)), u.color));
+        let clip = gpui_kit::ContentMask { bounds: bounds.intersect(&window.content_mask().bounds) };
+        window.with_content_mask(Some(clip), |window| {
+            for leaf in &self.leaves {
+                let Some(fl) = frame.leaves.get(&leaf.key) else { continue };
+                if leaf.underlines.is_empty() {
+                    continue;
                 }
-            }
-        }
-        for d in &self.dotted_underlines {
-            for r in frame.line_rects(d.range.clone()) {
-                let y = r.bottom() + px(2.0);
-                if d.solid {
-                    window.paint_quad(fill(Bounds::new(point(r.left(), y), size(r.size.width, px(d.thickness))), d.color));
-                } else {
-                    let dot = px(d.thickness.max(1.0));
-                    let step = px((d.thickness * 3.0).max(3.5));
-                    let mut x = r.left();
-                    let right = r.right();
-                    while x < right {
-                        let w = dot.min(right - x);
-                        let mut quad = fill(Bounds::new(point(x, y), size(w, dot)), d.color);
-                        quad.corner_radii = gpui_kit::Corners::all(dot * 0.5);
-                        window.paint_quad(quad);
-                        x += step;
+                let font = Font { family: leaf.font.into(), features: FontFeatures::default(), fallbacks: None, weight: FontWeight::NORMAL, style: FontStyle::Normal };
+                let ascent = ts.ascent(ts.resolve_font(&font), px(leaf.font_size));
+                for u in &leaf.underlines {
+                    for r in fl.geo.line_rects(&leaf.text, u.bytes.clone()) {
+                        let baseline = r.origin.y + ascent;
+                        let thickness = px(u.thickness.unwrap_or(1.0));
+                        window.paint_quad(fill(Bounds::new(point(r.origin.x, baseline + px(u.offset)), size(r.size.width, thickness)), u.color));
                     }
                 }
             }
-        }
-        if let Some((range, color)) = &self.marked {
-            for r in frame.line_rects(range.clone()) {
-                let y = r.bottom() - px(1.0);
-                window.paint_quad(fill(Bounds::new(point(r.origin.x, y), size(r.size.width, px(1.5))), *color));
+            for d in &self.dotted_underlines {
+                for r in frame.line_rects(d.range.clone()) {
+                    let y = r.bottom() + px(2.0);
+                    if d.solid {
+                        window.paint_quad(fill(Bounds::new(point(r.left(), y), size(r.size.width, px(d.thickness))), d.color));
+                    } else {
+                        let dot = px(d.thickness.max(1.0));
+                        let step = px((d.thickness * 3.0).max(3.5));
+                        let mut x = r.left();
+                        let right = r.right();
+                        while x < right {
+                            let w = dot.min(right - x);
+                            let mut quad = fill(Bounds::new(point(x, y), size(w, dot)), d.color);
+                            quad.corner_radii = gpui_kit::Corners::all(dot * 0.5);
+                            window.paint_quad(quad);
+                            x += step;
+                        }
+                    }
+                }
             }
-        }
+            if let Some((range, color)) = &self.marked {
+                for r in frame.line_rects(range.clone()) {
+                    let y = r.bottom() - px(1.0);
+                    window.paint_quad(fill(Bounds::new(point(r.origin.x, y), size(r.size.width, px(1.5))), *color));
+                }
+            }
+        });
         if let Some((slot, focus, visible)) = &self.caret_slot {
             let paint = self.caret.and_then(|(pos, color)| {
                 Some(CaretPaint {

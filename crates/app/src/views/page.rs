@@ -42,6 +42,7 @@ pub struct Page {
     pub tell_card: Entity<TellCard>,
     pub margin: Entity<MarginLayer>,
     editor_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
+    page_col_origin: Rc<Cell<Option<Point<Pixels>>>>,
     last_note_id: Option<String>,
     observed_chat: Option<(EntityId, Subscription)>,
 }
@@ -57,7 +58,9 @@ impl Page {
         cx.observe_global::<ThemeState>(|_, cx| cx.notify()).detach();
         let header = cx.new(NoteHeaderRow::new);
         let tell_card = cx.new(|cx| TellCard::new(window, cx));
-        let margin = cx.new(MarginLayer::new);
+        let editor_bounds = Rc::new(Cell::new(None));
+        let page_col_origin = Rc::new(Cell::new(None));
+        let margin = cx.new(|cx| MarginLayer::new(page_col_origin.clone(), editor_bounds.clone(), cx));
         cx.observe(&header, |_, _, cx| cx.notify()).detach();
         cx.observe(&tell_card, |_, _, cx| cx.notify()).detach();
         cx.observe(&margin, |_, _, cx| cx.notify()).detach();
@@ -68,7 +71,8 @@ impl Page {
             header,
             tell_card,
             margin,
-            editor_bounds: Rc::new(Cell::new(None)),
+            editor_bounds,
+            page_col_origin,
             last_note_id: None,
             observed_chat: None,
         }
@@ -457,12 +461,21 @@ impl Render for Page {
         }
 
         let margin_bottom = self.margin.read(cx).margin_bottom();
+        let page_col_origin_out = self.page_col_origin.clone();
         let mut page_col = div()
             .relative()
             .mx_auto()
             .w(px(rendered_width))
             .pt(px(96.))
             .pb(px(vh * 0.34))
+            .child(
+                canvas(
+                    move |bounds, _, _| page_col_origin_out.set(Some(bounds.origin)),
+                    |_, _, _, _| {},
+                )
+                .absolute()
+                .inset_0(),
+            )
             .child(self.render_handle(DragSide::Left, rendered_width, &t, window, cx))
             .child(self.render_handle(DragSide::Right, rendered_width, &t, window, cx));
         if margin_bottom > 0.0 {
