@@ -371,3 +371,199 @@ fn thread_reply_triggers_voice_auto_speak_once_per_message_id() {
         .expect("check spoken");
     assert!(spoken, "Voice::auto_speak should record the newly arrived thread message");
 }
+
+#[test]
+fn margin_threads_stay_locked_to_anchors_while_scrolling_tall_code_note() {
+    use std::collections::HashMap;
+    use duragon_core::model::{Thread, ThreadKind};
+    use gpui_kit::{point, Modifiers, MouseMoveEvent, PlatformInput, ScrollDelta, ScrollEvent, ScrollSource, TouchPhase};
+
+    let code1 = (0..38)
+        .map(|i| {
+            if i == 17 {
+                "\tfor (int j = 0; j < 26; j++) {\n\t    sum += letters[j];"
+            } else {
+                "    int x = i * 2 + 1; // line padding for tall code block 1"
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+    let code2 = (0..44)
+        .map(|i| {
+            if i == 35 {
+                "\t    palindrome = (char)('A' + cur_letter) + palindrome + (char)('A' + cur_letter);"
+            } else {
+                "    int y = j * 3 + 2; // line padding for tall code block 2"
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+    let code3 = (0..46)
+        .map(|_| "    int z = k * 4 + 3; // line padding for tall code block 3")
+        .collect::<Vec<_>>()
+        .join("\n");
+
+    let q1 = "for (int j = 0; j < 26; j++) {\n\t    sum += letters[j];";
+    let q2 = "palindrome = (char)('A' + cur_letter) + palindrome + (char)('A' + cur_letter);";
+    let reply_quote = "Do you keep in your context all the other things in the note?";
+
+    let doc = json!({
+        "type": "doc",
+        "content": [
+            { "type": "title", "content": [{ "type": "text", "text": "Competitive programming." }] },
+            { "type": "paragraph", "content": [{ "type": "text", "text": "Im solving the CSES problem about palindrome reorder:" }] },
+            { "type": "codeBlock", "attrs": { "language": null }, "content": [{ "type": "text", "text": code1 }] },
+            { "type": "paragraph", "content": [{ "type": "text", "text": reply_quote }] },
+            { "type": "paragraph", "content": [{ "type": "text", "text": "This is my new code for that problem:" }] },
+            { "type": "codeBlock", "attrs": { "language": null }, "content": [{ "type": "text", "text": code2 }] },
+            { "type": "paragraph", "content": [{ "type": "text", "text": "This was my last code:" }] },
+            { "type": "codeBlock", "attrs": { "language": null }, "content": [{ "type": "text", "text": code3 }] },
+            { "type": "paragraph" }
+        ]
+    });
+
+    let fixture = Fixture {
+        notes: vec![("Competitive programming.".into(), doc)],
+        open_threads: vec![
+            ("Competitive programming.".into(), q1.into()),
+            ("Competitive programming.".into(), q2.into()),
+        ],
+        replace_default_note: true,
+        ..Fixture::default()
+    };
+
+    let mut h = launch_with(fixture, Root::App, size(px(1600.), px(900.)));
+    h.cx.update_window(h.window, |_, _, cx| {
+        Models::cloned(cx).settings.update(cx, |s, cx| {
+            s.update(
+                |v| {
+                    v.question_placement = QuestionPlacement::Both;
+                    v.page_width = Some(749.0);
+                },
+                cx,
+            );
+        });
+        // Add an inline reply thread between code block 1 and code block 2, matching the real note.
+        let scope = Models::get(cx).session.read(cx).scope().unwrap().clone();
+        let note_id = scope.id.clone();
+        let reply = Thread {
+            id: "inline-reply-between-code".into(),
+            note_id: note_id.clone(),
+            quote: reply_quote.into(),
+            kind: ThreadKind::Reply,
+            status: ThreadStatus::Open,
+            pinned: false,
+            created_at: 50,
+            messages: vec![Message {
+                id: "reply-msg-1".into(),
+                note_id,
+                thread_id: Some("inline-reply-between-code".into()),
+                author: Author::Riddled,
+                text: "Yes, I see the full note including all previous code blocks, algorithms, and paragraphs above and below this line.".into(),
+                drawing: DrawingState::None,
+                svg: None,
+                sources: Vec::new(),
+                symbols: Vec::new(),
+                trimmed: false,
+                created_at: 51,
+            }],
+        };
+        scope.threads.update(cx, |th, cx| th.apply(CoreEvent::Thread(reply), cx));
+    })
+    .expect("settings and inline reply");
+    h.draw().advance(Duration::from_millis(600));
+    h.draw();
+
+    let ws = h.workspace.clone().expect("workspace");
+    let mut locked_y: HashMap<String, f32> = HashMap::new();
+
+    let mut check_step = |h: &mut Harness, label: &str| {
+        h.cx.update_window(h.window, |_, _, cx| {
+            let page = ws.read(cx).page.read(cx);
+            let eb = page.editor_bounds().expect("editor bounds");
+            let margin = page.margin.read(cx);
+            let slots = margin.last_slots().to_vec();
+            let scope = Models::get(cx).session.read(cx).scope().unwrap();
+            let ed = scope.editor.as_ref().unwrap().read(cx);
+            let geo_rc = ed.geometry();
+            let geo = geo_rc.borrow();
+            let geo_origin_y = f32::from(geo.origin.expect("geo origin").y);
+            let eb_y = f32::from(eb.origin.y);
+            // Regression guard: `flow` top padding must never collapse out of `NoteEditor` and
+            // shift `editor_bounds` relative to `FrameGeometry::origin`.
+            assert!(
+                (eb_y - geo_origin_y).abs() < 0.5,
+                "[{label}] editor_bounds.y ({eb_y:.1}) diverged from FrameGeometry::origin.y ({geo_origin_y:.1})"
+            );
+            assert_eq!(slots.len(), 2, "[{label}] expected 2 margin slots");
+            for (tid, _side, _lx, sy, _w) in slots {
+                let ar = ed.anchor_range(&tid).expect("anchor range");
+                if let Some(ag) = geo.anchor_geometry(ar) {
+                    let expected = (eb_y - (-page.scroll_y())) + (f32::from(ag.top) - geo_origin_y);
+                    assert!(
+                        (sy - expected).abs() < 1.0,
+                        "[{label}] visible thread {tid} at slot_y={sy:.1}, expected anchor y={expected:.1}"
+                    );
+                    if let Some(&prev) = locked_y.get(&tid) {
+                        assert!(
+                            (sy - prev).abs() < 1.0,
+                            "[{label}] thread {tid} moved from {prev:.1} to {sy:.1} while scrolling"
+                        );
+                    } else {
+                        locked_y.insert(tid, sy);
+                    }
+                } else if let Some(&prev) = locked_y.get(&tid) {
+                    assert!(
+                        (sy - prev).abs() < 1.0,
+                        "[{label}] offscreen thread {tid} drifted from {prev:.1} to {sy:.1}"
+                    );
+                }
+            }
+        })
+        .expect("check");
+    };
+
+    let wheel = |h: &mut Harness, dy: f32| {
+        h.cx.update_window(h.window, |_, window, cx| {
+            let pos = point(px(800.), px(450.));
+            window.dispatch_event(
+                PlatformInput::MouseMove(MouseMoveEvent {
+                    position: pos,
+                    pressed_button: None,
+                    modifiers: Modifiers::default(),
+                }),
+                cx,
+            );
+            window.dispatch_event(
+                PlatformInput::Scroll(ScrollEvent {
+                    position: pos,
+                    delta: ScrollDelta::Pixels(point(px(0.), px(dy))),
+                    modifiers: Modifiers::default(),
+                    touch_phase: TouchPhase::Moved,
+                    source: ScrollSource::default(),
+                }),
+                cx,
+            );
+        })
+        .expect("wheel");
+        h.draw().advance(Duration::from_millis(50));
+        h.draw();
+    };
+
+    check_step(&mut h, "init");
+    for step in 1..=14 {
+        wheel(&mut h, -200.0);
+        check_step(&mut h, &format!("down-{step}"));
+    }
+    h.advance(Duration::from_millis(500));
+    h.draw();
+    check_step(&mut h, "bottom-settled");
+    for step in 1..=14 {
+        wheel(&mut h, 200.0);
+        check_step(&mut h, &format!("up-{step}"));
+    }
+    h.advance(Duration::from_millis(500));
+    h.draw();
+    check_step(&mut h, "top-settled");
+    assert_eq!(locked_y.len(), 2, "both threads should have been measured during the scroll pass");
+}

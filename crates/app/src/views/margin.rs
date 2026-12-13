@@ -241,6 +241,10 @@ pub struct MarginLayer {
     height_changed: Rc<Cell<bool>>,
     margin_bottom: f32,
     last_top: HashMap<String, f32>,
+    /// Last measured `(BlockKey, anchor_y - block_top)` per thread so virtualized offscreen anchors
+    /// keep their exact sub-pixel offset and move with their block if heights above them change.
+    anchor_intra_y: HashMap<String, (duragon_editor::BlockKey, f32)>,
+    last_measure_key: (i32, i32),
     page_origin: Rc<Cell<Option<Point<Pixels>>>>,
     /// Same-frame `page_col` and `editor` window origins recorded by `Page` (scroll-invariant difference).
     page_col_origin: Rc<Cell<Option<Point<Pixels>>>>,
@@ -284,6 +288,8 @@ impl MarginLayer {
             height_changed: Rc::new(Cell::new(false)),
             margin_bottom: 0.0,
             last_top: HashMap::new(),
+            anchor_intra_y: HashMap::new(),
+            last_measure_key: (0, 0),
             page_origin: Rc::new(Cell::new(None)),
             page_col_origin,
             editor_bounds,
@@ -372,6 +378,7 @@ impl Render for MarginLayer {
             self.cards.clear();
             self.heights.borrow_mut().clear();
             self.last_top.clear();
+            self.anchor_intra_y.clear();
             self.pencil_started.clear();
             self.pencil_fading.clear();
             self.update_margin_bottom(0.0, cx);
@@ -480,6 +487,12 @@ impl Render for MarginLayer {
             }))
             .collect();
 
+        let note_size = f32::from(t.size.note);
+        let measure_key = (page_width.round() as i32, (note_size * 10.0).round() as i32);
+        if measure_key != self.last_measure_key {
+            self.last_measure_key = measure_key;
+            self.anchor_intra_y.clear();
+        }
         let layout_key = (page_width.round() as i32, vw.round() as i32, question_threads.len());
         let layout_changed = layout_key != self.last_layout_key;
         if layout_changed {
@@ -504,6 +517,9 @@ impl Render for MarginLayer {
             let mut inputs = Vec::with_capacity(question_threads.len());
             for (tid, created_at) in &question_threads {
                 let anchor_range = editor.read(cx).anchor_range(tid);
+                let block_top = anchor_range
+                    .as_ref()
+                    .and_then(|r| editor.read(cx).block_top_for_pos(r.start, page_width, note_size));
                 let live_top = anchor_range
                     .clone()
                     .and_then(|r| geo.anchor_geometry(r))
@@ -513,7 +529,11 @@ impl Render for MarginLayer {
                         // prepaint, and `editor_offset_y` is page_col-local from `Page`'s prepaint,
                         // so scrolling while `NoteEditor` is cached never shifts margin cards.
                         if let (Some(goy), Some(eoff)) = (geo_origin_y, editor_offset_y) {
-                            Some(eoff + (f32::from(ag.top) - goy))
+                            let rel = f32::from(ag.top) - goy;
+                            if let Some((bkey, btop)) = block_top {
+                                self.anchor_intra_y.insert(tid.clone(), (bkey, rel - btop));
+                            }
+                            Some(eoff + rel)
                         } else {
                             fallback_origin_y.map(|oy| f32::from(ag.top) - oy)
                         }
@@ -521,15 +541,22 @@ impl Render for MarginLayer {
                 if let Some(top) = live_top {
                     self.last_top.insert(tid.clone(), top);
                 }
-                // For offscreen virtualized passages that have not been painted yet, place the
-                // thread near its estimated document block position instead of piling it at the top.
+                // For virtualized offscreen passages that still exist in the note, place the card
+                // from its measured intra-block offset (or intra-block line estimate before first
+                // paint) so scrolling offscreen neither moves nor orphans the thread.
                 let anchor_top = live_top.or_else(|| {
-                    if self.last_top.contains_key(tid) {
-                        return None;
-                    }
-                    let r = anchor_range?;
+                    let r = anchor_range.as_ref()?;
                     let eoff = editor_offset_y?;
-                    let est = editor.read(cx).estimated_y_for_pos(r.start, page_width, f32::from(t.size.note))?;
+                    if let Some((bkey, btop)) = block_top {
+                        if let Some(&(cached_key, intra)) = self.anchor_intra_y.get(tid) {
+                            if cached_key == bkey {
+                                let top = eoff + btop + intra;
+                                self.last_top.insert(tid.clone(), top);
+                                return Some(top);
+                            }
+                        }
+                    }
+                    let est = editor.read(cx).estimated_y_for_pos(r.start, page_width, note_size)?;
                     Some(eoff + est)
                 });
                 inputs.push(SlotInput {
@@ -781,7 +808,11 @@ impl Render for MarginLayer {
                 1.0
             };
 
-            let (slot_y, slot_op) = if resizing {
+            // Do not prime `transition_visual` from an unmeasured offscreen estimate; once the
+            // anchor first enters the viewport and gets measured, `transition_visual` initializes
+            // directly at the exact anchor position instead of gliding from the estimate.
+            let unmeasured = !slot.orphan && !self.anchor_intra_y.contains_key(&slot.id);
+            let (slot_y, slot_op) = if resizing || unmeasured {
                 (slot.y, target_op)
             } else {
                 let v = transition_visual(

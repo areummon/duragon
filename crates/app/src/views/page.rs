@@ -273,6 +273,8 @@ impl Page {
                 div()
                     .relative()
                     .w_full()
+                    .flex()
+                    .flex_col()
                     .child(
                         canvas(
                             move |bounds, _, _| bounds_out.set(Some(bounds)),

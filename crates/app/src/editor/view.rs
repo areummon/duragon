@@ -373,8 +373,37 @@ impl NoteEditor {
         self.riddle.anchors.range(thread_id)
     }
 
-    /// Estimated top-of-block y in editor-local pixels for `pos`, used for offscreen virtualized
-    /// margin thread anchors before their block scrolls into view.
+    /// Top-of-block `(BlockKey, y)` in editor-local pixels for the top-level block containing `pos`,
+    /// using measured heights where available and estimates elsewhere (matching `NoteEditor::layout`).
+    pub fn block_top_for_pos(&self, pos: Pos, width: f32, size: f32) -> Option<(BlockKey, f32)> {
+        let blocks = self.state.doc.children();
+        if blocks.is_empty() {
+            return None;
+        }
+        let mut y = 0.0f32;
+        let mut prev: Option<Container> = None;
+        let mut cur = 0u32;
+        for (i, block) in blocks.iter().enumerate() {
+            let c = container_of(block);
+            y += match (&prev, i) {
+                (_, 0) => super::layout::margin_top(&c, Ctx::Top),
+                (Some(p), _) => gap(p, &c, Ctx::Top),
+                _ => 0.0,
+            };
+            let end = cur + block.size();
+            if pos.get() <= end {
+                return Some((block.key(), y));
+            }
+            let h = self.heights.get(&block.key()).copied().unwrap_or_else(|| estimate(block, width, size));
+            y += h;
+            prev = Some(c);
+            cur = end;
+        }
+        blocks.last().map(|b| (b.key(), y))
+    }
+
+    /// Estimated y in editor-local pixels for `pos` (block top plus intra-block line offset), used
+    /// for offscreen virtualized margin thread anchors before their block scrolls into view.
     pub fn estimated_y_for_pos(&self, pos: Pos, width: f32, size: f32) -> Option<f32> {
         let blocks = self.state.doc.children();
         if blocks.is_empty() {
@@ -383,16 +412,20 @@ impl NoteEditor {
         let mut y = 0.0f32;
         let mut prev: Option<Container> = None;
         let mut cur = 0u32;
-        for block in blocks {
+        for (i, block) in blocks.iter().enumerate() {
             let c = container_of(block);
-            if let Some(p) = prev.as_ref() {
-                y += gap(p, &c, Ctx::Top);
-            }
+            y += match (&prev, i) {
+                (_, 0) => super::layout::margin_top(&c, Ctx::Top),
+                (Some(p), _) => gap(p, &c, Ctx::Top),
+                _ => 0.0,
+            };
             let end = cur + block.size();
-            if pos.get() <= end {
-                return Some(y);
-            }
             let h = self.heights.get(&block.key()).copied().unwrap_or_else(|| estimate(block, width, size));
+            if pos.get() <= end {
+                let local = pos.get().saturating_sub(cur + 1);
+                let intra = super::layout::estimate_pos_offset(block, local, width, size).min((h - size).max(0.0));
+                return Some(y + intra);
+            }
             y += h;
             prev = Some(c);
             cur = end;
@@ -1935,16 +1968,21 @@ impl Render for NoteEditor {
         } else {
             tops.get(first).copied().unwrap_or(0.0) - self.scroll_y
         };
-        let flow = div()
-            .w_full()
-            .mt(px(offset))
-            .flex()
-            .flex_col()
-            .children(items)
-            .on_children_prepainted(move |bounds, _, _| {
-                *measured.borrow_mut() = keys.iter().zip(&bounds).map(|(k, b)| (*k, f32::from(b.size.height))).collect();
-                geometry.borrow_mut().blocks = keys.iter().copied().zip(bounds).collect();
-            });
+        let mut flow = div().w_full().flex().flex_col();
+        // In embedded mode `offset >= 0` is applied as top padding so `flow` has zero outer margin
+        // (preventing Taffy block margin collapse from shifting `editor_bounds` on re-render) and
+        // `EditorElement::prepaint`'s `bounds.origin.y` always equals the true document top.
+        let flow_offset_y = if self.embedded {
+            flow = flow.pt(px(offset));
+            0.0
+        } else {
+            flow = flow.mt(px(offset));
+            offset
+        };
+        let flow = flow.children(items).on_children_prepainted(move |bounds, _, _| {
+            *measured.borrow_mut() = keys.iter().zip(&bounds).map(|(k, b)| (*k, f32::from(b.size.height))).collect();
+            geometry.borrow_mut().blocks = keys.iter().copied().zip(bounds).collect();
+        });
 
         let mut hand_ranges: Vec<Range<Pos>> = Vec::new();
         for (b, &origin) in blocks.iter().zip(&origins) {
@@ -1958,7 +1996,7 @@ impl Render for NoteEditor {
         }
 
         let mut el = EditorElement::new(flow.into_any_element(), leaf_infos, self.geometry.clone()).with_decorations(decorations);
-        el.flow_offset_y = offset;
+        el.flow_offset_y = flow_offset_y;
         el.dotted_underlines = dotted_underlines;
         el.hand_ranges = hand_ranges;
         el.input_handler = Some((self.focus.clone(), cx.entity()));
@@ -1992,6 +2030,8 @@ impl Render for NoteEditor {
         let mut root = div()
             .id("note-editor")
             .relative()
+            .flex()
+            .flex_col()
             .track_focus(&self.focus)
             .cursor(editor_cursor)
             .font_family(t.font.serif)

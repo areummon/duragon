@@ -82,12 +82,79 @@ pub fn estimate(block: &Node, width: f32, size: f32) -> f32 {
         NodeType::Paragraph => line * text_lines(block, width, size),
         NodeType::CodeBlock { .. } => {
             let lines = block.children().iter().filter_map(|c| c.text()).map(|t| t.lines().count().max(1)).sum::<usize>().max(1);
-            lines as f32 * (size * 0.95) * LINE_HEIGHT + 28.0
+            // 14px top/bottom padding + 1.5px top/bottom border = 31px chrome.
+            lines as f32 * (size * 0.95) * LINE_HEIGHT + 31.0
         }
         NodeType::HorizontalRule => 24.0,
         NodeType::Blockquote => block.children().iter().map(|c| estimate(c, (width - 48.0).max(1.0), size) + 12.0).sum::<f32>().max(line),
         NodeType::BulletList | NodeType::OrderedList { .. } => {
             block.children().iter().map(|i| i.children().iter().map(|c| estimate(c, width - size * 1.5, size)).sum::<f32>() + ITEM_GAP).sum::<f32>().max(line)
+        }
+        _ => 0.0,
+    }
+}
+
+/// Estimated vertical offset (in pixels) of a byte position `local_offset` inside `block`
+/// (measured from `block`'s content start, after its opening token). Used to place margin threads
+/// anchored inside tall virtualized offscreen blocks (such as multi-line code blocks) near their
+/// real line before that block enters the viewport.
+pub fn estimate_pos_offset(block: &Node, local_offset: u32, width: f32, size: f32) -> f32 {
+    let mut rem = local_offset as usize;
+    match block.ty() {
+        NodeType::CodeBlock { .. } => {
+            let mut newlines = 0usize;
+            for child in block.children() {
+                if rem == 0 {
+                    break;
+                }
+                if let Some(t) = child.text() {
+                    let take = rem.min(t.len());
+                    let mut end = take;
+                    while end > 0 && !t.is_char_boundary(end) {
+                        end -= 1;
+                    }
+                    newlines += t[..end].bytes().filter(|&b| b == b'\n').count();
+                    rem = rem.saturating_sub(t.len());
+                } else {
+                    rem = rem.saturating_sub(child.size() as usize);
+                }
+            }
+            15.5 + newlines as f32 * (size * 0.95) * LINE_HEIGHT
+        }
+        NodeType::Paragraph | NodeType::Heading(_) | NodeType::Title => {
+            let text_size = match block.ty() {
+                NodeType::Title => super::project::TITLE_SIZE,
+                NodeType::Heading(l) => size * super::project::heading_metrics(l.get()).0,
+                _ => size,
+            };
+            let line_h = match block.ty() {
+                NodeType::Title => text_size * 1.2,
+                _ => text_size * LINE_HEIGHT,
+            };
+            let per_line = (width / (text_size * 0.5)).max(1.0);
+            let mut chars = 0usize;
+            let mut hard_breaks = 0usize;
+            for child in block.children() {
+                if rem == 0 {
+                    break;
+                }
+                if let Some(t) = child.text() {
+                    let take = rem.min(t.len());
+                    let mut end = take;
+                    while end > 0 && !t.is_char_boundary(end) {
+                        end -= 1;
+                    }
+                    chars += t[..end].chars().count();
+                    rem = rem.saturating_sub(t.len());
+                } else {
+                    if matches!(child.ty(), NodeType::HardBreak) {
+                        hard_breaks += 1;
+                    }
+                    rem = rem.saturating_sub(child.size() as usize);
+                }
+            }
+            let wrapped_lines = (chars as f32 / per_line).floor() + hard_breaks as f32;
+            wrapped_lines * line_h
         }
         _ => 0.0,
     }
