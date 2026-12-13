@@ -54,6 +54,8 @@ impl TipFade {
 pub struct SymbolTip {
     owner: Option<ElementId>,
     fade: Option<TipFade>,
+    last_frame: Option<Instant>,
+    owner_seen: Option<Instant>,
 }
 
 impl Global for SymbolTip {}
@@ -62,6 +64,11 @@ impl SymbolTip {
     /// A symbol reports each frame whether it wants the tip. Returns the tip's opacity when this symbol is the one
     /// drawing it, and `None` when another symbol is or the tip is gone.
     pub fn visit(&mut self, id: &ElementId, shown: bool, now: Instant) -> Option<(f32, bool)> {
+        if self.last_frame.is_some_and(|t| t != now) && self.owner.is_some() && self.owner_seen != self.last_frame {
+            self.owner = None;
+            self.fade = Some(TipFade::new(now));
+        }
+        self.last_frame = Some(now);
         let fade = self.fade.get_or_insert_with(|| TipFade::new(now));
         if shown {
             self.owner = Some(id.clone());
@@ -69,10 +76,16 @@ impl SymbolTip {
         if self.owner.as_ref() != Some(id) {
             return None;
         }
+        self.owner_seen = Some(now);
         fade.aim(shown, now);
         let opacity = fade.opacity(now);
         let running = !fade.settled(now);
-        (shown || opacity > 0.0 || running).then_some((opacity, running))
+        if shown || opacity > 0.0 || running {
+            Some((opacity, running))
+        } else {
+            self.owner = None;
+            None
+        }
     }
 }
 
@@ -131,5 +144,21 @@ mod tests {
             assert_eq!(b_opacity.map(|v| v.0), Some(1.0), "b takes it at full opacity, a_first={a_first}");
             assert_eq!(tip.visit(&b, true, ms(t0, 310)).unwrap().0, 1.0);
         }
+    }
+
+    #[test]
+    fn unmounting_a_hovered_symbol_resets_fade_so_the_next_symbol_fades_in_from_zero() {
+        let (mut tip, t0, a, b) = (SymbolTip::default(), Instant::now(), id("a"), id("b"));
+        tip.visit(&a, true, t0);
+        assert_eq!(tip.visit(&a, true, ms(t0, 150)).unwrap().0, 1.0);
+
+        // `a` unmounts without ever reporting `shown = false`; another formula renders unhovered.
+        assert!(tip.visit(&b, false, ms(t0, 200)).is_none());
+
+        // Hovering `b` later must fade in from 0.0 instead of snapping to 1.0.
+        assert_eq!(tip.visit(&b, true, ms(t0, 300)), Some((0.0, true)));
+        let half = tip.visit(&b, true, ms(t0, 375)).unwrap().0;
+        assert!((half - tokens::UI.ease.sample(0.5)).abs() < 1e-4, "{half}");
+        assert_eq!(tip.visit(&b, true, ms(t0, 450)), Some((1.0, false)));
     }
 }

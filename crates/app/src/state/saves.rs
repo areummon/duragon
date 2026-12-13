@@ -5,6 +5,7 @@
 //! `hold` gives one operation (delete, revision restore) a note to itself: what waits is stored first, and writes
 //! that arrive while it runs are refused.
 use std::collections::{HashMap, VecDeque};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use futures::channel::oneshot;
@@ -63,6 +64,9 @@ impl Slot {
 pub struct Saves {
     notes: HashMap<String, Slot>,
     failing: bool,
+    /// Per-note write generation shared with background writes so a synchronous close flush cannot be overwritten
+    /// by an older in-flight write that reaches SQLite later.
+    write_gate: Arc<Mutex<HashMap<String, u64>>>,
 }
 
 fn save_failed() -> Failure {
@@ -163,12 +167,14 @@ impl Saves {
             }
         }
         let Some(services) = cx.try_global::<Services>() else { return };
+        let mut gate = self.write_gate.lock().unwrap_or_else(|e| e.into_inner());
         for (note_id, slot) in &mut self.notes {
             if slot.refusing {
                 continue;
             }
             slot.retry = None;
             if let Some(doc) = slot.pending.take() {
+                *gate.entry(note_id.clone()).or_insert(0) += 1;
                 let _ = services.db.save_note_raw(note_id, &doc.title, &doc.json, &doc.plain);
             }
         }
@@ -233,8 +239,14 @@ impl Saves {
         slot.in_flight = true;
         let id_for_db = note_id.clone();
         let doc_for_db = doc.clone();
+        let write_gate = self.write_gate.clone();
+        let generation = write_gate.lock().unwrap_or_else(|e| e.into_inner()).get(&note_id).copied().unwrap_or(0);
         let task = Services::query(cx, move |s| {
-            s.db.save_note_raw(&id_for_db, &doc_for_db.title, &doc_for_db.json, &doc_for_db.plain)
+            let gate = write_gate.lock().unwrap_or_else(|e| e.into_inner());
+            if gate.get(&id_for_db).copied().unwrap_or(0) != generation {
+                return Ok(None);
+            }
+            s.db.save_note_raw(&id_for_db, &doc_for_db.title, &doc_for_db.json, &doc_for_db.plain).map(Some)
         });
         cx.spawn(async move |this, cx| {
             let result = task.await;
@@ -247,7 +259,7 @@ impl Saves {
         &mut self,
         note_id: String,
         doc: SaveDoc,
-        result: Result<duragon_core::model::NoteMeta, Failure>,
+        result: Result<Option<duragon_core::model::NoteMeta>, Failure>,
         cx: &mut Context<Self>,
     ) {
         // A slot forgotten while this write was out is not this write's to finish.
@@ -256,7 +268,7 @@ impl Saves {
         };
         slot.in_flight = false;
         match result {
-            Ok(meta) => {
+            Ok(Some(meta)) => {
                 self.failing = false;
                 let models = Models::get(cx).clone();
                 models.library.update(cx, |lib, cx| lib.upsert(meta.clone(), cx));
@@ -270,6 +282,7 @@ impl Saves {
                 }
                 self.kick(note_id, cx);
             }
+            Ok(None) => self.kick(note_id, cx),
             // Newer words came in meanwhile: they are the ones to try.
             Err(_) if slot.pending.is_some() => self.kick(note_id, cx),
             Err(_) => {

@@ -313,6 +313,54 @@ fn closing_writes_the_words_waiting_for_every_note_that_is_not_held() {
     h.cx.update(|_| drop(held));
 }
 
+#[test]
+fn closing_flushes_queued_words_for_multiple_notes_before_settling() {
+    let mut h = two_notes();
+    let (alpha, beta) = (id_of(&mut h, "Alpha"), id_of(&mut h, "Beta"));
+    let doc = |title: &str, body: &str| SaveDoc {
+        title: title.into(),
+        json: note_doc(title, body).to_string(),
+        plain: format!("{title}\n{body}"),
+    };
+    let saves = h.cx.update(|cx| Models::get(cx).saves.clone());
+    h.cx.update(|cx| {
+        saves.update(cx, |s, cx| {
+            assert!(s.put(alpha.clone(), doc("Alpha", "alpha first"), cx));
+            assert!(s.put(alpha.clone(), doc("Alpha", "alpha last"), cx));
+            assert!(s.put(beta.clone(), doc("Beta", "beta first"), cx));
+            assert!(s.put(beta.clone(), doc("Beta", "beta last"), cx));
+            s.store_all_now(None, cx);
+        });
+    });
+    assert_eq!(plain(&h, &alpha), "Alpha\nalpha last");
+    assert_eq!(plain(&h, &beta), "Beta\nbeta last");
+    h.settle();
+    assert_eq!(plain(&h, &alpha), "Alpha\nalpha last");
+    assert_eq!(plain(&h, &beta), "Beta\nbeta last");
+}
+
+#[test]
+fn in_flight_write_cannot_overwrite_words_flushed_on_close() {
+    let mut h = two_notes();
+    let alpha = id_of(&mut h, "Alpha");
+    let doc = |body: &str| SaveDoc {
+        title: "Alpha".into(),
+        json: note_doc("Alpha", body).to_string(),
+        plain: format!("Alpha\n{body}"),
+    };
+    let saves = h.cx.update(|cx| Models::get(cx).saves.clone());
+    h.cx.update(|cx| {
+        saves.update(cx, |s, cx| {
+            assert!(s.put(alpha.clone(), doc("typed first"), cx));
+            assert!(s.put(alpha.clone(), doc("typed last"), cx));
+            s.store_all_now(None, cx);
+        });
+    });
+    assert_eq!(plain(&h, &alpha), "Alpha\ntyped last");
+    h.settle();
+    assert_eq!(plain(&h, &alpha), "Alpha\ntyped last");
+}
+
 /// The document range of each note link, with its target.
 fn note_links(doc: &Node) -> Vec<(std::ops::Range<duragon_editor::Pos>, String)> {
     fn walk(node: &Node, base: u32, out: &mut Vec<(std::ops::Range<duragon_editor::Pos>, String)>) {

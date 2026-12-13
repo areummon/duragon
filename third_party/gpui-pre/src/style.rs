@@ -361,6 +361,27 @@ pub struct OutlineRing {
     pub color: Hsla,
 }
 
+impl OutlineRing {
+    /// Corner radii of the painted ring: square corners (`0`) stay square, rounded corners grow by `offset + width`
+    /// (clamped at `0` for inset rings).
+    pub fn corner_radii(self, element_radii: Corners<Pixels>) -> Corners<Pixels> {
+        let grow = self.offset + self.width;
+        let corner = |r: Pixels| {
+            if r <= px(0.) {
+                px(0.)
+            } else {
+                (r + grow).max(px(0.))
+            }
+        };
+        Corners {
+            top_left: corner(element_radii.top_left),
+            top_right: corner(element_radii.top_right),
+            bottom_right: corner(element_radii.bottom_right),
+            bottom_left: corner(element_radii.bottom_left),
+        }
+    }
+}
+
 /// The possible values of the box-shadow property
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct BoxShadow {
@@ -786,7 +807,7 @@ impl Style {
         }
 
         if let Some(color) = self.dotted_underline {
-            let y = bounds.bottom() - px(2.);
+            let y = bounds.bottom();
             let mut x = bounds.left();
             while x < bounds.right() {
                 window.paint_quad(fill(
@@ -806,12 +827,7 @@ impl Style {
                 origin: bounds.origin - point(grow, grow),
                 size: bounds.size + size(grow * 2., grow * 2.),
             };
-            let radii = Corners {
-                top_left: (corner_radii.top_left + grow).max(px(0.)),
-                top_right: (corner_radii.top_right + grow).max(px(0.)),
-                bottom_right: (corner_radii.bottom_right + grow).max(px(0.)),
-                bottom_left: (corner_radii.bottom_left + grow).max(px(0.)),
-            };
+            let radii = o.corner_radii(corner_radii);
             let mut transparent = o.color;
             transparent.a = 0.;
             window.paint_quad(quad(

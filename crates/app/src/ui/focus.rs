@@ -372,3 +372,32 @@ pub fn take_focus_on_open(
     }
     *was_open = open;
 }
+
+#[cfg(test)]
+mod tests {
+    use core::prelude::v1::test;
+
+    use super::*;
+
+    #[test]
+    fn outline_ring_keeps_square_corners_square_and_grows_rounded_corners() {
+        let ring = OutlineRing { width: px(1.), offset: px(2.), color: Hsla::default() };
+        assert_eq!(ring.corner_radii(Corners::all(px(0.))), Corners::all(px(0.)));
+        assert_eq!(ring.corner_radii(Corners::all(px(6.))), Corners::all(px(9.)));
+
+        let mixed = Corners {
+            top_left: px(0.),
+            top_right: px(6.),
+            bottom_right: px(0.),
+            bottom_left: px(4.),
+        };
+        assert_eq!(
+            ring.corner_radii(mixed),
+            Corners { top_left: px(0.), top_right: px(9.), bottom_right: px(0.), bottom_left: px(7.) }
+        );
+
+        let inset = OutlineRing { width: px(1.), offset: px(-4.), color: Hsla::default() };
+        assert_eq!(inset.corner_radii(Corners::all(px(11.))), Corners::all(px(8.)));
+        assert_eq!(inset.corner_radii(Corners::all(px(2.))), Corners::all(px(0.)));
+    }
+}
