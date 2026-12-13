@@ -120,7 +120,7 @@ pub fn render_sources(sources: &[Source], t: &Theme, window: &mut Window, cx: &m
 
     for (i, src) in sources.iter().take(3).enumerate() {
         if i > 0 {
-            row = row.child(div().text_color(t.c.faint).child("Â·"));
+            row = row.child(div().text_color(t.c.faint).child("\u{00B7}"));
         }
         let url = src.url.clone();
         let label = host_of(&src.url);
@@ -956,7 +956,7 @@ impl Render for ThreadCard {
 
         let mut body = div().w_full().flex().flex_col();
 
-        // The "â Earlier" row is reserved as soon as the thread overflows, so it never shifts the text; the
+        // The "\u{2191} Earlier" row is reserved as soon as the thread overflows, so it never shifts the text; the
         // pill itself only shows once scrolled.
         if self.overflows {
             let scroll_handle = self.scroll.clone();
@@ -987,7 +987,7 @@ impl Render for ThreadCard {
                 );
             }
             body = body.child(
-                div().w_full().h(px(24.)).mb(px(6.)).flex().justify_center().items_center().child(pill.child("â Earlier")),
+                div().w_full().h(px(24.)).mb(px(6.)).flex().justify_center().items_center().child(pill.child("\u{2191} Earlier")),
             );
         }
 

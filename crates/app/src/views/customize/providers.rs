@@ -132,9 +132,9 @@ impl Access {
             Self::Saved(masked) => masked.clone(),
             Self::System(_) => "Key from your system".into(),
             Self::Missing => "Needs a key".into(),
-            Self::Unknown => "Key canât be read".into(),
-            Self::Checking => "Checkingâ¦".into(),
-            Self::Stopped(_) => "Canât be reached".into(),
+            Self::Unknown => "Key can\u{2019}t be read".into(),
+            Self::Checking => "Checking\u{2026}".into(),
+            Self::Stopped(_) => "Can\u{2019}t be reached".into(),
             Self::Running(models) => match models.len() {
                 0 => "No models yet".into(),
                 1 => "1 model".into(),
@@ -171,8 +171,8 @@ impl ProviderView {
     pub fn problem(&self) -> Option<String> {
         match &self.access {
             Access::Missing => Some(format!("{} needs a key", self.provider.name)),
-            Access::Stopped(_) => Some(format!("{} canât be reached", self.provider.name)),
-            Access::Unknown => Some(format!("{}âs key canât be read", self.provider.name)),
+            Access::Stopped(_) => Some(format!("{} can\u{2019}t be reached", self.provider.name)),
+            Access::Unknown => Some(format!("{}\u{2019}s key can\u{2019}t be read", self.provider.name)),
             _ => None,
         }
     }
@@ -595,7 +595,7 @@ pub fn render(
                         this.begin_new_provider(window, cx);
                     }),
                 )
-                .child("Something elseâ¦"),
+                .child("Something else\u{2026}"),
         );
         if let Some(pop) = ui::popover("providers-add-pop", ui_state.add_menu_open, ui::Origin::TopRight, menu_content, { let me = cx.entity().downgrade(); std::rc::Rc::new(move |_, cx| { let _ = me.update(cx, |this, cx| { this.providers_ui.add_menu_open = false; cx.notify(); }); }) }, window, cx) {
             adder = adder.child(deferred(div().absolute().right_0().top(r(36.)).child(pop)).with_priority(35));
@@ -767,7 +767,7 @@ pub struct ModelGroup {
 }
 
 /// The model picker's groups for `typed` (`ModelPicker.svelte` `groups`): each provider's matching models, then
-/// "Use âtypedâ with" every ready provider that does not list it.
+/// "Use \u{201C}typed\u{201D} with" every ready provider that does not list it.
 pub fn model_groups(current: &ProviderView, views: &[ProviderView], current_model: &str, typed: &str) -> Vec<ModelGroup> {
     let q = typed.to_lowercase();
     let mut choices: Vec<&ProviderView> = vec![current];
@@ -804,7 +804,7 @@ pub fn model_groups(current: &ProviderView, views: &[ProviderView], current_mode
         })
         .map(|v| ModelOption { pid: v.provider.id.clone(), model: typed.to_string(), text: v.provider.name.clone() })
         .collect();
-    groups.push(ModelGroup { label: format!("Use â{typed}â with"), options: free });
+    groups.push(ModelGroup { label: format!("Use \u{201C}{typed}\u{201D} with"), options: free });
     groups.retain(|g| !g.options.is_empty());
     groups
 }
@@ -1188,7 +1188,7 @@ fn render_provider_body(
         let web = if search_status.is_some_and(|s| s.available) {
             "Uses your web search engine when Web is on."
         } else {
-            "It canât search the web."
+            "It can\u{2019}t search the web."
         };
         body = body.child(help_line(format!("{tip} {web}"), t));
         if p.kind == K::Local {
@@ -1246,7 +1246,7 @@ fn render_provider_body(
             );
             if !changing {
                 let change_pid = pid.clone();
-                to = to.child(div().text_color(t.c.faint).child("Â·")).child(
+                to = to.child(div().text_color(t.c.faint).child("\u{00B7}")).child(
                     quiet_button(SharedString::from(format!("prov-change-{pid}")), "Change", false, t).button_stop(t).on_click(cx.listener(
                         move |this, _, window, cx| {
                             this.providers_ui.changing_address.insert(change_pid.clone());
@@ -1351,7 +1351,7 @@ fn render_new_provider(ui_state: &ProvidersUiState, ready: bool, t: &Theme, wind
         };
         form = form.child(two(field(NewField::Name, "Name", name_ph, window, cx), field(NewField::Address, "Address", addr_ph, window, cx)));
         if kind == ProviderKind::Local {
-            form = form.child(help_line("It speaks OpenAIâs API, and lists its own models.", t));
+            form = form.child(help_line("It speaks OpenAI\u{2019}s API, and lists its own models.", t));
         } else {
             form = form.child(field(NewField::Models, "Models  Optional, separated by commas", "llama-3.3-70b-versatile, openai/gpt-oss-120b", window, cx));
         }
@@ -1522,7 +1522,7 @@ fn render_web_search(
         let key_text = match eng_status {
             Some(e) if e.has_stored_key => e.masked_key.clone().unwrap_or_else(|| "Key saved".into()),
             Some(e) if e.has_env_key => "Key from your system".into(),
-            Some(e) if e.error.is_some() => "Key canât be read".into(),
+            Some(e) if e.error.is_some() => "Key can\u{2019}t be read".into(),
             _ => "Not set".into(),
         };
 
