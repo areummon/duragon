@@ -6,11 +6,14 @@ use duragon_editor::{Node, NodeType};
 
 use super::project::Container;
 
-/// Base line height ratio (`1.25` -> `20.0px` at `16px`).
-pub const LINE_HEIGHT: f32 = 1.25;
+/// Base line height ratio (`1.45` -> `27.55px` at `19px`).
+pub const LINE_HEIGHT: f32 = 1.45;
 
-/// Baseline unit in pixels at default 16px text size (`16.0 * LINE_HEIGHT`).
-const LINE: f32 = 20.0;
+/// Baseline unit in pixels at default 19px text size.
+const LINE: f32 = 26.0;
+
+/// Vertical gap between consecutive top-level paragraphs.
+const PARA_GAP: f32 = 14.0;
 
 /// Where a run of sibling blocks sits.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -52,7 +55,7 @@ pub fn gap(prev: &Container, next: &Container, ctx: Ctx) -> f32 {
         && matches!(prev, Container::Text { role: TextRole::Paragraph, .. })
         && matches!(next, Container::Text { role: TextRole::Paragraph, .. })
     {
-        return 0.0;
+        return PARA_GAP;
     }
     margin_bottom(prev).max(margin_top(next, ctx))
 }
@@ -104,16 +107,16 @@ mod tests {
     }
 
     #[test]
-    fn consecutive_paragraphs_have_zero_gap_while_other_blocks_use_baseline_grid() {
+    fn consecutive_paragraphs_use_para_gap_while_other_blocks_use_baseline_grid() {
         let title = Container::Text { leaf: 0, role: TextRole::Title };
-        assert_eq!(gap(&para(), &para(), Ctx::Top), 0.0);
+        assert_eq!(gap(&para(), &para(), Ctx::Top), PARA_GAP);
         assert_eq!(gap(&title, &para(), Ctx::Top), 36.0);
-        assert_eq!(gap(&heading(1), &para(), Ctx::Top), 20.0);
-        assert_eq!(gap(&para(), &heading(1), Ctx::Top), 40.0);
-        assert_eq!(gap(&para(), &heading(2), Ctx::Top), 40.0);
-        assert_eq!(gap(&para(), &heading(3), Ctx::Top), 20.0);
-        assert_eq!(gap(&para(), &Container::Rule, Ctx::Top), 30.0);
-        assert_eq!(gap(&Container::Rule, &para(), Ctx::Top), 30.0);
+        assert_eq!(gap(&heading(1), &para(), Ctx::Top), LINE);
+        assert_eq!(gap(&para(), &heading(1), Ctx::Top), LINE * 2.0);
+        assert_eq!(gap(&para(), &heading(2), Ctx::Top), LINE * 2.0);
+        assert_eq!(gap(&para(), &heading(3), Ctx::Top), LINE);
+        assert_eq!(gap(&para(), &Container::Rule, Ctx::Top), LINE * 1.5);
+        assert_eq!(gap(&Container::Rule, &para(), Ctx::Top), LINE * 1.5);
         assert_eq!(gap(&para(), &para(), Ctx::Quote), 12.0);
         assert_eq!(gap(&para(), &para(), Ctx::Item), 0.0);
     }

@@ -447,8 +447,8 @@ impl ThreadCard {
                     id: SharedString::from(format!("thread-ink-{}-{}", self.thread_id, m.id)).into(),
                     text: &m.text,
                     font_family: if is_margin { t.font.serif } else { t.font.sans },
-                    font_size: if is_margin { 14.0 } else { 15.0 },
-                    line_height: if is_margin { 1.25 } else { 1.55 },
+                    font_size: if is_margin { 15.0 } else { 16.0 },
+                    line_height: if is_margin { 1.35 } else { 1.55 },
                     para_gap: 10.0,
                     color: t.c.graphite,
                     elapsed_ms: None,
@@ -646,7 +646,7 @@ impl Render for ThreadCard {
         let (font_size, line_height) = match self.variant {
             ThreadVariant::Dialog => (17.0, 1.5),
             ThreadVariant::Card | ThreadVariant::Inline => (note_size * 1.06, 1.55),
-            ThreadVariant::Margin(_) => (14.0, 1.25),
+            ThreadVariant::Margin(_) => (15.0, 1.35),
         };
         let body_font = if matches!(self.variant, ThreadVariant::Margin(_)) { t.font.serif } else { t.font.voice };
 

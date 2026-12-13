@@ -104,7 +104,7 @@ impl NoteHeaderRow {
             .rounded(px(6.))
             .bg(bg)
             .font_family(t.font.serif)
-            .text_size(px(13.))
+            .text_size(px(14.))
             .line_height(relative(1.0))
             .text_color(fg)
             .cursor(crate::cursors::hand())

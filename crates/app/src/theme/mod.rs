@@ -259,11 +259,11 @@ impl Theme {
             },
             size: Sizes {
                 note: px(match i.text_size {
-                    TextSize::Small => 15.0,
-                    TextSize::Default => 16.0,
-                    TextSize::Large => 18.0,
+                    TextSize::Small => 17.0,
+                    TextSize::Default => 19.0,
+                    TextSize::Large => 21.5,
                 }),
-                page_default: px(620.0),
+                page_default: px(680.0),
                 page_min: px(520.0),
                 page_max: px(1100.0),
                 top_bar: px(72.0),
@@ -528,7 +528,7 @@ mod tests {
         assert_eq!(d.c.riddle_line, hexa(0xe8e6df57));
         assert_eq!(d.c.veil, hexa(0x00000073));
         assert_eq!(l.font.small_caps, fonts::SMALL_CAPS);
-        assert_eq!(l.size.page_default, px(620.0));
+        assert_eq!(l.size.page_default, px(680.0));
         assert_eq!(l.size.border_thickness, px(1.5));
     }
 

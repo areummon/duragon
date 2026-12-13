@@ -1678,7 +1678,6 @@ impl Render for NoteEditor {
         }
         let sel = self.state.selection;
         let sel_endpoints = Some((sel.anchor(), sel.head(&self.state.doc)));
-        let all_blocks = self.state.doc.children();
         let projected: Vec<Rc<Projected>> = blocks
             .iter()
             .zip(&origins)
@@ -1730,27 +1729,6 @@ impl Render for NoteEditor {
                 })
                 .collect()
         };
-
-        // Splice first-line indent after inline widgets so `splice_inline_widgets` never turns the indent atom into raw text.
-        let indent_px = size * 1.5;
-        let projected: Vec<Rc<Projected>> = projected
-            .into_iter()
-            .enumerate()
-            .map(|(k, p)| {
-                let b = &blocks[k];
-                let doc_idx = first + k;
-                let prev_is_prose_para = doc_idx > 0
-                    && matches!(all_blocks[doc_idx - 1].ty(), NodeType::Paragraph)
-                    && !duragon_editor::math::scan_block(&all_blocks[doc_idx - 1], Pos::new(1))
-                        .first()
-                        .is_some_and(|m| m.whole_block);
-                if prev_is_prose_para && matches!(b.ty(), NodeType::Paragraph) && b.content_size() > 0 {
-                    Rc::new(super::project::splice_indent(&p, indent_px))
-                } else {
-                    p
-                }
-            })
-            .collect();
 
         if self.render_context.as_ref().is_none_or(|(old, _)| !Arc::ptr_eq(old, &t)) {
             self.render_context = Some((t.clone(), render_context(&t)));

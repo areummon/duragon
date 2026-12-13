@@ -359,7 +359,7 @@ pub fn heading_metrics(level: u8) -> (f32, f32, f32) {
     }
 }
 
-pub const TITLE_SIZE: f32 = 40.0;
+pub const TITLE_SIZE: f32 = 44.0;
 
 struct Projector<'a> {
     style: &'a Style,
