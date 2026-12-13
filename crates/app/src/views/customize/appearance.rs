@@ -1,7 +1,4 @@
 //! Appearance page (`AppearancePage.svelte`, spec 4.21).
-//!
-//! Switching Theme (System / Light / Dark) snapshots the live frame via G1 (`start_theme_cross_fade`)
-//! before updating `Settings::appearance` so the window cross-fades cleanly over 250ms `ease_theme`.
 use crate::ui::KeyStop;
 use duragon_core::model::{Appearance, InkColour, Lettering, Settings, TextSize};
 use gpui_kit::*;
@@ -9,7 +6,6 @@ use gpui_kit::*;
 use crate::state::Models;
 use crate::theme::{with_alpha, TextColor, Theme};
 use crate::ui::r;
-use crate::views::workspace::start_theme_cross_fade;
 
 use super::controls::{choice_card, ghost_pill, group_head};
 
@@ -28,8 +24,7 @@ pub fn render(s: &Settings, t: &Theme, window: &mut Window, cx: &mut App) -> Any
             None,
             None,
             None,
-            move |_, window, cx| {
-                start_theme_cross_fade(window, cx);
+            move |_, _, cx| {
                 Models::cloned(cx)
                     .settings
                     .update(cx, |st, cx| st.update(|v| v.appearance = val, cx));

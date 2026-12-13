@@ -11,7 +11,7 @@
 use std::collections::HashMap;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::sync::{Arc, LazyLock, Mutex};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use crate::ui::KeyStop;
 use duragon_core::model::DrawingState;
@@ -640,6 +640,8 @@ struct PlaybackState {
     playing: bool,
     started_at: Instant,
     transitions: Vec<Option<StepTransition>>,
+    /// The step whose reveal a timer is already set to wake the window for.
+    waking_for: Option<usize>,
 }
 
 /// Renders an AI drawing card (`pending` / `failed` / `done`) with step playback controls and optional
@@ -695,9 +697,10 @@ pub fn render_drawing_card(
                 playing: should_play,
                 started_at: now,
                 transitions: vec![None; total],
+                waking_for: None,
             });
 
-            let (shown, base_opacity, step_opacities, still_animating) = {
+            let (shown, step_opacities, fading, wake) = {
                 let mut st = state.read(cx).clone();
                 let mut mutated = false;
                 if st.svg_hash != svg_h || st.transitions.len() != total {
@@ -706,19 +709,22 @@ pub fn render_drawing_card(
                     st.playing = should_play;
                     st.started_at = now;
                     st.transitions = vec![None; total];
+                    st.waking_for = None;
                     mutated = true;
                 }
 
-                let mut base_op = 1.0f32;
                 let mut opacities = vec![0.0f32; total];
                 let mut animating = false;
+                let mut fading = false;
+                let mut wake: Option<(usize, f32)> = None;
 
                 if let Some(step) = forced_step {
                     let clamped = step.min(total);
-                    if st.shown != clamped || st.playing || st.transitions.iter().any(Option::is_some) {
+                    if st.shown != clamped || st.playing || st.waking_for.is_some() || st.transitions.iter().any(Option::is_some) {
                         st.shown = clamped;
                         st.playing = false;
                         st.transitions.fill(None);
+                        st.waking_for = None;
                         mutated = true;
                     }
                     for op in opacities.iter_mut().take(st.shown) {
@@ -727,14 +733,9 @@ pub fn render_drawing_card(
                 } else if st.playing {
                     let elapsed_ms = now.saturating_duration_since(st.started_at).as_secs_f32() * 1000.0;
                     if total == 0 {
-                        let p = (elapsed_ms / STEP_FADE_MS).clamp(0.0, 1.0);
-                        base_op = Ease::Step.sample(p).clamp(0.0, 1.0);
-                        if p < 1.0 {
-                            animating = true;
-                        } else {
-                            st.playing = false;
-                            mutated = true;
-                        }
+                        st.playing = false;
+                        st.waking_for = None;
+                        mutated = true;
                     } else {
                         let target = if elapsed_ms < STEP_INITIAL_MS as f32 {
                             0
@@ -751,16 +752,21 @@ pub fn render_drawing_card(
                             if elapsed_ms < reveal_at {
                                 *op = 0.0;
                                 animating = true;
+                                if wake.is_none() {
+                                    wake = Some((i, reveal_at - elapsed_ms));
+                                }
                             } else {
                                 let p = ((elapsed_ms - reveal_at) / STEP_FADE_MS).clamp(0.0, 1.0);
                                 *op = Ease::Step.sample(p).clamp(0.0, 1.0);
                                 if p < 1.0 {
                                     animating = true;
+                                    fading = true;
                                 }
                             }
                         }
                         if !animating {
                             st.playing = false;
+                            st.waking_for = None;
                             mutated = true;
                         }
                     }
@@ -772,7 +778,7 @@ pub fn render_drawing_card(
                                     .clamp(0.0, 1.0);
                                 *op = Ease::Step.sample(p).clamp(0.0, 1.0);
                                 if p < 1.0 {
-                                    animating = true;
+                                    fading = true;
                                 } else {
                                     st.transitions[i] = None;
                                     mutated = true;
@@ -783,7 +789,7 @@ pub fn render_drawing_card(
                                     .clamp(0.0, 1.0);
                                 *op = (1.0 - p).clamp(0.0, 1.0);
                                 if p < 1.0 {
-                                    animating = true;
+                                    fading = true;
                                 } else {
                                     st.transitions[i] = None;
                                     mutated = true;
@@ -799,11 +805,21 @@ pub fn render_drawing_card(
                 if mutated {
                     state.update(cx, |s, _| *s = st.clone());
                 }
-                (st.shown, base_op, opacities, animating)
+                                (st.shown, opacities, fading, wake)
             };
 
-            if still_animating {
+            if fading {
                 window.request_animation_frame();
+            } else if let Some((step, ms)) = wake {
+                if state.read(cx).waking_for != Some(step) {
+                    state.update(cx, |s, _| s.waking_for = Some(step));
+                    window
+                        .spawn(cx, async move |cx| {
+                            cx.background_executor().timer(Duration::from_millis(ms.ceil() as u64)).await;
+                            let _ = cx.update(|window, _| window.refresh());
+                        })
+                        .detach();
+                }
             }
 
             let Ok(rendered) = render_layered_drawing(svg_str, &t) else {
@@ -833,20 +849,12 @@ pub fn render_drawing_card(
                 DrawingSize::Dialog => figure.max_w(px(640.)).mx_auto(),
             };
 
-            let mut stack = div().relative().w(px(draw_w)).h(px(draw_h));
-            if base_opacity > 0.001 {
-                stack = stack.child(
-                    div()
-                        .absolute()
-                        .inset_0()
-                        .opacity(base_opacity)
-                        .child(
-                            img(ImageSource::Render(rendered.base.clone()))
-                                .w(px(draw_w))
-                                .h(px(draw_h)),
-                        ),
-                );
-            }
+            let mut stack = div().relative().w(px(draw_w)).h(px(draw_h)).child(
+                div()
+                    .absolute()
+                    .inset_0()
+                    .child(img(ImageSource::Render(rendered.base.clone())).w(px(draw_w)).h(px(draw_h))),
+            );
             for (step_img, &op) in rendered.steps.iter().zip(&step_opacities) {
                 if op > 0.001 {
                     stack = stack.child(
@@ -955,18 +963,20 @@ pub fn render_drawing_card(
                         Icon::ChevronLeft,
                         14.0,
                         prev_disabled,
-                        &t,
+                        window,
+                        cx,
                         move |_, window, cx| {
                             let now = cx.background_executor().now();
                             st_prev.update(cx, |s, cx| {
                                 let prev = s.shown;
                                 s.playing = false;
+                                s.waking_for = None;
                                 s.shown = s.shown.saturating_sub(1).max(1);
                                 if s.shown < prev {
                                     if let Some(slot) = s.transitions.get_mut(s.shown) {
                                         *slot = Some(StepTransition::Hide(now));
                                     }
-                                    window.request_animation_frame();
+                                    window.refresh();
                                 }
                                 cx.notify();
                             });
@@ -983,18 +993,20 @@ pub fn render_drawing_card(
                         Icon::ChevronRight,
                         14.0,
                         next_disabled,
-                        &t,
+                        window,
+                        cx,
                         move |_, window, cx| {
                             let now = cx.background_executor().now();
                             st_next.update(cx, |s, cx| {
                                 let prev = s.shown;
                                 s.playing = false;
+                                s.waking_for = None;
                                 s.shown = (s.shown + 1).min(total);
                                 if s.shown > prev {
                                     if let Some(slot) = s.transitions.get_mut(prev) {
                                         *slot = Some(StepTransition::Reveal(now));
                                     }
-                                    window.request_animation_frame();
+                                    window.refresh();
                                 }
                                 cx.notify();
                             });
@@ -1005,7 +1017,8 @@ pub fn render_drawing_card(
                         Icon::RotateCcw,
                         13.0,
                         false,
-                        &t,
+                        window,
+                        cx,
                         move |_, window, cx| {
                             let now = cx.background_executor().now();
                             st_replay.update(cx, |s, cx| {
@@ -1013,7 +1026,8 @@ pub fn render_drawing_card(
                                 s.shown = 0;
                                 s.playing = true;
                                 s.started_at = now;
-                                window.request_animation_frame();
+                                s.waking_for = None;
+                                window.refresh();
                                 cx.notify();
                             });
                         },
@@ -1044,7 +1058,8 @@ pub fn render_drawing_card(
             if let Some(cb) = on_larger {
                 if size != DrawingSize::Dialog {
                     let larger_id: ElementId = (id, "larger").into();
-                    let (hovered, on_hover) = ui::hover(&larger_id, window, cx);
+                    let (larger_hot, on_hover) = ui::hot(&larger_id, window, cx);
+                    let larger_ink = larger_hot.color("fg", t.c.faint, t.c.graphite, crate::motion::tokens::UI, window, cx);
                     figure = figure.child(
                         div()
                             .id(larger_id)
@@ -1053,7 +1068,7 @@ pub fn render_drawing_card(
                             .font_family(t.font.sans)
                             .text_size(px(12.5))
                             .line_height(relative(1.55))
-                            .text_color(if hovered { t.c.graphite } else { t.c.faint })
+                            .text_color(larger_ink)
                             .cursor(cursors::hand())
                             .on_hover(on_hover)
                             .button_stop(&t).on_click(move |_, window, cx| {
@@ -1075,11 +1090,16 @@ fn step_button(
     ic: Icon,
     size: f32,
     disabled: bool,
-    t: &Theme,
+    window: &mut Window,
+    cx: &mut App,
     on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
 ) -> AnyElement {
+    let t = theme(cx);
+    let id: ElementId = id.into();
+    let opacity = ui::fade((id.clone(), "opacity"), if disabled { 0.35 } else { 1.0 }, crate::motion::tokens::UI, window, cx);
     let mut btn = div()
         .id(id)
+        .opacity(opacity)
         .size(px(24.))
         .rounded(px(6.))
         .flex()
@@ -1088,12 +1108,12 @@ fn step_button(
         .text_color(t.c.faint)
         .child(icon_with_stroke(ic, r(size), Stroke::W16).text_color(t.c.faint));
     if disabled {
-        btn = btn.opacity(0.35).cursor(cursors::not_allowed());
+        btn = btn.cursor(cursors::not_allowed());
     } else {
         btn = btn
             .cursor(cursors::hand())
             .hover(|s| s.text_color(t.c.ink))
-            .button_stop(t).on_click(move |e, window, cx| {
+            .button_stop(&t).on_click(move |e, window, cx| {
                 cx.stop_propagation();
                 on_click(e, window, cx);
             });

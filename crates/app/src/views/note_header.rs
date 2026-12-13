@@ -6,7 +6,7 @@ use duragon_core::model::{NoteMetaPatch, ReadingMode, Riddler};
 use gpui_kit::*;
 
 use crate::effects::blot::blot;
-use crate::motion::tokens;
+use crate::motion::{self, tokens};
 use crate::state::{CustomizePage, ExportFormat, Layer, MindTarget, Modal, Models};
 use crate::theme::{theme, Theme, ThemeState};
 use crate::ui::{self, icon_with_stroke, r, Icon, KeyStop, Stroke};
@@ -21,6 +21,7 @@ pub enum HeaderMenu {
 
 pub struct NoteHeaderRow {
     open_menu: Option<HeaderMenu>,
+    reflow: motion::Reflow,
 }
 
 struct ItemBtnSpec {
@@ -39,7 +40,7 @@ impl NoteHeaderRow {
         cx.observe(&models.layout, |_, _, cx| cx.notify()).detach();
         cx.observe(&models.settings, |_, _, cx| cx.notify()).detach();
         cx.observe_global::<ThemeState>(|_, cx| cx.notify()).detach();
-        Self { open_menu: None }
+        Self { open_menu: None, reflow: motion::Reflow::default() }
     }
 
     pub fn open_menu(&self) -> Option<HeaderMenu> {
@@ -670,13 +671,17 @@ impl Render for NoteHeaderRow {
             .text_size(px(14.))
             .line_height(relative(1.0))
             .text_color(t.c.graphite)
-            .child(mind_slot);
+            .child(self.reflow.item("header-reflow-mind", false, mind_slot));
 
         if let Some(tell) = tell_el {
-            row = row.child(tell);
+            row = row.child(self.reflow.item("header-reflow-tell", false, tell));
         }
 
-        row = row.child(mode_slot).child(voice_btn).child(web_btn).child(end_group);
+        row = row
+            .child(self.reflow.item("header-reflow-mode", false, mode_slot))
+            .child(self.reflow.item("header-reflow-voice", false, voice_btn))
+            .child(self.reflow.item("header-reflow-web", false, web_btn))
+            .child(self.reflow.item("header-reflow-end", true, end_group));
 
         if scrolled {
             let pill_w = (page_w + 36.0).min((vw - 32.0).max(280.0));
@@ -685,6 +690,6 @@ impl Render for NoteHeaderRow {
             row = row.mx(px(-6.)).rounded_full();
         }
 
-        row.into_any_element()
+        self.reflow.row(row).into_any_element()
     }
 }

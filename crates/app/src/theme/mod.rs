@@ -1,8 +1,8 @@
 //! The theme as typed data every view reads: the palette (spec 1.2), the roles (1.3) and the colours derived from
 //! them (1.4), light and dark. `Theme::resolve` is pure. `theme(cx)` is the one accessor.
 //!
-//! The theme-switch cross-fade (spec 1.1) lands with G1 and P3. The seam for it is `ThemeState::fading_from`: the
-//! theme a switch came from, kept until the fade ends.
+//! A light/dark switch is master's `showTheme` (settings.svelte.ts): the first frame that paints the new theme snaps
+//! transitions (`data-switching`), and the window cross-fades from a picture of the old frame (`views::workspace`).
 mod color;
 pub mod kit;
 mod palette;
@@ -11,7 +11,7 @@ use std::sync::Arc;
 
 use duragon_core::model::{Appearance, InkColour, Lettering, Settings, TextSize};
 pub use duragon_editor::schema::TextColor;
-use gpui_kit::{App, Global, Pixels, Rgba, px};
+use gpui_kit::{App, Global, Pixels, Rgba, Window, px};
 
 pub use color::{channels, mix, over, to_hex, with_alpha};
 use color::{fade, TRANSPARENT};
@@ -144,7 +144,7 @@ pub struct Theme {
     pub size: Sizes,
     pub shadow: Shadows,
     pub reduced_motion: bool,
-    /// True while a theme switch repaints, so motion helpers snap (spec 1.1). Set by the cross-fade.
+    /// True from a light/dark switch until the frame after the one that first paints it, so transitions snap.
     pub switching: bool,
 }
 
@@ -307,14 +307,15 @@ impl Derived {
     }
 }
 
-/// The current theme, and the one a switch came from while it fades.
+/// The current theme.
 pub struct ThemeState {
     current: Arc<Theme>,
-    fading_from: Option<Arc<Theme>>,
     inputs: ThemeInputs,
     reduced_motion: bool,
-    /// Bumped by every switch, so a switch's end timer ignores a switch that came after it.
+    /// Bumped by every light/dark switch, so ending one ignores a switch that came after it.
     generation: u64,
+    /// The last switch a root view has painted.
+    painted: std::cell::Cell<u64>,
 }
 
 impl Global for ThemeState {}
@@ -324,13 +325,13 @@ impl ThemeState {
         &self.current
     }
 
-    /// The theme a switch came from, until its cross-fade ends. The cross-fade (G1m) reads it.
-    pub fn fading_from(&self) -> Option<&Arc<Theme>> {
-        self.fading_from.as_ref()
-    }
-
     pub fn inputs(&self) -> ThemeInputs {
         self.inputs
+    }
+
+    /// Counts light/dark switches.
+    pub fn generation(&self) -> u64 {
+        self.generation
     }
 }
 
@@ -392,10 +393,10 @@ pub(crate) fn install_with_reduced_override(cx: &mut App, inputs: ThemeInputs, f
     let reduced_motion = cx.reduce_motion();
     cx.set_global(ThemeState {
         current: Arc::new(Theme::resolve(&inputs, reduced_motion)),
-        fading_from: None,
         inputs,
         reduced_motion,
         generation: 0,
+        painted: std::cell::Cell::new(0),
     });
     kit::project(cx);
 }
@@ -405,8 +406,8 @@ pub fn system_dark(cx: &App) -> bool {
     matches!(cx.window_appearance(), Dark | VibrantDark)
 }
 
-/// Resolves the theme for `change(inputs)` and installs it if it differs. A switch sets `switching` and keeps the old
-/// theme in `fading_from` until [`SWITCH_MS`] have passed.
+/// Resolves the theme for `change(inputs)` and installs it if it differs. Only a change between light and dark is a
+/// switch: ink, lettering and text size restyle in place, as in master.
 pub fn update_inputs(cx: &mut App, change: impl FnOnce(&mut ThemeInputs)) {
     let reduced = sync_reduced_motion(cx);
     let state = cx.global::<ThemeState>();
@@ -421,28 +422,39 @@ pub fn update_inputs(cx: &mut App, change: impl FnOnce(&mut ThemeInputs)) {
     if (Theme { switching: false, ..(*state.current).clone() }) == next {
         return;
     }
-    next.switching = true;
-    state.fading_from = Some(std::mem::replace(&mut state.current, Arc::new(next)));
-    state.generation += 1;
-    let generation = state.generation;
+    if next.dark != state.current.dark {
+        state.generation += 1;
+        next.switching = true;
+    } else {
+        next.switching = state.current.switching;
+    }
+    state.current = Arc::new(next);
     kit::project(cx);
-    let ms = if reduced { 0 } else { SWITCH_MS };
-    cx.spawn(async move |cx| {
-        cx.background_executor().timer(std::time::Duration::from_millis(ms)).await;
-        cx.update(|cx| end_switch(generation, cx));
-    })
-    .detach();
 }
 
-/// How long a switch keeps `switching` set: the cross-fade of spec 1.1.
+/// How long the cross-fade of a light/dark switch runs (`--dur-theme`).
 pub const SWITCH_MS: u64 = 250;
+
+/// A window's root view calls this as it renders. It returns true on the first frame that paints a light/dark switch,
+/// while the window still holds the old frame, and ends the switch on the frame after it.
+pub fn paint_switch(window: &mut Window, cx: &App) -> bool {
+    let Some(state) = cx.try_global::<ThemeState>() else {
+        return false;
+    };
+    if !state.current.switching || state.painted.get() == state.generation {
+        return false;
+    }
+    let generation = state.generation;
+    state.painted.set(generation);
+    window.on_next_frame(move |_, cx| end_switch(generation, cx));
+    true
+}
 
 fn end_switch(generation: u64, cx: &mut App) {
     let state = cx.global_mut::<ThemeState>();
     if state.generation != generation {
         return;
     }
-    state.fading_from = None;
     state.current = Arc::new(Theme { switching: false, ..(*state.current).clone() });
 }
 

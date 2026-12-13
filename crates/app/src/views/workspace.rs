@@ -4,7 +4,7 @@
 //! modals (Palette, Trash, History, Customize, MindDialog), page-width drag cursor cover,
 //! Toast, and the G1 exact theme cross-fade overlay in spec 4 Z-order.
 use std::sync::Arc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use gpui_kit::*;
 
@@ -14,7 +14,7 @@ use crate::editor::caret::CaretLayer;
 use crate::editor::find_bar::{ActiveFindBar, FindBar};
 use crate::editor::menus::render_inline_menu;
 use crate::editor::toolbar::{ActiveToolbar, SelectionToolbar};
-use crate::motion::tokens;
+use crate::motion::{self, tokens};
 use crate::state::{Layer, LayersEvent, Models, VoiceMode};
 use crate::theme::{theme, ThemeState, SWITCH_MS};
 use crate::ui;
@@ -33,25 +33,24 @@ use super::thread_dialog::ThreadDialog;
 use super::top_bar::TopBar;
 use super::trash::TrashDialog;
 
-/// Frozen pre-switch frame for the G1 exact theme cross-fade (amendment 4 & 15, spec 1.1).
+/// The frame before a light/dark switch, fading out over the new theme (spec 1.1).
 struct ThemeCrossFade {
     snapshot: Arc<RenderImage>,
+    generation: u64,
     started_at: Instant,
 }
 
 impl Global for ThemeCrossFade {}
 
-/// Captures the live window frame before a theme change so `Workspace` can fade it out
-/// over `SWITCH_MS` (250ms `ease_theme`) above the live new-theme tree. No-op under reduced motion.
-pub fn start_theme_cross_fade(window: &mut Window, cx: &mut App) {
+/// Pictures the frame the window still holds, the old theme, to fade out over the new one. Master keeps the fade under
+/// reduced motion: the view transition is not in its reduced-motion rules.
+fn start_theme_cross_fade(window: &mut Window, cx: &mut App) {
     if let Some(prev) = cx.try_global::<ThemeCrossFade>().is_some().then(|| cx.remove_global::<ThemeCrossFade>()) {
         let _ = window.drop_image(prev.snapshot);
     }
-    if theme(cx).reduced_motion {
-        return;
-    }
     if let Ok(snapshot) = window.snapshot_frame() {
-        cx.set_global(ThemeCrossFade { snapshot, started_at: Instant::now() });
+        let generation = cx.global::<ThemeState>().generation();
+        cx.set_global(ThemeCrossFade { snapshot, generation, started_at: cx.background_executor().now() });
     }
 }
 
@@ -271,6 +270,9 @@ impl Workspace {
 impl Render for Workspace {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.render_count += 1;
+        if crate::theme::paint_switch(window, cx) {
+            start_theme_cross_fade(window, cx);
+        }
         let t = theme(cx);
         let models = Models::get(cx).clone();
         let viewport = window.viewport_size();
@@ -485,32 +487,23 @@ impl Render for Workspace {
             );
         }
 
-        // 9. G1 exact theme cross-fade overlay: frozen pre-switch frame fading out over 250ms.
-        let fade_overlay = if let Some(fade) = cx.try_global::<ThemeCrossFade>() {
-            let elapsed_ms = fade.started_at.elapsed().as_secs_f32() * 1000.0;
-            if elapsed_ms < SWITCH_MS as f32 && !t.reduced_motion {
-                let frac = (elapsed_ms / SWITCH_MS as f32).clamp(0.0, 1.0);
-                let opacity = (1.0 - tokens::THEME.ease.sample(frac)).clamp(0.0, 1.0);
-                window.request_animation_frame();
-                Some((fade.snapshot.clone(), opacity))
-            } else {
-                None
+        // 9. Theme cross-fade: the old frame over everything, deferred popovers included.
+        let fade = cx
+            .try_global::<ThemeCrossFade>()
+            .map(|f| (f.snapshot.clone(), f.generation, cx.background_executor().now().saturating_duration_since(f.started_at)));
+        match fade {
+            Some((snapshot, generation, elapsed)) if elapsed < Duration::from_millis(SWITCH_MS) => {
+                let old = motion::frames(tokens::THEME.ease, [(0.0, 1.0f32), (1.0, 0.0)]);
+                let id = SharedString::from(format!("theme-cross-fade-{generation}"));
+                let opacity = motion::keyframes(id, &old, tokens::THEME, false, motion::Reduced::Same, window, cx);
+                let overlay = div().id("theme-cross-fade-overlay").absolute().inset_0().opacity(opacity).child(img(ImageSource::Render(snapshot)).size_full());
+                root = root.child(deferred(overlay).with_priority(usize::MAX));
             }
-        } else {
-            None
-        };
-        if let Some((snap, opacity)) = fade_overlay {
-            root = root.child(
-                div()
-                    .id("theme-cross-fade-overlay")
-                    .absolute()
-                    .inset_0()
-                    .opacity(opacity)
-                    .child(img(ImageSource::Render(snap)).size_full()),
-            );
-        } else if cx.try_global::<ThemeCrossFade>().is_some() {
-            let fade = cx.remove_global::<ThemeCrossFade>();
-            let _ = window.drop_image(fade.snapshot);
+            Some(_) => {
+                let fade = cx.remove_global::<ThemeCrossFade>();
+                let _ = window.drop_image(fade.snapshot);
+            }
+            None => {}
         }
 
         root.into_any_element()

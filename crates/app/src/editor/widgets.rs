@@ -7,7 +7,6 @@ use std::sync::Arc;
 
 use duragon_core::model::{AiTask, Author, DrawingState};
 use duragon_editor::decorations::{Widget, WidgetKey, WidgetKind};
-use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 
 use crate::effects;
@@ -158,6 +157,10 @@ impl Render for InlineAnswerView {
 
         let row_id: ElementId = SharedString::from(format!("inline-answer-{}", self.thread_id)).into();
         let (hovered, on_hover) = ui::hover(&row_id, window, cx);
+        let replies_ink = ui::color((row_id.clone(), "replies"), if hovered { t.c.graphite } else { t.c.faint }, crate::motion::tokens::UI, window, cx);
+        let opts_alpha = ui::fade((row_id.clone(), "options"), if hovered || self.menu_open { 1.0 } else { 0.0 }, crate::motion::tokens::UI, window, cx);
+        let opts_id = ElementId::from(SharedString::from(format!("inline-answer-opts-{}", self.thread_id)));
+        let (opts_fg, opts_bg, on_opts_hover) = crate::views::thread_card::icon_button_colors(&opts_id, self.menu_open, self.menu_open, &t, window, cx);
 
         let mut root = div()
             .id(row_id)
@@ -239,12 +242,12 @@ impl Render for InlineAnswerView {
                         .font_family(t.font.sans)
                         .text_size(px(12.5))
                         .line_height(relative(1.4))
-                        .text_color(if hovered { t.c.graphite } else { t.c.faint })
+                        .text_color(replies_ink)
                         .child(label),
                 );
             }
 
-            if let Some(src_el) = render_sources(&m.sources, &t) {
+            if let Some(src_el) = render_sources(&m.sources, &t, window, cx) {
                 content = content.child(src_el);
             }
 
@@ -272,21 +275,20 @@ impl Render for InlineAnswerView {
             }
 
             // Hover/open Ellipsis options menu at top-right (`InlineAnswer.svelte:37-40`).
-            let show_opts = hovered || self.menu_open;
+            let show_opts = hovered || self.menu_open || opts_alpha > 0.01;
             if show_opts {
-                let rule_50 = Hsla::from(t.c.rule).opacity(0.5);
-                let mut opts = div().absolute().top(px(-1.)).right_0().child(
+                let mut opts = div().absolute().top(px(-1.)).right_0().opacity(opts_alpha).child(
                     div()
-                        .id(SharedString::from(format!("inline-answer-opts-{}", self.thread_id)))
+                        .id(opts_id)
                         .size(px(28.))
                         .rounded_full()
                         .flex()
                         .items_center()
                         .justify_center()
-                        .text_color(if self.menu_open { t.c.ink } else { t.c.faint })
-                        .when(self.menu_open, |d| d.bg(rule_50))
+                        .text_color(opts_fg)
+                        .bg(opts_bg)
                         .cursor(crate::cursors::hand())
-                        .hover(|s| s.text_color(t.c.ink).bg(rule_50))
+                        .on_hover(on_opts_hover)
                         .on_mouse_down(
                             MouseButton::Left,
                             cx.listener(|this, _, _, cx| {
@@ -295,7 +297,7 @@ impl Render for InlineAnswerView {
                                 cx.notify();
                             }),
                         )
-                        .child(icon_with_stroke(Icon::Ellipsis, r(16.), Stroke::W16).text_color(if self.menu_open { t.c.ink } else { t.c.faint })),
+                        .child(icon_with_stroke(Icon::Ellipsis, r(16.), Stroke::W16).text_color(opts_fg)),
                 );
                 if self.menu_open {
                     let weak = cx.entity().downgrade();
@@ -360,7 +362,7 @@ impl Render for QMarkView {
         let is_open = threads.read(cx).open.as_deref() == Some(self.thread_id.as_ref());
         let id: ElementId = SharedString::from(format!("q-mark-{}", self.thread_id)).into();
         let (hovered, on_hover) = ui::hover(&id, window, cx);
-        let opacity = if hovered || is_open { 1.0 } else { 0.6 };
+        let opacity = ui::fade((id.clone(), "opacity"), if hovered || is_open { 1.0 } else { 0.6 }, crate::motion::tokens::UI, window, cx);
 
         div()
             .id(id)

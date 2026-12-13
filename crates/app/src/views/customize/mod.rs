@@ -774,6 +774,7 @@ impl Render for CustomizeDialog {
             .last();
         let open = active_page.is_some();
         let Some(scrim_v) = presence("customize-scrim", open, Enter::Veil { ms: 200 }, window, cx) else {
+            crate::motion::reset_switches("customize-page", window, cx);
             return div().into_any_element();
         };
         let card_v = presence("customize-card", open, Enter::Pop { from: 0.98, ms: 200 }, window, cx);
@@ -972,18 +973,8 @@ impl Render for CustomizeDialog {
                 }
             };
 
-            let mut rise = None;
-            for item in NAV {
-                let id = ElementId::Name(format!("customize-page-{}", item.page.as_str()).into());
-                let v = presence(id, item.page == page, Enter::Rise { y: 4.0, scale: 1.0, ms: 180 }, window, cx);
-                if item.page == page {
-                    rise = v;
-                }
-            }
-            let page_body = match rise {
-                Some(v) => div().child(page_body).visual("customize-page-visual", v).into_any_element(),
-                None => page_body,
-            };
+            let (_, rise) = crate::motion::on_switch("customize-page", page.as_str(), Enter::Rise { y: 4.0, scale: 1.0, ms: 180 }, window, cx);
+            let page_body = div().child(page_body).visual("customize-page-visual", rise).into_any_element();
 
             let close_btn = ui::close_button(
                 "customize-close",

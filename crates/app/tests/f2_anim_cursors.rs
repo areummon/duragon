@@ -194,7 +194,7 @@ fn fresh_drawing_auto_advances_layers_and_settles_to_zero_idle_frames() {
     vcx.run_until_parked();
 
     let pending_t0 = vcx.update(|w, cx| w.simulate_next_frame(cx));
-    assert!(pending_t0 > 0, "fresh Drawing at t=0 must request animation frames");
+    assert_eq!(pending_t0, 0, "a fresh Drawing waiting for its first step sleeps on a timer, not on frames");
 
     // Advance into step 1 fade-in (120ms..570ms) and draw.
     vcx.background_executor.advance_clock(Duration::from_millis(300));
@@ -228,6 +228,9 @@ fn fresh_drawing_auto_advances_layers_and_settles_to_zero_idle_frames() {
         svg: TWO_STEP_SVG,
         fresh: true,
     });
+    vcx_rm.run_until_parked();
+    assert_eq!(vcx_rm.update(|w, cx| w.simulate_next_frame(cx)), 0, "reduced_motion Drawing waits on a timer too");
+    vcx_rm.background_executor.advance_clock(Duration::from_millis(150));
     vcx_rm.run_until_parked();
     let pending_rm = vcx_rm.update(|w, cx| w.simulate_next_frame(cx));
     assert!(pending_rm > 0, "reduced_motion Drawing keeps the timed step reveal");
