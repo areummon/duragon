@@ -117,6 +117,7 @@ pub struct Shadows {
 pub struct Fonts {
     pub sans: &'static str,
     pub serif: &'static str,
+    pub small_caps: &'static str,
     /// The assistant's voice: serif, or sans when the lettering is the notes'.
     pub voice: &'static str,
     pub mono: &'static str,
@@ -131,6 +132,7 @@ pub struct Sizes {
     pub page_max: Pixels,
     pub top_bar: Pixels,
     pub sidebar: Pixels,
+    pub border_thickness: Pixels,
 }
 
 #[derive(Clone, PartialEq, Debug)]
@@ -190,7 +192,7 @@ impl Theme {
             blue: pick(BLUE_600, BLUE_400),
             purple: pick(PURPLE_600, PURPLE_400),
         };
-        let base_riddle = pick(SAND_900, INK_1000);
+        let base_riddle = pick(LIGHT_INK, DARK_INK);
         // The ink choice replaces `riddle` (and `riddle-ink`) with the matching text role.
         let riddle = match i.ink {
             InkColour::Ink => base_riddle,
@@ -202,16 +204,16 @@ impl Theme {
             InkColour::Orange => text.orange,
         };
         let c = Colors {
-            paper: pick(SAND_50, INK_100),
-            shelf: pick(SAND_100, INK_50),
-            code: pick(SAND_200, INK_50),
-            ink: pick(SAND_1000, INK_900),
-            graphite: pick(SAND_800, INK_800),
-            faint: pick(SAND_600, INK_600),
-            rule: pick(SAND_300, INK_300),
+            paper: pick(LIGHT_PAPER, DARK_PAPER),
+            shelf: pick(LIGHT_SHELF, DARK_SHELF),
+            code: pick(LIGHT_CODE, DARK_CODE),
+            ink: pick(LIGHT_INK, DARK_INK),
+            graphite: pick(LIGHT_GRAPHITE, DARK_GRAPHITE),
+            faint: pick(LIGHT_FAINT, DARK_FAINT),
+            rule: pick(LIGHT_RULE, DARK_RULE),
             riddle,
-            riddle_wash: pick(SAND_1000_A14, INK_900_A20),
-            riddle_line: pick(SAND_1000_A82, INK_900_A87),
+            riddle_wash: pick(BLACK_A14, DARK_INK_A20),
+            riddle_line: pick(BLACK_A82, DARK_INK_A87),
             bulb: pick(GOLD_600, GOLD_400),
             veil: pick(SAND_1000_A51, BLACK_A115),
             veil_soft: pick(SAND_1000_A31, BLACK_A77),
@@ -251,6 +253,7 @@ impl Theme {
             font: Fonts {
                 sans: fonts::SANS,
                 serif: fonts::SERIF,
+                small_caps: fonts::SMALL_CAPS,
                 voice: if i.lettering == Lettering::Notes { fonts::SANS } else { fonts::SERIF },
                 mono: fonts::mono(),
             },
@@ -260,11 +263,12 @@ impl Theme {
                     TextSize::Default => 16.0,
                     TextSize::Large => 18.0,
                 }),
-                page_default: px(690.0),
+                page_default: px(620.0),
                 page_min: px(520.0),
                 page_max: px(1100.0),
                 top_bar: px(72.0),
                 sidebar: px(288.0),
+                border_thickness: px(1.5),
             },
             shadow,
             reduced_motion,
@@ -463,10 +467,10 @@ mod tests {
             assert_eq!(to_hex(f(&l)), light, "{name} light");
             assert_eq!(to_hex(f(&d)), dark, "{name} dark");
         };
-        exact("close hover border", &|t| t.mix.close_hover_border, "#b7b5af", "#575653");
-        exact("find focus border", &|t| t.mix.find_focus_border, "#b4b1ab", "#5b5a56");
-        exact("job border strong", &|t| t.mix.job_border_strong, "#aca9a4", "#62615e");
-        exact("history bubble", &|t| t.mix.history_bubble, "#3c3b39", "#cccac6");
+        exact("close hover border", &|t| t.mix.close_hover_border, "#adaaa4", "#656b71");
+        exact("find focus border", &|t| t.mix.find_focus_border, "#a8a6a0", "#686e74");
+        exact("job border strong", &|t| t.mix.job_border_strong, "#a09e98", "#6f747a");
+        exact("history bubble", &|t| t.mix.history_bubble, "#242424", "#cbc9c3");
 
         let near = |name: &str, f: &dyn Fn(&Theme) -> Rgba, light: &str, dark: &str| {
             for (t, want) in [(&l, light), (&d, dark)] {
@@ -477,26 +481,26 @@ mod tests {
                 }
             }
         };
-        near("selection", &|t| t.mix.selection, "#d9d8d5", "#373735");
-        near("quote highlight end", &|t| t.mix.quote_highlight_end, "#e6e5e3", "#2b2a29");
-        near("resolved anchor active", &|t| t.mix.resolved_anchor_active, "#edece9", "#242423");
-        near("bulb highlight", &|t| t.mix.bulb_highlight, "#edd6a9", "#66512b");
-        near("icon hover", &|t| t.mix.icon_hover, "#ebe9e4", "#272624");
-        near("riddle wash", &|t| t.c.riddle_wash, "#ecebe8", "#2a2a29");
+        near("selection", &|t| t.mix.selection, "#dbdbdb", "#343433");
+        near("quote highlight end", &|t| t.mix.quote_highlight_end, "#ebebeb", "#282827");
+        near("resolved anchor active", &|t| t.mix.resolved_anchor_active, "#f2f2f2", "#212121");
+        near("bulb highlight", &|t| t.mix.bulb_highlight, "#f2dcb0", "#644f29");
+        near("icon hover", &|t| t.mix.icon_hover, "#eceae6", "#2e3237");
+        near("riddle wash", &|t| t.c.riddle_wash, "#f1f1f1", "#272727");
     }
 
     #[test]
     fn roles_match_the_spec_table() {
         let (l, d) = (resolve(false), resolve(true));
         for (name, role, light, dark) in [
-            ("paper", (&l.c.paper, &d.c.paper), "#f8f7f4", "#1a1a19"),
-            ("shelf", (&l.c.shelf, &d.c.shelf), "#f1f0ec", "#151514"),
-            ("code", (&l.c.code, &d.c.code), "#ebe9e3", "#151514"),
-            ("ink", (&l.c.ink, &d.c.ink), "#1d1c1a", "#e9e7e2"),
-            ("graphite", (&l.c.graphite, &d.c.graphite), "#5c5953", "#a9a69e"),
-            ("faint", (&l.c.faint, &d.c.faint), "#8e8a83", "#7a776f"),
-            ("rule", (&l.c.rule, &d.c.rule), "#dedbd4", "#33322f"),
-            ("riddle", (&l.c.riddle, &d.c.riddle), "#2a2824", "#ebe8e2"),
+            ("paper", (&l.c.paper, &d.c.paper), "#ffffff", "#171717"),
+            ("shelf", (&l.c.shelf, &d.c.shelf), "#f7f7f5", "#1f2226"),
+            ("code", (&l.c.code, &d.c.code), "#f7f7f5", "#24292e"),
+            ("ink", (&l.c.ink, &d.c.ink), "#000000", "#e8e6df"),
+            ("graphite", (&l.c.graphite, &d.c.graphite), "#3a3a38", "#b5b3ac"),
+            ("faint", (&l.c.faint, &d.c.faint), "#6b6a66", "#86847d"),
+            ("rule", (&l.c.rule, &d.c.rule), "#d8d5cd", "#444c56"),
+            ("riddle", (&l.c.riddle, &d.c.riddle), "#000000", "#e8e6df"),
             ("bulb", (&l.c.bulb, &d.c.bulb), "#d99a1e", "#f2b84b"),
             ("code-keyword", (&l.c.syntax.keyword, &d.c.syntax.keyword), "#8a3a5e", "#e0a2c0"),
         ] {
@@ -518,8 +522,14 @@ mod tests {
             );
         }
         // Alpha roles.
-        assert_eq!(l.c.riddle_line, hexa(0x1d1c1a52));
+        assert_eq!(l.c.riddle_wash, hexa(0x0000000e));
+        assert_eq!(d.c.riddle_wash, hexa(0xe8e6df14));
+        assert_eq!(l.c.riddle_line, hexa(0x00000052));
+        assert_eq!(d.c.riddle_line, hexa(0xe8e6df57));
         assert_eq!(d.c.veil, hexa(0x00000073));
+        assert_eq!(l.font.small_caps, fonts::SMALL_CAPS);
+        assert_eq!(l.size.page_default, px(620.0));
+        assert_eq!(l.size.border_thickness, px(1.5));
     }
 
     #[test]
@@ -537,7 +547,7 @@ mod tests {
         let inputs = ThemeInputs { appearance: Appearance::Dark, ink: InkColour::Blue, ..Default::default() };
         let t = Theme::resolve(&inputs, false);
         assert_eq!(to_hex(t.c.riddle), "#84afe3");
-        assert_eq!(to_hex(t.c.ink), "#e9e7e2");
+        assert_eq!(to_hex(t.c.ink), "#e8e6df");
     }
 
     #[test]
