@@ -373,6 +373,33 @@ impl NoteEditor {
         self.riddle.anchors.range(thread_id)
     }
 
+    /// Estimated top-of-block y in editor-local pixels for `pos`, used for offscreen virtualized
+    /// margin thread anchors before their block scrolls into view.
+    pub fn estimated_y_for_pos(&self, pos: Pos, width: f32, size: f32) -> Option<f32> {
+        let blocks = self.state.doc.children();
+        if blocks.is_empty() {
+            return None;
+        }
+        let mut y = 0.0f32;
+        let mut prev: Option<Container> = None;
+        let mut cur = 0u32;
+        for block in blocks {
+            let c = container_of(block);
+            if let Some(p) = prev.as_ref() {
+                y += gap(p, &c, Ctx::Top);
+            }
+            let end = cur + block.size();
+            if pos.get() <= end {
+                return Some(y);
+            }
+            let h = self.heights.get(&block.key()).copied().unwrap_or_else(|| estimate(block, width, size));
+            y += h;
+            prev = Some(c);
+            cur = end;
+        }
+        Some(y)
+    }
+
     fn dispatch_riddle_reactions(&mut self, reactions: Vec<duragon_editor::changes::Reaction>, cx: &mut Context<Self>) {
         let Some(note_id) = self.note_id.clone() else {
             return;
@@ -1931,6 +1958,7 @@ impl Render for NoteEditor {
         }
 
         let mut el = EditorElement::new(flow.into_any_element(), leaf_infos, self.geometry.clone()).with_decorations(decorations);
+        el.flow_offset_y = offset;
         el.dotted_underlines = dotted_underlines;
         el.hand_ranges = hand_ranges;
         el.input_handler = Some((self.focus.clone(), cx.entity()));

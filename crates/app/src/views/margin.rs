@@ -503,9 +503,9 @@ impl Render for MarginLayer {
             let mut had_any_geo = false;
             let mut inputs = Vec::with_capacity(question_threads.len());
             for (tid, created_at) in &question_threads {
-                let anchor_top = editor
-                    .read(cx)
-                    .anchor_range(tid)
+                let anchor_range = editor.read(cx).anchor_range(tid);
+                let live_top = anchor_range
+                    .clone()
                     .and_then(|r| geo.anchor_geometry(r))
                     .and_then(|ag| {
                         had_any_geo = true;
@@ -518,9 +518,20 @@ impl Render for MarginLayer {
                             fallback_origin_y.map(|oy| f32::from(ag.top) - oy)
                         }
                     });
-                if let Some(top) = anchor_top {
+                if let Some(top) = live_top {
                     self.last_top.insert(tid.clone(), top);
                 }
+                // For offscreen virtualized passages that have not been painted yet, place the
+                // thread near its estimated document block position instead of piling it at the top.
+                let anchor_top = live_top.or_else(|| {
+                    if self.last_top.contains_key(tid) {
+                        return None;
+                    }
+                    let r = anchor_range?;
+                    let eoff = editor_offset_y?;
+                    let est = editor.read(cx).estimated_y_for_pos(r.start, page_width, f32::from(t.size.note))?;
+                    Some(eoff + est)
+                });
                 inputs.push(SlotInput {
                     id: tid.clone(),
                     created_at: *created_at,

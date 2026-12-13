@@ -69,6 +69,9 @@ pub struct EditorElement {
     pub caret_bounds_out: Option<(Pos, CaretBoundsCell)>,
     /// Where a dragged selection would land: a 1px line in the ink colour (ProseMirror's dropcursor).
     pub drop_cursor: Option<(Pos, Hsla)>,
+    /// Top margin (`tops[first]`) applied to `flow` inside `NoteEditor`, so `FrameGeometry::origin`
+    /// records the true top of the document rather than the top of the virtualized slice.
+    pub flow_offset_y: f32,
     /// Set by prepaint and paint, for the frame-time bench.
     pub frame_done: Option<Rc<dyn Fn()>>,
 }
@@ -89,6 +92,7 @@ impl EditorElement {
             input_handler: None,
             caret_bounds_out: None,
             drop_cursor: None,
+            flow_offset_y: 0.0,
             frame_done: None,
         }
     }
@@ -117,7 +121,7 @@ impl Element for EditorElement {
     fn prepaint(&mut self, _: Option<&GlobalElementId>, _: Option<&InspectorElementId>, bounds: Bounds<Pixels>, _: &mut (), window: &mut Window, cx: &mut App) -> Vec<Hitbox> {
         let (_, mut host) = collect_leaf_geometry(std::mem::take(&mut self.decorations), || self.child.prepaint(window, cx));
         let mut frame = self.geometry.borrow_mut();
-        frame.origin = Some(bounds.origin);
+        frame.origin = Some(point(bounds.origin.x, bounds.origin.y - px(self.flow_offset_y)));
         frame.leaves.clear();
         for leaf in &self.leaves {
             let Some(g) = host.remove(&leaf.key) else { continue };
