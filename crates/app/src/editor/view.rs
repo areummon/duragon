@@ -26,7 +26,7 @@ use super::bindings;
 use super::caret::CaretOverlay;
 use super::element::{EditorElement, LeafInfo};
 use super::geometry::FrameGeometry;
-use super::layout::{estimate, gap, Ctx, ITEM_GAP};
+use super::layout::{estimate, gap, Ctx, ITEM_GAP, LINE_HEIGHT};
 use super::project::{heading_metrics, Container, Leaf, Projected, Projection, Style, TextRole, TITLE_SIZE};
 use crate::motion;
 use crate::services::Failure;
@@ -1302,7 +1302,14 @@ fn render_context(t: &Theme) -> RenderContext {
         .with_foreground(t.c.ink.into())
         .with_selection(hsla(0., 0., 0., 0.))
         .with_inline_code_style(
-            StyleRefinement::default().font_family(t.font.mono).text_size(px(size * 0.88)).bg(Hsla::from(t.c.code)).rounded(px(5.)).px(px(5.)).py(px(1.)),
+            StyleRefinement::default()
+                .font_family(t.font.mono)
+                .text_size(px(size * 0.95))
+                .letter_spacing(relative(-0.025))
+                .bg(Hsla::from(t.c.code))
+                .rounded(px(4.))
+                .px(px(4.))
+                .py(px(1.)),
         );
     RenderContext::new(style)
         .with_body_font_size(px(size))
@@ -1388,10 +1395,11 @@ impl Draw<'_, '_> {
                         let mut d = div()
                             .relative()
                             .w_full()
-                            .font_family(t.font.sans)
-                            .line_height(relative(1.8))
+                            .font_family(t.font.serif)
+                            .font_weight(FontWeight(450.0))
+                            .line_height(relative(LINE_HEIGHT))
                             .text_size(px(size))
-                            .letter_spacing(relative(-0.004))
+                            .letter_spacing(px(0.))
                             .child(el);
                         if let Some(p) = ph {
                             d = d.child(p);
@@ -1402,11 +1410,11 @@ impl Draw<'_, '_> {
                         let mut d = div()
                             .relative()
                             .w_full()
-                            .font_family(t.font.sans)
+                            .font_family(t.font.small_caps)
                             .font_weight(FontWeight(500.0))
                             .text_size(px(TITLE_SIZE))
-                            .line_height(relative(1.15))
-                            .letter_spacing(relative(-0.032))
+                            .line_height(relative(1.2))
+                            .letter_spacing(relative(0.05))
                             .child(el);
                         if let Some(p) = ph {
                             d = d.child(p);
@@ -1415,15 +1423,48 @@ impl Draw<'_, '_> {
                     }
                     TextRole::Heading(level) => {
                         let (em, weight, tracking) = heading_metrics(*level);
-                        div()
-                            .w_full()
-                            .font_family(t.font.sans)
-                            .font_weight(FontWeight(weight))
-                            .text_size(px(em * size))
-                            .line_height(relative(1.3))
-                            .letter_spacing(relative(tracking))
-                            .child(el)
-                            .into_any_element()
+                        match *level {
+                            1 => div()
+                                .w_full()
+                                .font_family(t.font.small_caps)
+                                .font_weight(FontWeight(weight))
+                                .text_size(px(em * size))
+                                .line_height(relative(LINE_HEIGHT))
+                                .letter_spacing(relative(tracking))
+                                .pt(px(size * LINE_HEIGHT))
+                                .pb(px(size * LINE_HEIGHT - 1.5))
+                                .border_b(t.size.border_thickness)
+                                .border_color(t.c.ink)
+                                .child(el)
+                                .into_any_element(),
+                            2 => div()
+                                .w_full()
+                                .font_family(t.font.small_caps)
+                                .font_weight(FontWeight(weight))
+                                .text_size(px(em * size))
+                                .line_height(relative(LINE_HEIGHT))
+                                .letter_spacing(relative(tracking))
+                                .child(el)
+                                .into_any_element(),
+                            3 => div()
+                                .w_full()
+                                .font_family(t.font.serif)
+                                .italic()
+                                .font_weight(FontWeight(weight))
+                                .text_size(px(em * size))
+                                .line_height(relative(LINE_HEIGHT))
+                                .child(el)
+                                .into_any_element(),
+                            _ => div()
+                                .w_full()
+                                .font_family(t.font.serif)
+                                .font_weight(FontWeight(weight))
+                                .text_size(px(em * size))
+                                .line_height(relative(LINE_HEIGHT))
+                                .letter_spacing(relative(tracking))
+                                .child(el)
+                                .into_any_element(),
+                        }
                     }
                 }
             }
@@ -1467,8 +1508,10 @@ impl Draw<'_, '_> {
                     .id(("code-box", key))
                     .relative()
                     .w_full()
-                    .rounded(px(10.))
+                    .rounded(px(4.))
                     .bg(t.c.code)
+                    .border(t.size.border_thickness)
+                    .border_color(t.c.rule)
                     .on_hover(self.cx.listener(move |this, &hovered, _, cx| {
                         this.set_code_hover(key, hovered, cx);
                     }))
@@ -1481,20 +1524,39 @@ impl Draw<'_, '_> {
                             .restrict_scroll_to_axis()
                             .track_scroll(&handle)
                             .font_family(t.font.mono)
-                            .text_size(px(13.5))
-                            .line_height(relative(1.6))
-                            .letter_spacing(px(0.))
+                            .text_size(px(size * 0.95))
+                            .line_height(relative(LINE_HEIGHT))
+                            .letter_spacing(relative(-0.025))
                             .text_color(t.c.ink)
                             .whitespace_nowrap()
-                            .child(div().flex_none().min_w_full().px(px(18.)).py(px(16.)).child(self.leaf(*leaf))),
+                            .child(div().flex_none().min_w_full().px(px(12.)).py(px(14.)).child(self.leaf(*leaf))),
                     )
                     .child(tools_el)
                     .into_any_element()
             }
-            Container::Rule => div().w_full().h(px(1.)).bg(t.c.rule).into_any_element(),
+            Container::Rule => div()
+                .relative()
+                .w_full()
+                .h(px(24.))
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(div().absolute().left_0().right_0().h(t.size.border_thickness).bg(t.c.ink))
+                .child(
+                    div()
+                        .relative()
+                        .px(px(8.))
+                        .bg(t.c.paper)
+                        .font_family(t.font.serif)
+                        .text_size(px(24.))
+                        .line_height(px(24.))
+                        .text_color(t.c.ink)
+                        .child("\u{2767}"),
+                )
+                .into_any_element(),
             Container::Quote(children) => {
                 let inner = self.stack(children, Ctx::Quote);
-                div().w_full().pl(px(18.)).border_l(px(2.)).border_color(t.c.rule).flex().flex_col().children(inner).into_any_element()
+                div().w_full().px(px(24.)).flex().flex_col().children(inner).into_any_element()
             }
             Container::List { start, items } => {
                 let mut rows = Vec::with_capacity(items.len());
@@ -1502,11 +1564,15 @@ impl Draw<'_, '_> {
                     let marker = match start {
                         None => div()
                             .absolute()
-                            .left(px(-14. - 2.7))
-                            .top(px(size * 1.8 / 2. - 0.4 - 2.7))
-                            .size(px(5.4))
-                            .rounded_full()
-                            .bg(t.c.faint)
+                            .left(px(-size * 1.5))
+                            .w(px(size * 1.5 - 6.))
+                            .flex()
+                            .justify_end()
+                            .font_family(t.font.serif)
+                            .text_size(px(size))
+                            .line_height(relative(LINE_HEIGHT))
+                            .text_color(t.c.ink)
+                            .child("\u{2022}")
                             .into_any_element(),
                         Some(s) => div()
                             .absolute()
@@ -1514,7 +1580,11 @@ impl Draw<'_, '_> {
                             .w(px(size * 1.5 - 5.))
                             .flex()
                             .justify_end()
-                            .text_color(t.c.faint)
+                            .font_family(t.font.serif)
+                            .text_size(px(size * 0.875))
+                            .font_weight(FontWeight(500.0))
+                            .line_height(relative(LINE_HEIGHT))
+                            .text_color(t.c.ink)
                             .child(format!("{}.", *s as usize + n))
                             .into_any_element(),
                     };
@@ -1608,10 +1678,22 @@ impl Render for NoteEditor {
         }
         let sel = self.state.selection;
         let sel_endpoints = Some((sel.anchor(), sel.head(&self.state.doc)));
+        let all_blocks = self.state.doc.children();
+        let indent_px = size * 1.5;
         let projected: Vec<Rc<Projected>> = blocks
             .iter()
             .zip(&origins)
-            .map(|(b, &origin)| self.projection.get_with_selection(b, origin, sel_endpoints, &style))
+            .enumerate()
+            .map(|(k, (b, &origin))| {
+                let p = self.projection.get_with_selection(b, origin, sel_endpoints, &style);
+                let doc_idx = first + k;
+                let prev_is_para = doc_idx > 0 && matches!(all_blocks[doc_idx - 1].ty(), NodeType::Paragraph);
+                if prev_is_para && matches!(b.ty(), NodeType::Paragraph) && b.content_size() > 0 {
+                    Rc::new(super::project::splice_indent(&p, indent_px))
+                } else {
+                    p
+                }
+            })
             .collect();
 
         if self.render_context.as_ref().is_none_or(|(old, _)| !Arc::ptr_eq(old, &t)) {
@@ -1841,10 +1923,10 @@ impl Render for NoteEditor {
             .relative()
             .track_focus(&self.focus)
             .cursor(editor_cursor)
-            .font_family(t.font.sans)
+            .font_family(t.font.serif)
             .text_color(t.c.ink)
             .text_size(px(size))
-            .letter_spacing(relative(-0.004))
+            .letter_spacing(px(0.))
             .on_mouse_down(MouseButton::Left, cx.listener(Self::on_mouse_down))
             .on_mouse_move(cx.listener(Self::on_mouse_move))
             .on_mouse_up(MouseButton::Left, cx.listener(Self::on_mouse_up))
