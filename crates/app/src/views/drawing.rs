@@ -709,6 +709,7 @@ pub fn render_drawing_card(
                     st.playing = should_play;
                     st.started_at = now;
                     st.transitions = vec![None; total];
+                    st.waking_for = None;
                     mutated = true;
                 }
 
@@ -719,10 +720,11 @@ pub fn render_drawing_card(
 
                 if let Some(step) = forced_step {
                     let clamped = step.min(total);
-                    if st.shown != clamped || st.playing || st.transitions.iter().any(Option::is_some) {
+                    if st.shown != clamped || st.playing || st.waking_for.is_some() || st.transitions.iter().any(Option::is_some) {
                         st.shown = clamped;
                         st.playing = false;
                         st.transitions.fill(None);
+                        st.waking_for = None;
                         mutated = true;
                     }
                     for op in opacities.iter_mut().take(st.shown) {
@@ -732,6 +734,7 @@ pub fn render_drawing_card(
                     let elapsed_ms = now.saturating_duration_since(st.started_at).as_secs_f32() * 1000.0;
                     if total == 0 {
                         st.playing = false;
+                        st.waking_for = None;
                         mutated = true;
                     } else {
                         let target = if elapsed_ms < STEP_INITIAL_MS as f32 {
@@ -763,6 +766,7 @@ pub fn render_drawing_card(
                         }
                         if !animating {
                             st.playing = false;
+                            st.waking_for = None;
                             mutated = true;
                         }
                     }
@@ -959,7 +963,6 @@ pub fn render_drawing_card(
                         Icon::ChevronLeft,
                         14.0,
                         prev_disabled,
-                        &t,
                         window,
                         cx,
                         move |_, window, cx| {
@@ -967,12 +970,13 @@ pub fn render_drawing_card(
                             st_prev.update(cx, |s, cx| {
                                 let prev = s.shown;
                                 s.playing = false;
+                                s.waking_for = None;
                                 s.shown = s.shown.saturating_sub(1).max(1);
                                 if s.shown < prev {
                                     if let Some(slot) = s.transitions.get_mut(s.shown) {
                                         *slot = Some(StepTransition::Hide(now));
                                     }
-                                    window.request_animation_frame();
+                                    window.refresh();
                                 }
                                 cx.notify();
                             });
@@ -989,7 +993,6 @@ pub fn render_drawing_card(
                         Icon::ChevronRight,
                         14.0,
                         next_disabled,
-                        &t,
                         window,
                         cx,
                         move |_, window, cx| {
@@ -997,12 +1000,13 @@ pub fn render_drawing_card(
                             st_next.update(cx, |s, cx| {
                                 let prev = s.shown;
                                 s.playing = false;
+                                s.waking_for = None;
                                 s.shown = (s.shown + 1).min(total);
                                 if s.shown > prev {
                                     if let Some(slot) = s.transitions.get_mut(prev) {
                                         *slot = Some(StepTransition::Reveal(now));
                                     }
-                                    window.request_animation_frame();
+                                    window.refresh();
                                 }
                                 cx.notify();
                             });
@@ -1013,7 +1017,6 @@ pub fn render_drawing_card(
                         Icon::RotateCcw,
                         13.0,
                         false,
-                        &t,
                         window,
                         cx,
                         move |_, window, cx| {
@@ -1023,7 +1026,8 @@ pub fn render_drawing_card(
                                 s.shown = 0;
                                 s.playing = true;
                                 s.started_at = now;
-                                window.request_animation_frame();
+                                s.waking_for = None;
+                                window.refresh();
                                 cx.notify();
                             });
                         },
@@ -1086,11 +1090,11 @@ fn step_button(
     ic: Icon,
     size: f32,
     disabled: bool,
-    t: &Theme,
     window: &mut Window,
     cx: &mut App,
     on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
 ) -> AnyElement {
+    let t = theme(cx);
     let id: ElementId = id.into();
     let opacity = ui::fade((id.clone(), "opacity"), if disabled { 0.35 } else { 1.0 }, crate::motion::tokens::UI, window, cx);
     let mut btn = div()
@@ -1109,7 +1113,7 @@ fn step_button(
         btn = btn
             .cursor(cursors::hand())
             .hover(|s| s.text_color(t.c.ink))
-            .button_stop(t).on_click(move |e, window, cx| {
+            .button_stop(&t).on_click(move |e, window, cx| {
                 cx.stop_propagation();
                 on_click(e, window, cx);
             });

@@ -344,3 +344,258 @@ fn an_autoplaying_drawing_idles_between_steps() {
     assert!(waiting <= 2, "the card redrew {waiting} times in 600ms of waiting for the next step");
 }
 
+const ONE_STEP_SVG: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 170">
+<g data-step="1" data-caption="Only"><rect x="40" y="40" width="240" height="90" fill="#000"/></g>
+</svg>"##;
+
+fn click_window(h: &mut Harness, win: gpui_kit::AnyWindowHandle, x: f32, y: f32) {
+    use gpui_kit::{point, px, Modifiers, MouseButton, MouseDownEvent, MouseUpEvent, PlatformInput};
+    let pos = point(px(x), px(y));
+    h.cx.update_window(win, |_, window, cx| {
+        window.dispatch_event(
+            PlatformInput::MouseDown(MouseDownEvent {
+                button: MouseButton::Left,
+                position: pos,
+                modifiers: Modifiers::default(),
+                click_count: 1,
+                first_mouse: false,
+            }),
+            cx,
+        );
+        window.dispatch_event(
+            PlatformInput::MouseUp(MouseUpEvent {
+                button: MouseButton::Left,
+                position: pos,
+                modifiers: Modifiers::default(),
+                click_count: 1,
+            }),
+            cx,
+        );
+    })
+    .expect("click");
+}
+
+/// Clicking Replay on a 1-step drawing must clear `waking_for` so a fresh wake timer is scheduled for step 0 and
+/// playback completes instead of stalling with the drawing hidden.
+#[test]
+fn replaying_a_one_step_drawing_wakes_and_completes_playback() {
+    let mut h = launch(Fixture::default());
+    let win: gpui_kit::AnyWindowHandle = h
+        .cx
+        .open_window(gpui_kit::size(gpui_kit::px(400.), gpui_kit::px(300.)), |_, cx| cx.new(|_| StepsCard { svg: ONE_STEP_SVG }))
+        .expect("window")
+        .into();
+    let step_win = |h: &mut Harness, ms: u64| {
+        let mut at = 0;
+        while at < ms {
+            h.cx.advance_clock(Duration::from_millis(16));
+            h.settle();
+            h.cx.update_window(win, |_, window, cx| window.simulate_next_frame(cx)).expect("frame");
+            h.settle();
+            at += 16;
+        }
+    };
+
+    step_win(&mut h, 700);
+    assert!(ink_pixels(&mut h, win) > 15_000, "initial playback reveals step 1");
+
+    // Click the Replay button on the right edge of the 320px card controls row.
+    let mut replayed = false;
+    for y in (100..170).step_by(6) {
+        click_window(&mut h, win, 308.0, y as f32);
+        h.settle();
+        h.cx.update_window(win, |_, window, cx| window.simulate_next_frame(cx)).expect("frame");
+        h.settle();
+        if ink_pixels(&mut h, win) < 3_000 {
+            replayed = true;
+            break;
+        }
+    }
+    assert!(replayed, "clicking Replay should reset step 1 to hidden");
+
+    step_win(&mut h, 700);
+    assert!(ink_pixels(&mut h, win) > 15_000, "replayed 1-step drawing should wake and finish revealing step 1");
+}
+
+const STROMA_LINE: &str = "The light reactions make ATP in the stroma of the leaf.";
+
+fn margin_renders(h: &mut Harness) -> u64 {
+    let ws = h.workspace.clone().expect("workspace");
+    h.cx.update(|cx| ws.read(cx).page.read(cx).margin.read(cx).render_count())
+}
+
+/// Master's reading pencil draws for as long as its strokes take, then stops asking for frames; the blot breathes in its
+/// own element. The margin must not rebuild every frame while a passage is being read.
+#[test]
+fn a_reading_passage_stops_redrawing_the_margin_once_the_pencil_is_done() {
+    let doc = serde_json::json!({ "type": "doc", "content": [
+        { "type": "title", "content": [{ "type": "text", "text": "Stroma" }] },
+        { "type": "paragraph", "content": [{ "type": "text", "text": STROMA_LINE }] }
+    ]});
+    let mut h = launch(Fixture { notes: vec![("Stroma".into(), doc)], replace_default_note: true, ..Fixture::default() });
+    h.draw().advance(Duration::from_millis(400));
+    h.cx.update(|cx| {
+        let threads = Models::get(cx).session.read(cx).scope().map(|s| s.threads.clone()).expect("scope");
+        threads.update(cx, |th, cx| th.seed_thinking(duragon_core::model::AiTask::Read, STROMA_LINE.into(), cx));
+    });
+    h.draw().advance(Duration::from_millis(3000));
+    let before = margin_renders(&mut h);
+    h.advance(Duration::from_millis(1000));
+    let idle = margin_renders(&mut h) - before;
+    assert!(idle <= 2, "the margin rendered {idle} times in a second while only the blot was moving");
+}
+
+struct StepsCard {
+    svg: &'static str,
+}
+
+impl gpui_kit::Render for StepsCard {
+    fn render(&mut self, window: &mut gpui_kit::Window, cx: &mut gpui_kit::Context<Self>) -> impl gpui_kit::IntoElement {
+        use duragon_app::views::drawing::{render_drawing_card, DrawingSize};
+        gpui_kit::div().size_full().bg(gpui_kit::rgb(0xffffff)).child(render_drawing_card("card", duragon_core::model::DrawingState::Done, Some(self.svg), true, DrawingSize::Margin, None, None, window, cx))
+    }
+}
+
+fn ink_pixels(h: &mut Harness, win: gpui_kit::AnyWindowHandle) -> usize {
+    let shot = h.cx.capture_screenshot(win).expect("frame");
+    shot.pixels().filter(|p| p.0[0] < 200 && p.0[1] < 200 && p.0[2] < 200).count()
+}
+
+const FLAT_SVG: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 170"><rect x="40" y="40" width="240" height="90" fill="#000"/></svg>"##;
+
+/// Master shows a drawing with no `data-step` groups at once; there is nothing to reveal.
+#[test]
+fn a_fresh_drawing_with_no_steps_is_there_on_its_first_frame() {
+    let mut h = launch(Fixture::default());
+    let win: gpui_kit::AnyWindowHandle = h.cx.open_window(gpui_kit::size(gpui_kit::px(400.), gpui_kit::px(300.)), |_, cx| cx.new(|_| StepsCard { svg: FLAT_SVG })).expect("window").into();
+    h.settle();
+    h.cx.update_window(win, |_, window, _| window.refresh()).expect("refresh");
+    assert!(ink_pixels(&mut h, win) > 2000, "the drawing is not drawn on its first frame");
+}
+
+fn menu_veils() -> Vec<(String, f32)> {
+    let mut v: Vec<_> = duragon_app::motion::probe::keys()
+        .into_iter()
+        .filter(|k| k.starts_with("note-menu-view"))
+        .filter_map(|k| Some((k.clone(), duragon_app::motion::probe::get::<Option<Visual>>(&k)??.opacity)))
+        .collect();
+    v.sort_by(|a, b| a.0.cmp(&b.0));
+    v
+}
+
+/// Master's `in:veil` sits on the menu view's `{#key}`: it plays when the view changes, not when the menu opens.
+#[test]
+fn a_sidebar_menu_veils_between_views_but_not_when_it_opens() {
+    use duragon_app::views::sidebar::NoteMenuView;
+    let mut h = launch(Fixture::default());
+    h.cx.update_window(h.window, |_, window, cx| {
+        Models::cloned(cx).session.update(cx, |s, cx| s.set_sidebar(true, window, cx));
+    })
+    .expect("open sidebar");
+    h.advance(Duration::from_millis(450));
+    let ws = h.workspace.clone().expect("workspace");
+    let note_id = h.cx.update(|cx| Models::get(cx).session.read(cx).open_note_id().unwrap().to_string());
+    h.cx.update_window(h.window, |_, window, cx| {
+        ws.read(cx).sidebar.clone().update(cx, |sb, cx| sb.open_note_menu_for(&note_id, window, cx));
+    })
+    .expect("open the note menu");
+    h.draw();
+    let opening = h.sample(&[0, 32, 64, 96], |_| menu_veils());
+    for frame in &opening {
+        assert!(frame.iter().all(|(_, o)| *o == 1.0), "the menu's first view veiled in on open: {frame:?}");
+    }
+    h.cx.update_window(h.window, |_, _, cx| {
+        ws.read(cx).sidebar.clone().update(cx, |sb, cx| sb.set_note_menu_view(NoteMenuView::Move, cx));
+    })
+    .expect("switch view");
+    h.draw();
+    let times = [32, 64, 96, 128];
+    let seen = h.sample(&times, |_| menu_veils().into_iter().find(|(k, _)| k == "note-menu-view-1").map(|(_, o)| o));
+    for (ms, o) in times.iter().zip(seen) {
+        close(o.expect("the new view veils in"), Ease::Step.sample(*ms as f32 / 150.0), &format!("veil at {ms}ms"));
+    }
+}
+
+fn page_rises() -> Vec<(String, Visual)> {
+    let mut v: Vec<_> = duragon_app::motion::probe::keys()
+        .into_iter()
+        .filter(|k| k.starts_with("customize-page-view"))
+        .filter_map(|k| Some((k.clone(), duragon_app::motion::probe::get::<Option<Visual>>(&k)??)))
+        .collect();
+    v.sort_by(|a, b| a.0.cmp(&b.0));
+    v
+}
+
+fn open_customize(h: &mut Harness, page: duragon_app::state::CustomizePage) {
+    use duragon_app::state::Modal;
+    h.cx.update_window(h.window, |_, window, cx| {
+        Models::cloned(cx).layers.update(cx, |l, cx| l.open(Layer::Modal(Modal::Customize(page)), window, cx));
+    })
+    .expect("open customize");
+    h.draw();
+}
+
+/// Master's page `in:rise` is local to its `{#key page}`: the dialog opening does not play it, each page change plays it
+/// from the start, however soon after the last one.
+#[test]
+fn customize_pages_rise_on_a_page_change_and_not_when_the_dialog_opens() {
+    use duragon_app::state::CustomizePage::{Appearance, General};
+    let mut h = launch(Fixture::default());
+    open_customize(&mut h, General);
+    for frame in h.sample(&[0, 32, 64], |_| page_rises()) {
+        assert!(frame.iter().all(|(_, v)| v.opacity == 1.0), "the first page rose on open: {frame:?}");
+    }
+    h.advance(Duration::from_millis(300));
+    open_customize(&mut h, Appearance);
+    let seen = h.sample(&[0, 45, 90, 135], |_| page_rises().into_iter().find(|(k, _)| k == "customize-page-view-1").map(|(_, v)| v));
+    for (ms, v) in [0, 45, 90, 135].iter().zip(seen) {
+        let e = Ease::QuintOut.sample(*ms as f32 / 180.0);
+        let v = v.expect("the new page rises");
+        close(v.opacity, e, &format!("page opacity at {ms}ms"));
+        close(f32::from(v.offset.y), 4.0 * (1.0 - e), &format!("page offset at {ms}ms"));
+    }
+    h.advance(Duration::from_millis(60));
+    open_customize(&mut h, General);
+    let back = page_rises().into_iter().find(|(k, _)| k == "customize-page-view-2").map(|(_, v)| v).expect("the page rises again");
+    close(back.opacity, 0.0, "going back mid-rise starts the page from nothing");
+}
+
+fn set_sidebar(h: &mut Harness, open: bool) {
+    h.cx.update_window(h.window, |_, window, cx| {
+        Models::cloned(cx).session.update(cx, |s, cx| s.set_sidebar(open, window, cx));
+    })
+    .expect("sidebar");
+    h.draw();
+}
+
+fn folder_unfolds() -> Vec<(String, f32)> {
+    duragon_app::motion::probe::keys()
+        .into_iter()
+        .filter(|k| k.starts_with("folder-unfold"))
+        .filter_map(|k| Some((k.clone(), duragon_app::motion::probe::get::<Option<Visual>>(&k)??.reveal)))
+        .collect()
+}
+
+/// Master keeps the sidebar mounted behind `visibility: hidden`, and an `{#if}` transition is local: folders that were
+/// open stay open when the drawer comes back, they do not unfold again.
+#[test]
+fn an_expanded_folder_does_not_unfold_again_each_time_the_drawer_opens() {
+    let mut h = launch(Fixture { folders: vec!["Plants".into()], ..Fixture::default() });
+    let (note, folder) = h.cx.update(|cx| {
+        let m = Models::get(cx);
+        (m.session.read(cx).open_note_id().unwrap().to_string(), m.library.read(cx).folders[0].id.clone())
+    });
+    h.cx.update(|cx| Models::cloned(cx).session.update(cx, |s, cx| s.move_note(note, Some(folder), cx)));
+    h.settle();
+    set_sidebar(&mut h, true);
+    h.advance(Duration::from_millis(600));
+    set_sidebar(&mut h, false);
+    h.advance(Duration::from_millis(600));
+    set_sidebar(&mut h, true);
+    let frames = h.sample(&[0, 32, 64, 96], |_| folder_unfolds());
+    for frame in frames {
+        assert!(!frame.is_empty(), "the folder drew its children");
+        assert!(frame.iter().all(|(_, reveal)| *reveal == 1.0), "the open folder unfolded again: {frame:?}");
+    }
+}
+
