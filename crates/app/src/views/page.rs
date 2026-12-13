@@ -547,6 +547,7 @@ impl Render for Page {
                     .id("page-scroller")
                     .size_full()
                     .overflow_y_scroll()
+                    .restrict_scroll_to_axis()
                     .track_scroll(&self.scroll)
                     .on_scroll(cx.listener(|this, _, _, cx| {
                         let y = (-f32::from(this.scroll.offset().y)).max(0.0);

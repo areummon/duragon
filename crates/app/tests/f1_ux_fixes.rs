@@ -600,3 +600,90 @@ fn scrollable_menu_bounds_stay_clamped_within_viewport() {
     let y1 = page_scroll_y(&mut h);
     assert!((y1 - y0).abs() < 0.5, "scrolling ModelPicker leaked to Page: {y0} -> {y1}");
 }
+
+#[test]
+fn horizontal_code_scroll_does_not_scroll_page_vertically() {
+    let long_code = (0..20)
+        .map(|i| {
+            format!(
+                "    palindrome[{i}] = (char)('A' + cur_letter) + palindrome + (char)('A' + cur_letter) + std::string(40, 'x');"
+            )
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+    let mut blocks = vec![
+        json!({ "type": "title", "content": [{ "type": "text", "text": "Wide Code" }] }),
+        json!({ "type": "codeBlock", "attrs": { "language": null }, "content": [{ "type": "text", "text": long_code }] }),
+    ];
+    for i in 0..35 {
+        blocks.push(json!({ "type": "paragraph", "content": [{ "type": "text", "text": format!("Trailing paragraph {i} so page is scrollable.") }] }));
+    }
+    let fixture = Fixture {
+        notes: vec![("Wide Code".into(), json!({ "type": "doc", "content": blocks }))],
+        replace_default_note: true,
+        ..Fixture::default()
+    };
+    let mut h = launch_with(fixture, Root::App, size(px(1280.), px(760.)));
+    h.draw().advance(Duration::from_millis(200));
+    h.draw();
+
+    let (code_key, code_center) = h
+        .cx
+        .update_window(h.window, |_, _, cx| {
+            let scope = Models::get(cx).session.read(cx).scope().unwrap();
+            let ed = scope.editor.as_ref().unwrap().read(cx);
+            let key = ed.state().doc.children()[1].key().get();
+            let bounds = ed.code_scroll(key).expect("code scroll").bounds();
+            (key, bounds.center())
+        })
+        .expect("code center");
+
+    let send_wheel = |h: &mut Harness, dx: f32, dy: f32, shift: bool| {
+        h.cx.update_window(h.window, |_, window, cx| {
+            window.dispatch_event(
+                PlatformInput::MouseMove(MouseMoveEvent {
+                    position: code_center,
+                    pressed_button: None,
+                    modifiers: Modifiers::default(),
+                }),
+                cx,
+            );
+            window.dispatch_event(
+                PlatformInput::Scroll(ScrollEvent {
+                    position: code_center,
+                    delta: ScrollDelta::Pixels(point(px(dx), px(dy))),
+                    modifiers: Modifiers { shift, ..Default::default() },
+                    touch_phase: TouchPhase::Moved,
+                    source: ScrollSource::default(),
+                }),
+                cx,
+            );
+        })
+        .expect("wheel");
+        h.draw();
+    };
+
+    let code_x = |h: &mut Harness| -> f32 {
+        h.cx.update_window(h.window, |_, _, cx| {
+            let scope = Models::get(cx).session.read(cx).scope().unwrap();
+            let ed = scope.editor.as_ref().unwrap().read(cx);
+            f32::from(ed.code_scroll(code_key).unwrap().offset().x)
+        })
+        .expect("code_x")
+    };
+
+    // 1. Horizontal scroll (delta.x) scrolls the code block and must NOT scroll Page vertically.
+    send_wheel(&mut h, -90.0, 0.0, false);
+    assert!((code_x(&mut h) - (-90.0)).abs() < 2.0, "horizontal wheel should scroll code block");
+    assert!(page_scroll_y(&mut h) < 0.5, "horizontal wheel over code block leaked to Page scroll_y={}", page_scroll_y(&mut h));
+
+    // 2. Shift + vertical wheel scrolls the code block horizontally and must NOT scroll Page vertically.
+    send_wheel(&mut h, 0.0, -70.0, true);
+    assert!((code_x(&mut h) - (-160.0)).abs() < 2.0, "Shift+wheel should scroll code block horizontally");
+    assert!(page_scroll_y(&mut h) < 0.5, "Shift+wheel over code block leaked to Page scroll_y={}", page_scroll_y(&mut h));
+
+    // 3. Plain vertical wheel scrolls Page vertically and leaves the code block's horizontal scroll alone.
+    send_wheel(&mut h, 0.0, -120.0, false);
+    assert!((code_x(&mut h) - (-160.0)).abs() < 2.0, "plain vertical wheel should not change code horizontal scroll");
+    assert!(page_scroll_y(&mut h) > 100.0, "plain vertical wheel should still scroll Page vertically");
+}
