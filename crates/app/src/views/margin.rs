@@ -661,7 +661,7 @@ impl Render for MarginLayer {
                                 .top(px(last.y - 19.0))
                                 .opacity(op)
                                 .font_family(t.font.serif)
-                                .text_size(px(15.))
+                                .text_size(px((f32::from(t.size.note) * 0.875).round()))
                                 .line_height(relative(1.35))
                                 .whitespace_nowrap()
                                 .text_color(t.c.graphite)

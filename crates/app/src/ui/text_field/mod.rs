@@ -607,11 +607,17 @@ impl Frame {
 
     fn caret(&self, index: usize) -> Bounds<Pixels> {
         let Some(row) = self.rows.get(self.row_of(index)) else {
-            return Bounds::new(self.origin, size(px(1.5), self.caret_height));
+            return Bounds::new(
+                point(self.origin.x.round(), self.origin.y.round()),
+                size(px(2.0), self.caret_height.round()),
+            );
         };
         let x = self.x_of(row, index.clamp(row.start, row.end));
         let y = row.y + (self.line_height - self.caret_height) / 2.;
-        Bounds::new(self.origin + point(x, y), size(px(1.5), self.caret_height))
+        Bounds::new(
+            point((self.origin.x + x).round(), (self.origin.y + y).round()),
+            size(px(2.0), self.caret_height.round()),
+        )
     }
 
     fn index_at(&self, at: Point<Pixels>) -> usize {

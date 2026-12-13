@@ -164,8 +164,8 @@ impl Render for ThreadDialog {
                         .border_l_2()
                         .border_color(t.c.rule)
                         .font_family(t.font.sans)
-                        .text_size(px(14.))
-                        .line_height(relative(1.5))
+                        .text_size(px((f32::from(t.size.note) * 0.85).round()))
+                        .line_height(relative(1.45))
                         .text_color(t.c.faint)
                         .child(thread.quote.clone()),
                 )

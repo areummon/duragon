@@ -447,8 +447,8 @@ impl ThreadCard {
                     id: SharedString::from(format!("thread-ink-{}-{}", self.thread_id, m.id)).into(),
                     text: &m.text,
                     font_family: if is_margin { t.font.serif } else { t.font.sans },
-                    font_size: if is_margin { 15.0 } else { 16.0 },
-                    line_height: if is_margin { 1.35 } else { 1.55 },
+                    font_size,
+                    line_height,
                     para_gap: 10.0,
                     color: t.c.graphite,
                     elapsed_ms: None,
@@ -644,9 +644,9 @@ impl Render for ThreadCard {
 
         let note_size = f32::from(t.size.note);
         let (font_size, line_height) = match self.variant {
-            ThreadVariant::Dialog => (17.0, 1.5),
-            ThreadVariant::Card | ThreadVariant::Inline => (note_size * 1.06, 1.55),
-            ThreadVariant::Margin(_) => (15.0, 1.35),
+            ThreadVariant::Dialog => (note_size, 1.45),
+            ThreadVariant::Card | ThreadVariant::Inline => (note_size * 1.0, 1.45),
+            ThreadVariant::Margin(_) => ((note_size * 0.875).round(), 1.35),
         };
         let body_font = if matches!(self.variant, ThreadVariant::Margin(_)) { t.font.serif } else { t.font.voice };
 
@@ -996,8 +996,8 @@ impl Render for ThreadCard {
             .min_w_0()
             .pb(px(6.))
             .font_family(t.font.sans)
-            .text_size(px(15.))
-            .line_height(relative(1.55))
+            .text_size(px((f32::from(t.size.note) * 0.9).round()))
+            .line_height(relative(1.45))
             .text_color(t.c.ink)
             .cursor_text()
             .on_mouse_down(
