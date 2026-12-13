@@ -235,4 +235,41 @@ fn code_block_honours_tab_size_two_and_scrolls_horizontally() {
         f32::from(frame.leaves.get(&code_key).expect("code leaf").geo.bounds().origin.x)
     });
     assert!((left_before - left_after - 120.0).abs() < 1.5, "code leaf should shift left by 120px: before={left_before}, after={left_after}");
+
+    // Shift + vertical wheel over the code block scrolls it horizontally too.
+    let code_bounds = h.cx.update(|cx| {
+        let v = h.view.read(cx);
+        v.code_scroll(code_key).unwrap().bounds()
+    });
+    let inside = gpui_kit::point(code_bounds.center().x, code_bounds.center().y);
+    h.cx.update_window(h.window, |_, window, cx| {
+        window.dispatch_event(
+            gpui_kit::PlatformInput::MouseMove(gpui_kit::MouseMoveEvent {
+                position: inside,
+                pressed_button: None,
+                modifiers: gpui_kit::Modifiers::default(),
+            }),
+            cx,
+        );
+        window.dispatch_event(
+            gpui_kit::PlatformInput::Scroll(gpui_kit::ScrollEvent {
+                position: inside,
+                delta: gpui_kit::ScrollDelta::Pixels(gpui_kit::point(px(0.), px(-80.))),
+                modifiers: gpui_kit::Modifiers { shift: true, ..Default::default() },
+                touch_phase: gpui_kit::TouchPhase::Moved,
+                source: gpui_kit::ScrollSource::default(),
+            }),
+            cx,
+        );
+    })
+    .expect("shift wheel");
+    h.screenshot();
+    let offset_after_shift = h.cx.update(|cx| {
+        let v = h.view.read(cx);
+        f32::from(v.code_scroll(code_key).unwrap().offset().x)
+    });
+    assert!(
+        (offset_after_shift - (-200.0)).abs() < 2.0,
+        "Shift+wheel should scroll code block horizontally from -120 to -200, got {offset_after_shift}"
+    );
 }

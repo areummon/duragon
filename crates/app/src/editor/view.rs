@@ -20,6 +20,7 @@ use duragon_editor::vim::{Vim, VimMode};
 use duragon_editor::{to_saved_json, BlockKey, EditorState, HeadingLevel, Mark, Node, NodeType, Pos, Selection, Transaction};
 use gpui_kit::base::text::editor_host::{FlowPosition, RenderContext};
 use gpui_kit::base::text::TextViewStyle;
+use gpui_kit::base::{Scrollbar, ScrollbarMode};
 use gpui_kit::*;
 
 use super::bindings;
@@ -1610,6 +1611,10 @@ impl Draw<'_, '_> {
                     self.window,
                     self.cx,
                 );
+                let scroll_handle = handle.clone();
+                let thumb = Hsla::from(t.c.faint);
+                let hover_thumb = Hsla::from(t.c.graphite);
+                let active_thumb = Hsla::from(t.c.ink);
                 div()
                     .id(("code-box", key))
                     .relative()
@@ -1629,6 +1634,25 @@ impl Draw<'_, '_> {
                             .overflow_x_scroll()
                             .restrict_scroll_to_axis()
                             .track_scroll(&handle)
+                            .on_scroll(self.cx.listener(move |_this, e: &ScrollEvent, window, cx| {
+                                if !e.modifiers.shift {
+                                    return;
+                                }
+                                let max_x = f32::from(scroll_handle.max_offset().x);
+                                if max_x <= 0.5 {
+                                    return;
+                                }
+                                let d = e.delta.pixel_delta(window.line_height());
+                                let dx = if f32::from(d.x).abs() > 0.01 { f32::from(d.x) } else { f32::from(d.y) };
+                                if dx.abs() <= 0.01 {
+                                    return;
+                                }
+                                let cur = scroll_handle.offset();
+                                let next_x = (f32::from(cur.x) + dx).clamp(-max_x, 0.0);
+                                scroll_handle.set_offset(point(px(next_x), cur.y));
+                                cx.stop_propagation();
+                                cx.notify();
+                            }))
                             .font_family(t.font.mono)
                             .text_size(px(size * 0.95))
                             .line_height(relative(LINE_HEIGHT))
@@ -1636,6 +1660,24 @@ impl Draw<'_, '_> {
                             .text_color(t.c.ink)
                             .whitespace_nowrap()
                             .child(div().flex_none().min_w_full().px(px(12.)).py(px(14.)).child(self.leaf(*leaf))),
+                    )
+                    .child(
+                        div()
+                            .absolute()
+                            .left_0()
+                            .right_0()
+                            .bottom_0()
+                            .h(px(12.))
+                            .child(
+                                Scrollbar::horizontal(&handle)
+                                    .id(("code-scrollbar", key))
+                                    .mode(ScrollbarMode::Always)
+                                    .styles(|s| {
+                                        s.thumb(|th| th.bg(thumb).width(px(5.)).inset(px(3.)).radius(px(2.5)))
+                                            .thumb_hover(|th| th.bg(hover_thumb).width(px(6.)).inset(px(3.)).radius(px(3.)))
+                                            .thumb_active(|th| th.bg(active_thumb).width(px(6.)).inset(px(3.)).radius(px(3.)))
+                                    }),
+                            ),
                     )
                     .child(tools_el)
                     .into_any_element()
