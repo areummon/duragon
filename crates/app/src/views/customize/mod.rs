@@ -910,6 +910,8 @@ impl Render for CustomizeDialog {
                 .px(r(10.))
                 .pb(r(14.))
                 .bg(t.c.shelf)
+                .rounded_tl(r(14.))
+                .rounded_bl(r(14.))
                 .border_r_1()
                 .border_color(t.c.rule);
 
@@ -1069,6 +1071,8 @@ impl Render for CustomizeDialog {
                 .flex()
                 .flex_col()
                 .bg(t.c.paper)
+                .rounded_tr(r(14.))
+                .rounded_br(r(14.))
                 .child(
                     div()
                         .flex_none()
@@ -1079,6 +1083,7 @@ impl Render for CustomizeDialog {
                         .border_b_1()
                         .border_color(t.c.rule)
                         .bg(t.c.paper)
+                        .rounded_tr(r(14.))
                         .child(
                             div()
                                 .text_size(r(19.))

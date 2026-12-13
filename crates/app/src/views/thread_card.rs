@@ -561,12 +561,14 @@ impl ThreadCard {
             div().flex_1().min_w_0().child(ink_el).into_any_element()
         };
 
-        let mut msg_col = div()
-            .mt(px(mt))
-            .w_full()
-            .flex()
-            .flex_col()
-            .child(div().flex().items_end().w_full().child(text_el).child(speak_btn));
+        let mut msg_col = div().mt(px(mt)).w_full().flex().flex_col();
+        if matches!(self.variant, ThreadVariant::Margin(_)) {
+            msg_col = msg_col
+                .child(div().w_full().child(text_el))
+                .child(div().mt(px(2.)).flex().items_center().justify_end().child(speak_btn));
+        } else {
+            msg_col = msg_col.child(div().flex().items_end().w_full().child(text_el).child(speak_btn));
+        }
 
         if let Some(src_el) = render_sources(&m.sources, t, window, cx) {
             msg_col = msg_col.child(src_el);
@@ -809,13 +811,14 @@ impl Render for ThreadCard {
 
         if !is_open {
             self.seen = None;
-            // Collapsed margin thread card.
-            let is_left = matches!(self.variant, ThreadVariant::Margin(MarginSide::Left));
+            // Collapsed margin thread card: keep the same left alignment and 6px right padding as
+            // the open message list so clicking a thread never shifts or re-wraps its text.
             let tid_open = self.thread_id.clone();
             let threads_open = self.threads.clone();
             let mut btn = div()
                 .id(SharedString::from(format!("thread-first-{}", self.thread_id)))
                 .w_full()
+                .pr(px(6.))
                 .flex()
                 .flex_col()
                 .cursor(crate::cursors::hand())
@@ -823,9 +826,6 @@ impl Render for ThreadCard {
                     cx.stop_propagation();
                     threads_open.update(cx, |th, cx| th.open_thread_in(Some(tid_open.clone()), window, cx));
                 });
-            if is_left {
-                btn = btn.text_right().items_end();
-            }
             if let Some(m) = first {
                 btn = btn.child(render_ink_text(
                     InkTextProps {

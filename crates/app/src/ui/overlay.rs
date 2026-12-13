@@ -100,7 +100,7 @@ pub fn popover(id: impl Into<ElementId>, open: bool, origin: Origin, content: im
         .max_h(px(max_h))
         .overflow_hidden()
         .p(r(4.))
-        .rounded(r(8.))
+        .rounded(r(10.))
         .text_size(r(14.))
         .line_height(relative(1.3))
         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
