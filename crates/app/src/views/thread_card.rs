@@ -173,9 +173,9 @@ pub fn render_thread_menu(props: ThreadMenuProps<'_>, t: &Theme, window: &mut Wi
         .max_h(px(max_h))
         .overflow_hidden()
         .p(px(4.))
-        .rounded(px(10.))
+        .rounded(px(8.))
         .bg(t.c.paper)
-        .border_1()
+        .border(t.size.border_thickness)
         .border_color(t.c.rule)
         .shadow(ui::shadows(&t.shadow.lift))
         .flex()
@@ -441,13 +441,14 @@ impl ThreadCard {
         };
 
         if m.author == Author::You {
+            let is_margin = matches!(self.variant, ThreadVariant::Margin(_));
             let ink = render_ink_text(
                 InkTextProps {
                     id: SharedString::from(format!("thread-ink-{}-{}", self.thread_id, m.id)).into(),
                     text: &m.text,
-                    font_family: t.font.sans,
-                    font_size: 15.0,
-                    line_height: 1.55,
+                    font_family: if is_margin { t.font.serif } else { t.font.sans },
+                    font_size: if is_margin { 14.0 } else { 15.0 },
+                    line_height: if is_margin { 1.25 } else { 1.55 },
                     para_gap: 10.0,
                     color: t.c.graphite,
                     elapsed_ms: None,
@@ -480,11 +481,12 @@ impl ThreadCard {
             threads_for_ask.update(cx, |th, cx| th.reply(tid_for_ask.clone(), prompt, cx));
         }));
 
+        let msg_font = if matches!(self.variant, ThreadVariant::Margin(_)) { t.font.serif } else { t.font.voice };
         let ink_el = render_ink_text(
             InkTextProps {
                 id: SharedString::from(format!("thread-ink-{}-{}", self.thread_id, m.id)).into(),
                 text: &m.text,
-                font_family: t.font.voice,
+                font_family: msg_font,
                 font_size,
                 line_height,
                 para_gap: font_size * 0.7,
@@ -644,14 +646,15 @@ impl Render for ThreadCard {
         let (font_size, line_height) = match self.variant {
             ThreadVariant::Dialog => (17.0, 1.5),
             ThreadVariant::Card | ThreadVariant::Inline => (note_size * 1.06, 1.55),
-            ThreadVariant::Margin(_) => (16.0, 1.5),
+            ThreadVariant::Margin(_) => (14.0, 1.25),
         };
+        let body_font = if matches!(self.variant, ThreadVariant::Margin(_)) { t.font.serif } else { t.font.voice };
 
         let mut root = div()
             .id(SharedString::from(format!("thread-card-{}-{:?}", self.thread_id, self.variant)))
             .relative()
             .w_full()
-            .font_family(t.font.voice)
+            .font_family(body_font)
             .text_size(px(font_size))
             .line_height(relative(line_height))
             .text_color(t.c.riddle);
@@ -703,7 +706,7 @@ impl Render for ThreadCard {
                     .pt(px(18.))
                     .pb(px(14.))
                     .rounded(px(14.))
-                    .border_1()
+                    .border(t.size.border_thickness)
                     .border_color(t.c.rule)
                     .bg(t.c.paper);
             }
@@ -796,7 +799,7 @@ impl Render for ThreadCard {
                     InkTextProps {
                         id: SharedString::from(format!("thread-collapsed-ink-{}", m.id)).into(),
                         text: &m.text,
-                        font_family: t.font.voice,
+                        font_family: body_font,
                         font_size,
                         line_height,
                         para_gap: font_size * 0.7,
@@ -930,7 +933,7 @@ impl Render for ThreadCard {
                 .px(px(10.))
                 .py(px(2.))
                 .rounded_full()
-                .border_1()
+                .border(t.size.border_thickness)
                 .border_color(t.c.rule)
                 .font_family(t.font.sans)
                 .text_size(px(12.))

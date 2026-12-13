@@ -660,9 +660,9 @@ impl Render for MarginLayer {
                                 .left(px(last.x2 + 10.0))
                                 .top(px(last.y - 19.0))
                                 .opacity(op)
-                                .font_family(t.font.voice)
+                                .font_family(t.font.serif)
                                 .text_size(px(14.))
-                                .line_height(relative(1.0))
+                                .line_height(relative(1.25))
                                 .whitespace_nowrap()
                                 .text_color(t.c.graphite)
                                 .child("Nothing to add."),
