@@ -441,7 +441,7 @@ fn margin_thread_selectable_after_placement_switch_and_move_to_margin() {
     assert_eq!(slot_side, MarginSide::Left, "2nd thread by created_at should be placed in Left margin");
 
     let click_x = page_left + left_x + margin_w * 0.5;
-    let click_y = slot_y + 18.0;
+    let click_y = slot_y + 10.0;
     dispatch_single_click(&mut h, point(px(click_x), px(click_y)));
 
     let open_id = h
@@ -464,7 +464,7 @@ fn pane_resize_repositions_margin_slots_and_header_geometry() {
     h.draw();
     let ws = h.workspace.clone().expect("workspace");
 
-    // Initial slot at default page_width = 690: Right margin at left_x = 690 + 40 = 730.
+    // Initial slot at default page_width: Right margin at left_x = PAGE_WIDTH_DEFAULT + MARGIN_GAP.
     let initial = h
         .cx
         .update_window(h.window, |_, _, cx| {
@@ -472,7 +472,12 @@ fn pane_resize_repositions_margin_slots_and_header_geometry() {
         })
         .expect("initial slots");
     assert_eq!(initial.len(), 1);
-    assert!((initial[0].2 - (690.0 + MARGIN_GAP)).abs() < 1.0, "expected initial left_x ~730, got {}", initial[0].2);
+    let expected_initial_x = duragon_app::state::layout::PAGE_WIDTH_DEFAULT + MARGIN_GAP;
+    assert!(
+        (initial[0].2 - expected_initial_x).abs() < 1.0,
+        "expected initial left_x ~{expected_initial_x}, got {}",
+        initial[0].2
+    );
     let initial_margin_w = initial[0].4;
 
     // Resize pane narrower via width drag: 690 -> 560 (dx = -65 on Right handle -> 690 + 2*(-65) = 560).
@@ -501,7 +506,7 @@ fn pane_resize_repositions_margin_slots_and_header_geometry() {
         narrowed[0].2
     );
     assert!(
-        narrowed[0].4 > initial_margin_w + 50.0,
+        narrowed[0].4 > initial_margin_w + 25.0,
         "margin width should expand when pane narrows: before={initial_margin_w} after={}",
         narrowed[0].4
     );

@@ -104,7 +104,7 @@ impl NoteHeaderRow {
             .rounded(px(6.))
             .bg(bg)
             .font_family(t.font.serif)
-            .text_size(px(14.))
+            .text_size(px(13.))
             .line_height(relative(1.0))
             .text_color(fg)
             .cursor(crate::cursors::hand())
@@ -118,9 +118,9 @@ impl NoteHeaderRow {
             );
 
         btn = if spec.icon_only {
-            btn.w(px(30.)).justify_center()
+            btn.w(px(28.)).justify_center()
         } else {
-            btn.px(px(6.)).gap(px(spec.gap_px))
+            btn.px(px(5.)).gap(px(spec.gap_px))
         };
 
         btn.children(children)
@@ -573,11 +573,11 @@ impl Render for NoteHeaderRow {
         // 4. Voice switch
         let voice_on = note.voice_on;
         let voice_btn = self.render_item_button(
-            ItemBtnSpec { test_id: TestId::HeaderVoice, expanded: false, icon_only: false, gap_px: 7.0 },
+            ItemBtnSpec { test_id: TestId::HeaderVoice, expanded: false, icon_only: false, gap_px: 5.0 },
             vec![
-                icon_with_stroke(Icon::Volume2, r(15.), Stroke::W15).text_color(t.c.graphite).into_any_element(),
+                icon_with_stroke(Icon::Volume2, r(14.), Stroke::W15).text_color(t.c.graphite).into_any_element(),
                 div().whitespace_nowrap().child("Voice").into_any_element(),
-                div().ml(px(2.)).child(ui::toggle("header-voice-toggle", voice_on, window, cx)).into_any_element(),
+                div().ml(px(1.)).child(ui::toggle("header-voice-toggle", voice_on, window, cx)).into_any_element(),
             ],
             move |_, _, cx| {
                 let patch = NoteMetaPatch { voice_on: Some(!voice_on), ..Default::default() };
@@ -591,11 +591,11 @@ impl Render for NoteHeaderRow {
         // 5. Web switch
         let web_on = note.web_on;
         let web_btn = self.render_item_button(
-            ItemBtnSpec { test_id: TestId::HeaderWeb, expanded: false, icon_only: false, gap_px: 7.0 },
+            ItemBtnSpec { test_id: TestId::HeaderWeb, expanded: false, icon_only: false, gap_px: 5.0 },
             vec![
-                icon_with_stroke(Icon::Globe, r(15.), Stroke::W15).text_color(t.c.graphite).into_any_element(),
+                icon_with_stroke(Icon::Globe, r(14.), Stroke::W15).text_color(t.c.graphite).into_any_element(),
                 div().whitespace_nowrap().child("Web").into_any_element(),
-                div().ml(px(2.)).child(ui::toggle("header-web-toggle", web_on, window, cx)).into_any_element(),
+                div().ml(px(1.)).child(ui::toggle("header-web-toggle", web_on, window, cx)).into_any_element(),
             ],
             move |_, _, cx| {
                 let patch = NoteMetaPatch { web_on: Some(!web_on), ..Default::default() };
