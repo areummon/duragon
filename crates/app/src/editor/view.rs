@@ -70,6 +70,16 @@ enum DragMode {
     Block(Pos, Pos),
 }
 
+/// A press that began inside the selection. Dragged on, it moves the selection (ProseMirror's drag and drop);
+/// let go without moving, it puts the caret where it was pressed.
+#[derive(Clone, Copy, Debug)]
+struct DragMove {
+    press: Point<Pixels>,
+    pos: Pos,
+    active: bool,
+    over: Option<Pos>,
+}
+
 /// What a test or a benchmark can read about the last frame.
 #[derive(Default, Clone, Debug)]
 pub struct Stats {
@@ -140,6 +150,7 @@ pub struct NoteEditor {
     pub(crate) composition_id: i64,
     goal_x: Option<Pixels>,
     dragging: Option<DragMode>,
+    drag_move: Option<DragMove>,
     /// The note link a left press landed on; released on the same link, it opens that note.
     link_press: Option<String>,
     caret_visible: bool,
@@ -229,6 +240,7 @@ impl NoteEditor {
             composition_id: 0,
             goal_x: None,
             dragging: None,
+            drag_move: None,
             link_press: None,
             caret_visible: true,
             blink_task: None,
@@ -889,6 +901,11 @@ impl NoteEditor {
         let Some(pos) = self.geometry.borrow().pos_at(e.position) else { return };
         self.link_press = self.note_link_at(e.position);
         self.marked_range = None;
+        let (from, to) = (self.state.selection.from(&self.state.doc), self.state.selection.to(&self.state.doc));
+        if e.click_count <= 1 && !e.modifiers.shift && from < pos && pos < to {
+            self.drag_move = Some(DragMove { press: e.position, pos, active: false, over: None });
+            return;
+        }
         if e.click_count <= 1 && !e.modifiers.shift {
             if let Some(target) = self.math_click_target(pos) {
                 self.set_selection(Selection::cursor(target), false, cx);
@@ -928,6 +945,22 @@ impl NoteEditor {
     }
 
     fn on_mouse_move(&mut self, e: &MouseMoveEvent, _window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(mut dm) = self.drag_move {
+            if e.pressed_button != Some(MouseButton::Left) {
+                self.drag_move = None;
+                cx.notify();
+                return;
+            }
+            let moved = e.position - dm.press;
+            dm.active |= moved.x.abs() > px(4.) || moved.y.abs() > px(4.);
+            if dm.active {
+                dm.over = self.geometry.borrow().pos_at(e.position);
+                self.link_press = None;
+            }
+            self.drag_move = Some(dm);
+            cx.notify();
+            return;
+        }
         let Some(mode) = self.dragging else {
             if !super::riddle::is_just_my_words(cx) {
                 if let Some(threads) = self.riddle.threads.clone() {
@@ -1243,6 +1276,17 @@ impl NoteEditor {
 
     fn on_mouse_up(&mut self, e: &MouseUpEvent, _: &mut Window, cx: &mut Context<Self>) {
         self.dragging = None;
+        if let Some(dm) = self.drag_move.take() {
+            if !dm.active {
+                self.set_selection(Selection::cursor(dm.pos), false, cx);
+            } else if let Some(target) = dm.over {
+                let copy = if cfg!(target_os = "macos") { e.modifiers.alt } else { e.modifiers.control };
+                if let Some(tr) = clipboard::drop_selection(&self.state, target, copy, self.now_ms()) {
+                    self.dispatch(tr, cx);
+                }
+            }
+            cx.notify();
+        }
         let Some(id) = self.link_press.take() else { return };
         if self.note_id.is_none() || self.note_link_at(e.position).as_deref() != Some(id.as_str()) {
             return;
@@ -1888,6 +1932,7 @@ impl Render for NoteEditor {
         if let Some(overlay) = caret_overlay {
             el.caret_slot = Some((overlay.slot, self.focus.clone(), self.caret_visible));
         }
+        el.drop_cursor = self.drag_move.filter(|d| d.active).and_then(|d| d.over).map(|p| (p, t.c.ink.into()));
         if let Some(marked) = &self.marked_range {
             el.marked = Some((marked.clone(), t.c.ink.into()));
         }
@@ -1920,9 +1965,12 @@ impl Render for NoteEditor {
             .on_mouse_up(MouseButton::Left, cx.listener(Self::on_mouse_up))
             .on_mouse_up_out(
                 MouseButton::Left,
-                cx.listener(|this, _, _, _| {
+                cx.listener(|this, _, _, cx| {
                     this.dragging = None;
                     this.link_press = None;
+                    if this.drag_move.take().is_some() {
+                        cx.notify();
+                    }
                 }),
             )
             .capture_key_down(cx.listener(Self::on_vim_key_down))

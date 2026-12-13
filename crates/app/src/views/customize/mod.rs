@@ -85,6 +85,7 @@ impl CustomizeDialog {
         let about = cx.new(|cx| {
             TextField::new(cx)
                 .multi_line(EnterKey::Newline)
+                .rows(5)
                 .max_len(about::ABOUT_LIMIT)
                 .placeholder("Nothing yet. Write what Duragon should know: what you do, what you’re working toward, how you like feedback.")
                 .placeholder_color(fields::faint_placeholder)

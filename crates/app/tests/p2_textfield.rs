@@ -421,3 +421,97 @@ fn row_ends_of_a_wrapped_cjk_line_stay_on_character_boundaries() {
     r.keys("ctrl-home cmd-delete");
     assert!(r.text().len() < line.len(), "deleting to the row end removes whole characters");
 }
+
+impl Rig {
+    fn mouse(&mut self, button: gpui_kit::MouseButton, at: gpui_kit::Point<gpui_kit::Pixels>) {
+        use gpui_kit::{Modifiers, MouseDownEvent, PlatformInput};
+        self.cx
+            .update_window(self.window, |_, w, cx| {
+                w.dispatch_event(
+                    PlatformInput::MouseDown(MouseDownEvent { button, position: at, modifiers: Modifiers::default(), click_count: 1, first_mouse: false }),
+                    cx,
+                );
+            })
+            .unwrap();
+        self.draw();
+    }
+}
+
+#[test]
+fn undo_steps_back_by_words_and_redo_returns() {
+    let mut r = rig(|f| f);
+    r.type_text("hello big world");
+    r.keys("ctrl-z");
+    assert_eq!(r.text(), "hello big ", "the last word goes first");
+    r.keys("ctrl-z");
+    assert_eq!(r.text(), "hello ");
+    r.keys("ctrl-shift-z");
+    assert_eq!(r.text(), "hello big ");
+    r.keys("ctrl-y");
+    assert_eq!(r.text(), "hello big world");
+    r.keys("ctrl-z ctrl-z ctrl-z");
+    assert_eq!(r.text(), "");
+    r.keys("ctrl-z");
+    assert_eq!(r.text(), "", "nothing left to undo");
+}
+
+#[test]
+fn undo_reverts_a_paste_a_delete_and_a_replaced_selection_each_as_one_step() {
+    let mut r = rig(|f| f);
+    r.type_text("one two");
+    r.keys("ctrl-backspace");
+    assert_eq!(r.text(), "one ");
+    r.keys("ctrl-z");
+    assert_eq!(r.text(), "one two");
+    r.keys("ctrl-a").type_text("x");
+    assert_eq!(r.text(), "x");
+    r.keys("ctrl-z");
+    assert_eq!(r.text(), "one two");
+    r.keys("end");
+    r.cx.update(|cx| cx.write_to_clipboard(ClipboardItem::new_string("pasted".into())));
+    r.keys("ctrl-v");
+    assert_eq!(r.text(), "one twopasted");
+    r.keys("ctrl-z");
+    assert_eq!(r.text(), "one two");
+}
+
+#[test]
+fn programmatic_text_starts_a_fresh_history() {
+    let mut r = rig(|f| f);
+    r.type_text("typed");
+    r.set("loaded");
+    r.keys("ctrl-z");
+    assert_eq!(r.text(), "loaded");
+}
+
+#[test]
+fn ctrl_shift_v_pastes_the_clipboard_as_text() {
+    let mut r = rig(|f| f);
+    r.cx.update(|cx| cx.write_to_clipboard(ClipboardItem::new_string("plain".into())));
+    r.keys("ctrl-shift-v");
+    assert_eq!(r.text(), "plain");
+}
+
+#[test]
+fn a_selection_becomes_the_primary_selection_and_a_middle_click_pastes_it() {
+    let mut r = rig(|f| f);
+    r.type_text("alpha beta");
+    r.keys("shift-ctrl-left");
+    let primary = r.cx.update(|cx| cx.read_from_primary().and_then(|c| c.text()));
+    assert_eq!(primary.as_deref(), Some("beta"));
+    r.keys("home");
+    r.mouse(gpui_kit::MouseButton::Middle, gpui_kit::point(gpui_kit::px(1.), gpui_kit::px(5.)));
+    assert_eq!(r.text(), "betaalpha beta", "pasted where the middle click landed");
+}
+
+#[test]
+fn a_fixed_rows_field_scrolls_inside_instead_of_growing() {
+    let mut r = rig(|f| f.multi_line(EnterKey::Newline).rows(2));
+    r.set("1\n2\n3\n4\n5");
+    let (scrolled, shown) = r.cx.update(|cx| r.field.read(cx).scrolled());
+    assert_eq!(shown, Some(gpui_kit::px(40.)), "two 20px rows, however long the text");
+    assert_eq!(scrolled, gpui_kit::px(60.), "the caret on the last line is in view");
+    r.keys("ctrl-home");
+    let (scrolled, _) = r.cx.update(|cx| r.field.read(cx).scrolled());
+    assert_eq!(scrolled, gpui_kit::px(0.));
+}
