@@ -26,9 +26,8 @@ use super::bindings;
 use super::caret::CaretOverlay;
 use super::element::{EditorElement, LeafInfo};
 use super::geometry::FrameGeometry;
-use super::layout::{estimate, gap, Ctx, ITEM_GAP};
+use super::layout::{estimate, gap, Ctx, ITEM_GAP, LINE_HEIGHT};
 use super::project::{heading_metrics, Container, Leaf, Projected, Projection, Style, TextRole, TITLE_SIZE};
-use crate::motion;
 use crate::services::Failure;
 use crate::state::saves::{SaveDoc, SAVE_DEBOUNCE_MS};
 use crate::state::Models;
@@ -68,6 +67,16 @@ enum DragMode {
     Char,
     Word(Pos, Pos),
     Block(Pos, Pos),
+}
+
+/// A press that began inside the selection. Dragged on, it moves the selection (ProseMirror's drag and drop);
+/// let go without moving, it puts the caret where it was pressed.
+#[derive(Clone, Copy, Debug)]
+struct DragMove {
+    press: Point<Pixels>,
+    pos: Pos,
+    active: bool,
+    over: Option<Pos>,
 }
 
 /// What a test or a benchmark can read about the last frame.
@@ -140,6 +149,7 @@ pub struct NoteEditor {
     pub(crate) composition_id: i64,
     goal_x: Option<Pixels>,
     dragging: Option<DragMode>,
+    drag_move: Option<DragMove>,
     /// The note link a left press landed on; released on the same link, it opens that note.
     link_press: Option<String>,
     caret_visible: bool,
@@ -202,6 +212,7 @@ impl NoteEditor {
 
     fn with_selection(note_id: Option<String>, doc: Node, selection: Selection, cx: &mut Context<Self>) -> Self {
         let focus = cx.focus_handle();
+        cx.observe_global::<crate::theme::ThemeState>(|_, cx| cx.notify()).detach();
         let state = EditorState::load(doc, selection);
         let riddle = super::riddle::RiddleState::new(&state);
         Self {
@@ -228,6 +239,7 @@ impl NoteEditor {
             composition_id: 0,
             goal_x: None,
             dragging: None,
+            drag_move: None,
             link_press: None,
             caret_visible: true,
             blink_task: None,
@@ -257,6 +269,14 @@ impl NoteEditor {
 
     pub fn widget_cards(&self, cx: &App) -> Vec<Entity<crate::views::thread_card::ThreadCard>> {
         self.widgets.cards(cx)
+    }
+
+    pub fn widget_q_marks(&self) -> Vec<Entity<super::widgets::QMarkView>> {
+        self.widgets.q_marks()
+    }
+
+    pub fn widget_answers(&self) -> Vec<Entity<super::widgets::InlineAnswerView>> {
+        self.widgets.answers()
     }
 
     pub fn close_widget_menus(&mut self, cx: &mut Context<Self>) -> bool {
@@ -624,17 +644,17 @@ impl NoteEditor {
         self.note_id = None;
     }
 
-    /// Synchronous flush for window close so no keystrokes are lost if the process exits immediately.
+    /// Window close: this note's unsaved words join everything else `Saves` has waiting, and all of it is written
+    /// before the process exits. A hold on the note refuses its words, as it does any other write.
     pub fn flush_sync(&mut self, cx: &mut Context<Self>) {
         self.save_debounce = None;
-        if !self.dirty {
-            return;
-        }
-        let Some(note_id) = self.note_id.clone() else { return };
-        if let Some(services) = cx.try_global::<crate::services::Services>() {
-            let doc = self.build_save_doc();
-            let _ = services.db.save_note_raw(&note_id, &doc.title, &doc.json, &doc.plain);
-            self.dirty = false;
+        let last = match self.note_id.clone() {
+            Some(note_id) if self.dirty => Some((note_id, self.build_save_doc())),
+            _ => None,
+        };
+        self.dirty = false;
+        if cx.try_global::<Models>().is_some() {
+            Models::cloned(cx).saves.update(cx, |saves, cx| saves.store_all_now(last, cx));
         }
     }
 
@@ -888,6 +908,11 @@ impl NoteEditor {
         let Some(pos) = self.geometry.borrow().pos_at(e.position) else { return };
         self.link_press = self.note_link_at(e.position);
         self.marked_range = None;
+        let (from, to) = (self.state.selection.from(&self.state.doc), self.state.selection.to(&self.state.doc));
+        if e.click_count <= 1 && !e.modifiers.shift && from < pos && pos < to {
+            self.drag_move = Some(DragMove { press: e.position, pos, active: false, over: None });
+            return;
+        }
         if e.click_count <= 1 && !e.modifiers.shift {
             if let Some(target) = self.math_click_target(pos) {
                 self.set_selection(Selection::cursor(target), false, cx);
@@ -927,6 +952,22 @@ impl NoteEditor {
     }
 
     fn on_mouse_move(&mut self, e: &MouseMoveEvent, _window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(mut dm) = self.drag_move {
+            if e.pressed_button != Some(MouseButton::Left) {
+                self.drag_move = None;
+                cx.notify();
+                return;
+            }
+            let moved = e.position - dm.press;
+            dm.active |= moved.x.abs() > px(4.) || moved.y.abs() > px(4.);
+            if dm.active {
+                dm.over = self.geometry.borrow().pos_at(e.position);
+                self.link_press = None;
+            }
+            self.drag_move = Some(dm);
+            cx.notify();
+            return;
+        }
         let Some(mode) = self.dragging else {
             if !super::riddle::is_just_my_words(cx) {
                 if let Some(threads) = self.riddle.threads.clone() {
@@ -1242,6 +1283,17 @@ impl NoteEditor {
 
     fn on_mouse_up(&mut self, e: &MouseUpEvent, _: &mut Window, cx: &mut Context<Self>) {
         self.dragging = None;
+        if let Some(dm) = self.drag_move.take() {
+            if !dm.active {
+                self.set_selection(Selection::cursor(dm.pos), false, cx);
+            } else if let Some(target) = dm.over {
+                let copy = if cfg!(target_os = "macos") { e.modifiers.alt } else { e.modifiers.control };
+                if let Some(tr) = clipboard::drop_selection(&self.state, target, copy, self.now_ms()) {
+                    self.dispatch(tr, cx);
+                }
+            }
+            cx.notify();
+        }
         let Some(id) = self.link_press.take() else { return };
         if self.note_id.is_none() || self.note_link_at(e.position).as_deref() != Some(id.as_str()) {
             return;
@@ -1301,7 +1353,14 @@ fn render_context(t: &Theme) -> RenderContext {
         .with_foreground(t.c.ink.into())
         .with_selection(hsla(0., 0., 0., 0.))
         .with_inline_code_style(
-            StyleRefinement::default().font_family(t.font.mono).text_size(px(size * 0.88)).bg(Hsla::from(t.c.code)).rounded(px(5.)).px(px(5.)).py(px(1.)),
+            StyleRefinement::default()
+                .font_family(t.font.mono)
+                .text_size(px(size * 0.95))
+                .letter_spacing(relative(-0.025))
+                .bg(Hsla::from(t.c.code))
+                .rounded(px(4.))
+                .px(px(4.))
+                .py(px(1.)),
         );
     RenderContext::new(style)
         .with_body_font_size(px(size))
@@ -1347,14 +1406,8 @@ impl Draw<'_, '_> {
     }
 
     fn placeholder_overlay(&mut self, leaf_key: u64, text: String, opacity: f32) -> AnyElement {
-        let vis = motion::transition_visual(
-            ("placeholder", format!("{leaf_key}")),
-            motion::Visual::SHOWN.with_opacity(opacity),
-            motion::tokens::SETTLE,
-            self.window,
-            self.cx,
-        );
-        let color = Hsla::from(self.t.c.faint).opacity(vis.opacity);
+        let fade = crate::views::thread_motion::placeholder_in(SharedString::from(format!("placeholder-{leaf_key}")), self.window, self.cx);
+        let color = Hsla::from(self.t.c.faint).opacity(opacity * fade);
         div()
             .absolute()
             .top_0()
@@ -1387,10 +1440,11 @@ impl Draw<'_, '_> {
                         let mut d = div()
                             .relative()
                             .w_full()
-                            .font_family(t.font.sans)
-                            .line_height(relative(1.8))
+                            .font_family(t.font.serif)
+                            .font_weight(FontWeight(450.0))
+                            .line_height(relative(LINE_HEIGHT))
                             .text_size(px(size))
-                            .letter_spacing(relative(-0.004))
+                            .letter_spacing(px(0.))
                             .child(el);
                         if let Some(p) = ph {
                             d = d.child(p);
@@ -1401,11 +1455,11 @@ impl Draw<'_, '_> {
                         let mut d = div()
                             .relative()
                             .w_full()
-                            .font_family(t.font.sans)
+                            .font_family(t.font.small_caps)
                             .font_weight(FontWeight(500.0))
                             .text_size(px(TITLE_SIZE))
-                            .line_height(relative(1.15))
-                            .letter_spacing(relative(-0.032))
+                            .line_height(relative(1.2))
+                            .letter_spacing(relative(0.05))
                             .child(el);
                         if let Some(p) = ph {
                             d = d.child(p);
@@ -1414,15 +1468,48 @@ impl Draw<'_, '_> {
                     }
                     TextRole::Heading(level) => {
                         let (em, weight, tracking) = heading_metrics(*level);
-                        div()
-                            .w_full()
-                            .font_family(t.font.sans)
-                            .font_weight(FontWeight(weight))
-                            .text_size(px(em * size))
-                            .line_height(relative(1.3))
-                            .letter_spacing(relative(tracking))
-                            .child(el)
-                            .into_any_element()
+                        match *level {
+                            1 => div()
+                                .w_full()
+                                .font_family(t.font.small_caps)
+                                .font_weight(FontWeight(weight))
+                                .text_size(px(em * size))
+                                .line_height(relative(LINE_HEIGHT))
+                                .letter_spacing(relative(tracking))
+                                .pt(px(size * LINE_HEIGHT))
+                                .pb(px(size * LINE_HEIGHT - f32::from(t.size.border_thickness)))
+                                .border_b(t.size.border_thickness)
+                                .border_color(t.c.ink)
+                                .child(el)
+                                .into_any_element(),
+                            2 => div()
+                                .w_full()
+                                .font_family(t.font.small_caps)
+                                .font_weight(FontWeight(weight))
+                                .text_size(px(em * size))
+                                .line_height(relative(LINE_HEIGHT))
+                                .letter_spacing(relative(tracking))
+                                .child(el)
+                                .into_any_element(),
+                            3 => div()
+                                .w_full()
+                                .font_family(t.font.serif)
+                                .italic()
+                                .font_weight(FontWeight(weight))
+                                .text_size(px(em * size))
+                                .line_height(relative(LINE_HEIGHT))
+                                .child(el)
+                                .into_any_element(),
+                            _ => div()
+                                .w_full()
+                                .font_family(t.font.serif)
+                                .font_weight(FontWeight(weight))
+                                .text_size(px(em * size))
+                                .line_height(relative(LINE_HEIGHT))
+                                .letter_spacing(relative(tracking))
+                                .child(el)
+                                .into_any_element(),
+                        }
                     }
                 }
             }
@@ -1460,14 +1547,17 @@ impl Draw<'_, '_> {
                     raw_code,
                     self.code_tools,
                     t,
+                    self.window,
                     self.cx,
                 );
                 div()
                     .id(("code-box", key))
                     .relative()
                     .w_full()
-                    .rounded(px(10.))
+                    .rounded(px(4.))
                     .bg(t.c.code)
+                    .border(t.size.border_thickness)
+                    .border_color(t.c.rule)
                     .on_hover(self.cx.listener(move |this, &hovered, _, cx| {
                         this.set_code_hover(key, hovered, cx);
                     }))
@@ -1480,20 +1570,39 @@ impl Draw<'_, '_> {
                             .restrict_scroll_to_axis()
                             .track_scroll(&handle)
                             .font_family(t.font.mono)
-                            .text_size(px(13.5))
-                            .line_height(relative(1.6))
-                            .letter_spacing(px(0.))
+                            .text_size(px(size * 0.95))
+                            .line_height(relative(LINE_HEIGHT))
+                            .letter_spacing(relative(-0.025))
                             .text_color(t.c.ink)
                             .whitespace_nowrap()
-                            .child(div().flex_none().min_w_full().px(px(18.)).py(px(16.)).child(self.leaf(*leaf))),
+                            .child(div().flex_none().min_w_full().px(px(12.)).py(px(14.)).child(self.leaf(*leaf))),
                     )
                     .child(tools_el)
                     .into_any_element()
             }
-            Container::Rule => div().w_full().h(px(1.)).bg(t.c.rule).into_any_element(),
+            Container::Rule => div()
+                .relative()
+                .w_full()
+                .h(px(24.))
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(div().absolute().left_0().right_0().h(t.size.border_thickness).bg(t.c.ink))
+                .child(
+                    div()
+                        .relative()
+                        .px(px(8.))
+                        .bg(t.c.paper)
+                        .font_family(t.font.serif)
+                        .text_size(px(24.))
+                        .line_height(px(24.))
+                        .text_color(t.c.ink)
+                        .child("\u{2767}"),
+                )
+                .into_any_element(),
             Container::Quote(children) => {
                 let inner = self.stack(children, Ctx::Quote);
-                div().w_full().pl(px(18.)).border_l(px(2.)).border_color(t.c.rule).flex().flex_col().children(inner).into_any_element()
+                div().w_full().px(px(24.)).flex().flex_col().children(inner).into_any_element()
             }
             Container::List { start, items } => {
                 let mut rows = Vec::with_capacity(items.len());
@@ -1501,11 +1610,15 @@ impl Draw<'_, '_> {
                     let marker = match start {
                         None => div()
                             .absolute()
-                            .left(px(-14. - 2.7))
-                            .top(px(size * 1.8 / 2. - 0.4 - 2.7))
-                            .size(px(5.4))
-                            .rounded_full()
-                            .bg(t.c.faint)
+                            .left(px(-size * 1.5))
+                            .w(px(size * 1.5 - 6.))
+                            .flex()
+                            .justify_end()
+                            .font_family(t.font.serif)
+                            .text_size(px(size))
+                            .line_height(relative(LINE_HEIGHT))
+                            .text_color(t.c.ink)
+                            .child("\u{2022}")
                             .into_any_element(),
                         Some(s) => div()
                             .absolute()
@@ -1513,7 +1626,11 @@ impl Draw<'_, '_> {
                             .w(px(size * 1.5 - 5.))
                             .flex()
                             .justify_end()
-                            .text_color(t.c.faint)
+                            .font_family(t.font.serif)
+                            .text_size(px(size * 0.875))
+                            .font_weight(FontWeight(500.0))
+                            .line_height(relative(LINE_HEIGHT))
+                            .text_color(t.c.ink)
                             .child(format!("{}.", *s as usize + n))
                             .into_any_element(),
                     };
@@ -1613,18 +1730,6 @@ impl Render for NoteEditor {
             .map(|(b, &origin)| self.projection.get_with_selection(b, origin, sel_endpoints, &style))
             .collect();
 
-        if self.render_context.as_ref().is_none_or(|(old, _)| !Arc::ptr_eq(old, &t)) {
-            self.render_context = Some((t.clone(), render_context(&t)));
-        }
-        let mut rc = self.render_context.as_ref().map(|(_, rc)| rc.clone()).unwrap_or_else(|| render_context(&t));
-        for p in &projected {
-            for l in &p.leaves {
-                if !l.foreground.is_empty() {
-                    rc = rc.with_foreground_ranges(l.key, l.foreground.clone());
-                }
-            }
-        }
-
         let mind_name = active_mind_name(cx);
 
         // Compute pure decorations & sync live widget views (never stored in Doc).
@@ -1670,6 +1775,18 @@ impl Render for NoteEditor {
                 })
                 .collect()
         };
+
+        if self.render_context.as_ref().is_none_or(|(old, _)| !Arc::ptr_eq(old, &t)) {
+            self.render_context = Some((t.clone(), render_context(&t)));
+        }
+        let mut rc = self.render_context.as_ref().map(|(_, rc)| rc.clone()).unwrap_or_else(|| render_context(&t));
+        for p in &projected {
+            for l in &p.leaves {
+                if !l.foreground.is_empty() {
+                    rc = rc.with_foreground_ranges(l.key, l.foreground.clone());
+                }
+            }
+        }
 
         self.rendered = blocks.iter().map(Node::key).collect();
         self.math_atoms_frame.clear();
@@ -1752,14 +1869,22 @@ impl Render for NoteEditor {
                 InlineStyle::ReadingTarget => {
                     // Painted by `ReadingPencil` in `MarginLayer` (wobbly pencil underline + breathing blot).
                 }
-                InlineStyle::Anchor { active, kind, .. } => {
+                InlineStyle::Anchor { thread, state, active, kind, fresh } => {
                     if *kind == AnchorKind::Question {
-                        if *active {
-                            push_range(&mut decorations, d.range.clone(), t.c.riddle_wash.into());
+                        let wash_id = ElementId::from((ElementId::from(SharedString::from(format!("anchor-{thread}"))), "wash"));
+                        let clear = crate::theme::with_alpha(t.c.riddle_wash, 0.0);
+                        let wash = crate::ui::color(wash_id, if *active { t.c.riddle_wash } else { clear }, crate::motion::tokens::QUOTE, window, cx);
+                        if wash.a > 0.004 {
+                            push_range(&mut decorations, d.range.clone(), wash.into());
+                        }
+                        let mut line: Hsla = t.c.riddle_line.into();
+                        if *fresh && !*active && *state == duragon_editor::anchors::AnchorStatus::Open {
+                            let arrived = crate::views::thread_motion::anchor_in(SharedString::from(format!("anchor-in-{thread}")), window, cx);
+                            line = line.opacity(arrived);
                         }
                         dotted_underlines.push(super::element::DottedUnderline {
                             range: d.range.clone(),
-                            color: t.c.riddle_line.into(),
+                            color: line,
                             thickness: 1.0,
                             solid: *active,
                         });
@@ -1817,6 +1942,7 @@ impl Render for NoteEditor {
         if let Some(overlay) = caret_overlay {
             el.caret_slot = Some((overlay.slot, self.focus.clone(), self.caret_visible));
         }
+        el.drop_cursor = self.drag_move.filter(|d| d.active).and_then(|d| d.over).map(|p| (p, t.c.ink.into()));
         if let Some(marked) = &self.marked_range {
             el.marked = Some((marked.clone(), t.c.ink.into()));
         }
@@ -1840,18 +1966,21 @@ impl Render for NoteEditor {
             .relative()
             .track_focus(&self.focus)
             .cursor(editor_cursor)
-            .font_family(t.font.sans)
+            .font_family(t.font.serif)
             .text_color(t.c.ink)
             .text_size(px(size))
-            .letter_spacing(relative(-0.004))
+            .letter_spacing(px(0.))
             .on_mouse_down(MouseButton::Left, cx.listener(Self::on_mouse_down))
             .on_mouse_move(cx.listener(Self::on_mouse_move))
             .on_mouse_up(MouseButton::Left, cx.listener(Self::on_mouse_up))
             .on_mouse_up_out(
                 MouseButton::Left,
-                cx.listener(|this, _, _, _| {
+                cx.listener(|this, _, _, cx| {
                     this.dragging = None;
                     this.link_press = None;
+                    if this.drag_move.take().is_some() {
+                        cx.notify();
+                    }
                 }),
             )
             .capture_key_down(cx.listener(Self::on_vim_key_down))

@@ -11,6 +11,24 @@ pub enum Dir {
     Forward,
 }
 
+/// What the last undo step was, so the next edit knows whether it continues it.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Step {
+    Typing,
+    Deleting(Dir),
+    Other,
+}
+
+/// The text and selection as they were before an edit.
+#[derive(Clone, Debug)]
+struct Snapshot {
+    text: String,
+    selection: Range<usize>,
+    reversed: bool,
+}
+
+const UNDO_DEPTH: usize = 200;
+
 #[derive(Default, Clone, Debug)]
 pub struct Buffer {
     text: String,
@@ -22,6 +40,10 @@ pub struct Buffer {
     pub multi_line: bool,
     /// Like `maxlength`: the most UTF-16 code units the text may hold.
     pub max_len: Option<usize>,
+    undo: Vec<Snapshot>,
+    redo: Vec<Snapshot>,
+    /// The last edit and where it left the caret: a typed character or a Backspace that starts there joins it.
+    last: Option<(Step, usize)>,
 }
 
 impl Buffer {
@@ -52,6 +74,9 @@ impl Buffer {
     /// Replaces everything, caret at the end. The cap does not apply: like setting `value`, it is not typing.
     pub fn set_text(&mut self, text: &str) {
         self.text = self.clean(text);
+        self.undo.clear();
+        self.redo.clear();
+        self.last = None;
         let end = self.text.len();
         self.selection = end..end;
         self.reversed = false;
@@ -160,6 +185,8 @@ impl Buffer {
         if range.is_empty() {
             return false;
         }
+        let by_char = self.selection.is_empty().then(|| if range.end == self.head() { Dir::Back } else { Dir::Forward });
+        self.record(by_char.map_or(Step::Other, Step::Deleting), true);
         self.replace(range, "");
         true
     }
@@ -167,11 +194,18 @@ impl Buffer {
     /// Typing or pasting: replaces `range` (or the composition, or the selection) with `text`, cut to the cap.
     /// Returns whether text changed.
     pub fn insert(&mut self, range: Option<Range<usize>>, text: &str) -> bool {
+        let composing = self.marked.is_some();
         let range = range.or_else(|| self.marked.clone()).unwrap_or_else(|| self.selection.clone());
         let text = self.fit(&range, &self.clean(text));
         self.marked = None;
         if range.is_empty() && text.is_empty() {
             return false;
+        }
+        if !composing {
+            let mut chars = text.chars();
+            let typed = chars.next().is_some_and(|c| chars.next().is_none() && c != '\n');
+            let new_word = typed && !text.starts_with(char::is_whitespace) && self.text[..range.start].ends_with(char::is_whitespace);
+            self.record(if typed { Step::Typing } else { Step::Other }, range.is_empty() && !new_word);
         }
         self.replace(range, &text);
         true
@@ -180,6 +214,9 @@ impl Buffer {
     /// The IME's in-progress text: replaces the composition (or `range`, or the selection) and marks it.
     /// `selected` is relative to `text`, in UTF-16 units.
     pub fn compose(&mut self, range: Option<Range<usize>>, text: &str, selected: Option<Range<usize>>) {
+        if self.marked.is_none() {
+            self.record(Step::Other, false);
+        }
         let range = range.or_else(|| self.marked.clone()).unwrap_or_else(|| self.selection.clone());
         let start = range.start;
         self.replace(range, text);
@@ -212,6 +249,42 @@ impl Buffer {
         let caret = range.start + text.len();
         self.selection = caret..caret;
         self.reversed = false;
+        if let Some((_, end)) = &mut self.last {
+            *end = caret;
+        }
+    }
+
+    fn snapshot(&self) -> Snapshot {
+        Snapshot { text: self.text.clone(), selection: self.selection.clone(), reversed: self.reversed }
+    }
+
+    /// Opens an undo step before an edit, unless the edit `joins` the previous one: the same kind, the caret where
+    /// that left it. Typing joins by words, as in a browser's field.
+    fn record(&mut self, step: Step, joins: bool) {
+        let caret = self.selection.clone();
+        if joins && self.last.is_some_and(|(s, end)| s == step && caret == (end..end)) {
+            return;
+        }
+        let before = self.snapshot();
+        self.undo.push(before);
+        if self.undo.len() > UNDO_DEPTH {
+            self.undo.remove(0);
+        }
+        self.redo.clear();
+        self.last = Some((step, 0));
+    }
+
+    /// Steps back through the edits, or forward again. Returns whether the text or selection changed.
+    pub fn undo(&mut self, forward: bool) -> bool {
+        let Some(target) = (if forward { self.redo.pop() } else { self.undo.pop() }) else { return false };
+        let now = self.snapshot();
+        if forward { self.undo.push(now) } else { self.redo.push(now) }
+        self.text = target.text;
+        self.selection = target.selection;
+        self.reversed = target.reversed;
+        self.marked = None;
+        self.last = None;
+        true
     }
 
     pub fn selected_text(&self) -> &str {

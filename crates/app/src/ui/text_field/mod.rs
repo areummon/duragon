@@ -59,6 +59,11 @@ pub struct TextField {
     dragging: bool,
     /// How far a one-line field's text is scrolled left to keep the caret in view.
     scroll_x: Pixels,
+    /// A field with fixed `rows` shows that many lines and scrolls the rest, as a `<textarea rows>` does.
+    rows: Option<usize>,
+    scroll_y: Pixels,
+    /// The caret moved or the text changed since the last paint, so a fixed-rows field scrolls it into view.
+    reveal: bool,
     frame: Option<Frame>,
     /// Focus and blur listeners, made on the first render, the first moment a window is at hand.
     focus_listeners: Option<[Subscription; 2]>,
@@ -77,6 +82,9 @@ impl TextField {
             caret: CaretBlink::default(),
             dragging: false,
             scroll_x: Pixels::ZERO,
+            rows: None,
+            scroll_y: Pixels::ZERO,
+            reveal: false,
             frame: None,
             focus_listeners: None,
         }
@@ -104,6 +112,12 @@ impl TextField {
     pub fn multi_line(mut self, enter: EnterKey) -> Self {
         self.buf.multi_line = true;
         self.enter = enter;
+        self
+    }
+
+    /// Shows `rows` lines and scrolls inside, instead of growing with the text (`<textarea rows>`).
+    pub fn rows(mut self, rows: usize) -> Self {
+        self.rows = Some(rows);
         self
     }
 
@@ -150,6 +164,8 @@ impl TextField {
         if self.buf.text() != text || self.buf.marked().is_some() {
             self.buf.set_text(text);
             self.scroll_x = Pixels::ZERO;
+            self.scroll_y = Pixels::ZERO;
+            self.reveal = true;
             cx.notify();
         }
     }
@@ -184,6 +200,11 @@ impl TextField {
         cx.notify();
     }
 
+    /// How far a fixed-rows field is scrolled, and the height it shows, once it has been painted.
+    pub fn scrolled(&self) -> (Pixels, Option<Pixels>) {
+        (self.scroll_y, self.frame.as_ref().map(|f| f.view_height))
+    }
+
     pub fn caret_visible(&self) -> bool {
         self.caret.visible()
     }
@@ -193,14 +214,68 @@ impl TextField {
     }
 
     fn edited(&mut self, cx: &mut Context<Self>) {
+        self.reveal = true;
         self.caret.reset(cx, |f| &mut f.caret);
         cx.emit(TextFieldEvent::Changed);
         cx.notify();
     }
 
     fn moved(&mut self, cx: &mut Context<Self>) {
+        self.reveal = true;
         self.caret.reset(cx, |f| &mut f.caret);
+        if !self.dragging {
+            self.publish_selection(cx);
+        }
         cx.notify();
+    }
+
+    /// A selection becomes the primary selection, which a middle click pastes (Linux).
+    fn publish_selection(&self, cx: &mut Context<Self>) {
+        #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+        if !self.masked && !self.buf.selection().is_empty() {
+            cx.write_to_primary(ClipboardItem::new_string(self.buf.selected_text().to_string()));
+        }
+        #[cfg(not(any(target_os = "linux", target_os = "freebsd")))]
+        let _ = cx;
+    }
+
+    fn on_middle_down(&mut self, e: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        cx.stop_propagation();
+        window.focus(&self.focus, cx);
+        #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+        {
+            let at = self.index_at(e.position);
+            self.buf.select_to(at, false);
+            if let Some(text) = cx.read_from_primary().and_then(|c| c.text()) {
+                if self.buf.insert(None, &text) {
+                    self.edited(cx);
+                    return;
+                }
+            }
+            self.moved(cx);
+        }
+        #[cfg(not(any(target_os = "linux", target_os = "freebsd")))]
+        let _ = e;
+    }
+
+    fn on_scroll(&mut self, e: &ScrollEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(frame) = &self.frame else { return };
+        if self.rows.is_none() {
+            return;
+        }
+        let line_height = frame.line_height;
+        let view = frame.view_height;
+        let max = (line_height * frame.rows.len() as f32 - view).max(Pixels::ZERO);
+        if max == Pixels::ZERO {
+            return;
+        }
+        let next = (self.scroll_y - e.delta.pixel_delta(line_height).y).clamp(Pixels::ZERO, max);
+        if next != self.scroll_y {
+            self.scroll_y = next;
+            cx.notify();
+        }
+        cx.stop_propagation();
+        let _ = window;
     }
 
     fn on_key_down(&mut self, e: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
@@ -236,6 +311,11 @@ impl TextField {
                 }
                 cx.write_to_clipboard(ClipboardItem::new_string(self.buf.selected_text().to_string()));
                 if key == Key::Cut && self.buf.delete_to(head) {
+                    self.edited(cx);
+                }
+            }
+            Key::Undo | Key::Redo => {
+                if self.buf.undo(key == Key::Redo) {
                     self.edited(cx);
                 }
             }
@@ -342,6 +422,12 @@ impl TextField {
         self.moved(cx);
     }
 
+    fn on_mouse_up(&mut self, _: &MouseUpEvent, _: &mut Window, cx: &mut Context<Self>) {
+        if std::mem::take(&mut self.dragging) {
+            self.publish_selection(cx);
+        }
+    }
+
     fn on_mouse_move(&mut self, e: &MouseMoveEvent, _: &mut Window, cx: &mut Context<Self>) {
         if self.dragging && e.pressed_button == Some(MouseButton::Left) {
             let at = self.index_at(e.position);
@@ -376,9 +462,11 @@ impl Render for TextField {
             .on_key_down(cx.listener(Self::on_key_down))
             .on_action(cx.listener(|this, _: &CopySelection, window, cx| this.apply(Key::Copy, window, cx)))
             .on_mouse_down(MouseButton::Left, cx.listener(Self::on_mouse_down))
+            .on_mouse_down(MouseButton::Middle, cx.listener(Self::on_middle_down))
+            .on_scroll(cx.listener(Self::on_scroll))
             .on_mouse_move(cx.listener(Self::on_mouse_move))
-            .on_mouse_up(MouseButton::Left, cx.listener(|this, _, _, _| this.dragging = false))
-            .on_mouse_up_out(MouseButton::Left, cx.listener(|this, _, _, _| this.dragging = false))
+            .on_mouse_up(MouseButton::Left, cx.listener(Self::on_mouse_up))
+            .on_mouse_up_out(MouseButton::Left, cx.listener(Self::on_mouse_up))
             .child(TextElement { field: cx.entity() })
     }
 }
@@ -392,6 +480,8 @@ enum Key {
     Copy,
     Cut,
     Paste,
+    Undo,
+    Redo,
     Newline,
     Submit { shift: bool },
     /// Only while composing: drops the composition.
@@ -442,6 +532,9 @@ impl Key {
                 let d = dir(key == "backspace");
                 Self::Delete(if cmd { To::RowEdge(d) } else if word { To::Word(d) } else { To::Char(d) })
             }
+            "z" if (m.control || cmd) && !m.alt => if extend { Self::Redo } else { Self::Undo },
+            "y" if m.control && !m.alt && !extend => Self::Redo,
+            "v" if (m.control || cmd) && !m.alt && extend => Self::Paste,
             "a" | "c" | "x" | "v" if (m.control || cmd) && !m.alt && !extend => match key {
                 "a" => Self::SelectAll,
                 "c" => Self::Copy,
@@ -556,6 +649,8 @@ struct Frame {
     origin: Point<Pixels>,
     line_height: Pixels,
     caret_height: Pixels,
+    /// The painted height of the field, which a fixed-rows field scrolls within.
+    view_height: Pixels,
 }
 
 impl Frame {
@@ -590,7 +685,7 @@ impl Frame {
         if caret_height == Pixels::ZERO {
             caret_height = line_height;
         }
-        Self { lines, rows, origin, line_height, caret_height }
+        Self { lines, rows, origin, line_height, caret_height, view_height: Pixels::ZERO }
     }
 
     fn x_of(&self, row: &Row, index: usize) -> Pixels {
@@ -607,11 +702,17 @@ impl Frame {
 
     fn caret(&self, index: usize) -> Bounds<Pixels> {
         let Some(row) = self.rows.get(self.row_of(index)) else {
-            return Bounds::new(self.origin, size(px(1.5), self.caret_height));
+            return Bounds::new(
+                point(self.origin.x.round(), self.origin.y.round()),
+                size(px(2.0), self.caret_height.round()),
+            );
         };
         let x = self.x_of(row, index.clamp(row.start, row.end));
         let y = row.y + (self.line_height - self.caret_height) / 2.;
-        Bounds::new(self.origin + point(x, y), size(px(1.5), self.caret_height))
+        Bounds::new(
+            point((self.origin.x + x).round(), (self.origin.y + y).round()),
+            size(px(2.0), self.caret_height.round()),
+        )
     }
 
     fn index_at(&self, at: Point<Pixels>) -> usize {
@@ -732,6 +833,10 @@ impl Element for TextElement {
             style.size.height = line_height.into();
             return (window.request_layout(style, [], cx), ());
         }
+        if let Some(rows) = self.field.read(cx).rows {
+            style.size.height = (line_height * rows as f32).into();
+            return (window.request_layout(style, [], cx), ());
+        }
         let field = self.field.clone();
         let id = window.request_measured_layout(style, move |known, available, window, cx| {
             let wrap = known.width.or(match available.width {
@@ -781,6 +886,21 @@ impl Element for TextElement {
 
         let mut scroll_x = if multi_line { Pixels::ZERO } else { field.scroll_x };
         let mut frame = Frame::new(shaped.lines, bounds.origin, line_height);
+        frame.view_height = bounds.size.height;
+        let mut scroll_y = Pixels::ZERO;
+        if field.rows.is_some() {
+            let max = (line_height * frame.rows.len() as f32 - bounds.size.height).max(Pixels::ZERO);
+            scroll_y = field.scroll_y.clamp(Pixels::ZERO, max);
+            if field.reveal && !shaped.placeholder {
+                let top = frame.rows[frame.row_of(head)].y;
+                if top < scroll_y {
+                    scroll_y = top;
+                } else if top + line_height > scroll_y + bounds.size.height {
+                    scroll_y = (top + line_height - bounds.size.height).clamp(Pixels::ZERO, max);
+                }
+            }
+            frame.origin.y -= scroll_y;
+        }
         if !multi_line {
             let caret_x = if shaped.placeholder { Pixels::ZERO } else { frame.caret(head).origin.x - bounds.origin.x };
             let width = frame.lines.first().map_or(Pixels::ZERO, |l| l.unwrapped_layout.width);
@@ -816,6 +936,8 @@ impl Element for TextElement {
 
         self.field.update(cx, |f, _| {
             f.scroll_x = scroll_x;
+            f.scroll_y = scroll_y;
+            f.reveal = false;
             f.frame = Some(frame);
         });
     }

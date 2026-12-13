@@ -88,11 +88,12 @@ pub fn popover(id: impl Into<ElementId>, open: bool, origin: Origin, content: im
     let max_h = (f32::from(window.viewport_size().height) - 24.0).max(120.0);
     let body = keys
         .wrap(card(&t).id((id.clone(), "menu")))
+        .border(t.size.border_thickness)
         .min_w(r(200.))
         .max_h(px(max_h))
         .overflow_hidden()
         .p(r(4.))
-        .rounded(r(10.))
+        .rounded(r(8.))
         .text_size(r(14.))
         .line_height(relative(1.3))
         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
@@ -283,8 +284,8 @@ pub fn sheet(id: impl Into<ElementId>, open: bool, Drawer { side, width, slide }
         .on_scroll(|_, _, cx| cx.stop_propagation())
         .child(content);
     let panel = match side {
-        Side::Left => panel.left(v.offset.x).border_r_1(),
-        Side::Right => panel.right(-v.offset.x).border_l_1(),
+        Side::Left => panel.left(v.offset.x).border_r(t.size.border_thickness),
+        Side::Right => panel.right(-v.offset.x).border_l(t.size.border_thickness),
     }
     .border_color(t.c.rule);
     let layer = div().absolute().inset_0();
@@ -312,6 +313,7 @@ pub fn toast_with_action(
     let t = theme_of(cx);
     let v = presence((id.clone(), "presence"), shown, Enter::Rise { y: 6.0, scale: 1.0, ms: 200 }, window, cx)?;
     let mut body = card(&t)
+        .border(t.size.border_thickness)
         .flex()
         .items_center()
         .gap(r(14.))
@@ -359,7 +361,7 @@ impl Render for TitleTip {
             .py(r(4.))
             .rounded(r(6.))
             .bg(t.c.paper)
-            .border_1()
+            .border(t.size.border_thickness)
             .border_color(t.c.rule)
             .shadow(shadows(&t.shadow.lift))
             .text_color(t.c.ink)

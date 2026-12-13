@@ -249,9 +249,16 @@ pub const MATH_NODE_NAME: &str = "duragon-math";
 /// Name of the custom `MarkdownNode` used for inline `q-mark` widgets in marks mode (E7 follow-up 1).
 pub const QMARK_NODE_NAME: &str = "duragon-qmark";
 
+/// Name of the custom `MarkdownNode` used for book-style first-line paragraph indents.
+pub const INDENT_NODE_NAME: &str = "duragon_indent";
+
 /// Payload carried by a `QMARK_NODE_NAME` custom `MarkdownNode`.
 #[derive(Clone)]
 pub struct QMarkInlineAtom(pub gpui_kit::AnyView);
+
+/// Payload carried by an `INDENT_NODE_NAME` custom `MarkdownNode`: width of the indent in pixels.
+#[derive(Clone, Copy, Debug)]
+pub struct IndentInlineAtom(pub f32);
 
 struct MathInlinePlugin;
 
@@ -310,13 +317,42 @@ impl MarkdownPlugin for QMarkInlinePlugin {
     }
 }
 
-/// Shared `MarkdownExtensions` bundle registering inline RaTeX math and marks-mode `q-mark` atoms.
+struct IndentInlinePlugin;
+
+impl MarkdownPlugin for IndentInlinePlugin {
+    fn name(&self) -> &str {
+        INDENT_NODE_NAME
+    }
+
+    fn parse(
+        &self,
+        _node: &gpui_kit::base::text::markdown_ast::Node,
+        _cx: &gpui_kit::base::text::MarkdownParseContext<'_>,
+    ) -> Option<MarkdownNode> {
+        None
+    }
+
+    fn render_inline(
+        &self,
+        node: &MarkdownNode,
+        _context: &InlineRenderContext,
+        _window: &mut Window,
+        _cx: &mut gpui_kit::App,
+    ) -> Option<InlineElement> {
+        let atom = node.data::<IndentInlineAtom>()?;
+        let el = gpui_kit::div().w(px(atom.0)).h(px(1.0));
+        Some(InlineElement::new(el).with_baseline(px(1.0)))
+    }
+}
+
+/// Shared `MarkdownExtensions` bundle registering inline RaTeX math, marks-mode `q-mark`, and paragraph indent atoms.
 pub fn math_markdown_extensions() -> Arc<MarkdownExtensions> {
     static EXT: LazyLock<Arc<MarkdownExtensions>> = LazyLock::new(|| {
         Arc::new(
             MarkdownExtensions::default()
                 .plugin(MathInlinePlugin)
-                .plugin(QMarkInlinePlugin),
+                .plugin(QMarkInlinePlugin)
+                .plugin(IndentInlinePlugin),
         )
     });
     EXT.clone()

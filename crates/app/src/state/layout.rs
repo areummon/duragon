@@ -2,7 +2,7 @@
 use duragon_core::model::{QuestionPlacement, Settings};
 use gpui_kit::Context;
 
-pub const PAGE_WIDTH_DEFAULT: f32 = 690.0;
+pub const PAGE_WIDTH_DEFAULT: f32 = 680.0;
 pub const PAGE_WIDTH_MIN: f32 = 520.0;
 pub const PAGE_WIDTH_MAX: f32 = 1100.0;
 pub const MARGIN_GAP: f32 = 40.0;

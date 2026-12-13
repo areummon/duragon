@@ -13,7 +13,7 @@ use gpui_kit::*;
 
 use crate::state::keymap::AppAction;
 use crate::state::Models;
-use crate::theme::{theme, ThemeState};
+use crate::theme::{theme, with_alpha, Theme, ThemeState};
 use crate::state::keymap::Chord;
 use crate::ui::text_field::{TextField, TextFieldEvent};
 use crate::ui::{self, icon_with_stroke, r, shadows, title_tip, Icon, KeyStop, Stroke};
@@ -23,6 +23,13 @@ use super::view::NoteEditor;
 
 pub const MENU_WIDTH: f32 = 252.0;
 pub const MENU_EST_HEIGHT: f32 = 224.0;
+
+/// A toolbar button's wash, eased over 150ms by hover or `on` (`SelectionMenu.svelte .ic`, `.act`).
+fn wash(id: &ElementId, on: bool, t: &Theme, window: &mut Window, cx: &mut App) -> (crate::ui::Hot, Rgba, impl Fn(&bool, &mut Window, &mut App) + 'static) {
+    let (hot, on_hover) = crate::ui::hot(id, window, cx);
+    let bg = hot.color("bg", if on { t.c.riddle_wash } else { with_alpha(t.c.riddle_wash, 0.0) }, t.c.riddle_wash, crate::motion::tokens::UI, window, cx);
+    (hot, bg, on_hover)
+}
 
 /// Computes the `(left, top)` window coordinates for the selection toolbar, centered
 /// horizontally over the selected text's `line_rects` bounding box and placed cleanly
@@ -414,7 +421,7 @@ impl Render for SelectionToolbar {
         }
 
         let t = theme(cx);
-        let models = Models::get(cx);
+        let models = Models::cloned(cx);
         let settings = models.settings.read(cx).value().clone();
         let layout = models.layout.read(cx);
         let layers = models.layers.read(cx);
@@ -458,11 +465,13 @@ impl Render for SelectionToolbar {
         let active_color = commands::active_text_color(&st);
 
         let first_stop = self.first_stop.clone();
-        let ic_btn = |id: &'static str, tip: &str, ico: Icon, on: bool, run: EditorAction| {
+        let ic_btn = |window: &mut Window, cx: &mut App, id: &'static str, tip: &str, ico: Icon, on: bool, run: EditorAction| {
             let ed = editor.clone();
-            let fg = if on { t.c.ink } else { t.c.graphite };
+            let eid = ElementId::from(id);
+            let (hot, bg, on_hover) = wash(&eid, on, &t, window, cx);
+            let fg = hot.color("fg", if on { t.c.ink } else { t.c.graphite }, t.c.ink, crate::motion::tokens::UI, window, cx);
             div()
-                .id(id)
+                .id(eid)
                 .tooltip(title_tip(tip.to_string()))
                 .w(r(28.))
                 .h(r(28.))
@@ -472,8 +481,8 @@ impl Render for SelectionToolbar {
                 .justify_center()
                 .cursor(crate::cursors::hand())
                 .text_color(fg)
-                .when(on, |d| d.bg(t.c.riddle_wash))
-                .hover(|s| s.bg(t.c.riddle_wash).text_color(t.c.ink))
+                .bg(bg)
+                .on_hover(on_hover)
                 .when(id == "sel-blk-text", |d| d.track_focus(&first_stop))
                 .press_keep(&t, move |_, window, cx| {
                     cx.stop_propagation();
@@ -489,34 +498,36 @@ impl Render for SelectionToolbar {
             .justify_between()
             .gap(r(1.))
             .py(r(1.))
-            .child(ic_btn("sel-blk-text", "Text", Icon::Type, is_para, Box::new(|e, cx| e.apply_cmd(commands::set_paragraph(e.state(), e.now_ms()), cx))))
-            .child(ic_btn("sel-blk-h1", "Heading 1", Icon::Heading1, is_h(1), Box::new(|e, cx| e.apply_cmd(commands::toggle_heading(e.state(), 1, e.now_ms()), cx))))
-            .child(ic_btn("sel-blk-h2", "Heading 2", Icon::Heading2, is_h(2), Box::new(|e, cx| e.apply_cmd(commands::toggle_heading(e.state(), 2, e.now_ms()), cx))))
-            .child(ic_btn("sel-blk-h3", "Heading 3", Icon::Heading3, is_h(3), Box::new(|e, cx| e.apply_cmd(commands::toggle_heading(e.state(), 3, e.now_ms()), cx))))
-            .child(ic_btn("sel-blk-h4", "Heading 4", Icon::Heading4, is_h(4), Box::new(|e, cx| e.apply_cmd(commands::toggle_heading(e.state(), 4, e.now_ms()), cx))))
-            .child(ic_btn("sel-blk-quote", "Quote", Icon::Quote, is_quote, Box::new(|e, cx| e.apply_cmd(commands::toggle_blockquote(e.state(), e.now_ms()), cx))))
-            .child(ic_btn("sel-blk-ul", "Bulleted list", Icon::List, is_ul, Box::new(|e, cx| e.apply_cmd(commands::toggle_list(e.state(), false, e.now_ms()), cx))))
-            .child(ic_btn("sel-blk-ol", "Numbered list", Icon::ListOrdered, is_ol, Box::new(|e, cx| e.apply_cmd(commands::toggle_list(e.state(), true, e.now_ms()), cx))));
+            .child(ic_btn(window, cx, "sel-blk-text", "Text", Icon::Type, is_para, Box::new(|e, cx| e.apply_cmd(commands::set_paragraph(e.state(), e.now_ms()), cx))))
+            .child(ic_btn(window, cx, "sel-blk-h1", "Heading 1", Icon::Heading1, is_h(1), Box::new(|e, cx| e.apply_cmd(commands::toggle_heading(e.state(), 1, e.now_ms()), cx))))
+            .child(ic_btn(window, cx, "sel-blk-h2", "Heading 2", Icon::Heading2, is_h(2), Box::new(|e, cx| e.apply_cmd(commands::toggle_heading(e.state(), 2, e.now_ms()), cx))))
+            .child(ic_btn(window, cx, "sel-blk-h3", "Heading 3", Icon::Heading3, is_h(3), Box::new(|e, cx| e.apply_cmd(commands::toggle_heading(e.state(), 3, e.now_ms()), cx))))
+            .child(ic_btn(window, cx, "sel-blk-h4", "Heading 4", Icon::Heading4, is_h(4), Box::new(|e, cx| e.apply_cmd(commands::toggle_heading(e.state(), 4, e.now_ms()), cx))))
+            .child(ic_btn(window, cx, "sel-blk-quote", "Quote", Icon::Quote, is_quote, Box::new(|e, cx| e.apply_cmd(commands::toggle_blockquote(e.state(), e.now_ms()), cx))))
+            .child(ic_btn(window, cx, "sel-blk-ul", "Bulleted list", Icon::List, is_ul, Box::new(|e, cx| e.apply_cmd(commands::toggle_list(e.state(), false, e.now_ms()), cx))))
+            .child(ic_btn(window, cx, "sel-blk-ol", "Numbered list", Icon::ListOrdered, is_ol, Box::new(|e, cx| e.apply_cmd(commands::toggle_list(e.state(), true, e.now_ms()), cx))));
 
         let marks_row = div()
             .flex()
             .justify_between()
             .gap(r(1.))
             .py(r(1.))
-            .child(ic_btn("sel-mk-bold", &format!("Bold {}", key_hint("b")), Icon::Bold, is_bold, Box::new(|e, cx| e.apply_cmd(commands::toggle_mark(e.state(), Mark::Bold, e.now_ms()), cx))))
-            .child(ic_btn("sel-mk-italic", &format!("Italic {}", key_hint("i")), Icon::Italic, is_italic, Box::new(|e, cx| e.apply_cmd(commands::toggle_mark(e.state(), Mark::Italic, e.now_ms()), cx))))
-            .child(ic_btn("sel-mk-underline", &format!("Underline {}", key_hint("u")), Icon::Underline, is_underline, Box::new(|e, cx| e.apply_cmd(commands::toggle_mark(e.state(), Mark::Underline, e.now_ms()), cx))))
-            .child(ic_btn("sel-mk-strike", "Strikethrough", Icon::Strikethrough, is_strike, Box::new(|e, cx| e.apply_cmd(commands::toggle_mark(e.state(), Mark::Strike, e.now_ms()), cx))))
-            .child(ic_btn("sel-mk-code", "Code", Icon::Code, is_code, Box::new(|e, cx| e.apply_cmd(commands::toggle_mark(e.state(), Mark::Code, e.now_ms()), cx))))
-            .child(ic_btn("sel-mk-codeblock", "Code block", Icon::SquareCode, is_code_block, Box::new(|e, cx| e.apply_cmd(commands::toggle_code_block(e.state(), e.now_ms()), cx))));
+            .child(ic_btn(window, cx, "sel-mk-bold", &format!("Bold {}", key_hint("b")), Icon::Bold, is_bold, Box::new(|e, cx| e.apply_cmd(commands::toggle_mark(e.state(), Mark::Bold, e.now_ms()), cx))))
+            .child(ic_btn(window, cx, "sel-mk-italic", &format!("Italic {}", key_hint("i")), Icon::Italic, is_italic, Box::new(|e, cx| e.apply_cmd(commands::toggle_mark(e.state(), Mark::Italic, e.now_ms()), cx))))
+            .child(ic_btn(window, cx, "sel-mk-underline", &format!("Underline {}", key_hint("u")), Icon::Underline, is_underline, Box::new(|e, cx| e.apply_cmd(commands::toggle_mark(e.state(), Mark::Underline, e.now_ms()), cx))))
+            .child(ic_btn(window, cx, "sel-mk-strike", "Strikethrough", Icon::Strikethrough, is_strike, Box::new(|e, cx| e.apply_cmd(commands::toggle_mark(e.state(), Mark::Strike, e.now_ms()), cx))))
+            .child(ic_btn(window, cx, "sel-mk-code", "Code", Icon::Code, is_code, Box::new(|e, cx| e.apply_cmd(commands::toggle_mark(e.state(), Mark::Code, e.now_ms()), cx))))
+            .child(ic_btn(window, cx, "sel-mk-codeblock", "Code block", Icon::SquareCode, is_code_block, Box::new(|e, cx| e.apply_cmd(commands::toggle_code_block(e.state(), e.now_ms()), cx))));
 
         let mut colors_row = div().flex().justify_between().gap(r(1.)).py(r(1.));
         {
             let ed = editor.clone();
             let on = active_color.is_none();
+            let swatch_id = ElementId::from("sel-col-default");
+            let (_, swatch_bg, on_swatch_hover) = wash(&swatch_id, on, &t, window, cx);
             colors_row = colors_row.child(
                 div()
-                    .id("sel-col-default")
+                    .id(swatch_id)
                     .tooltip(title_tip("Default"))
                     .w(r(28.))
                     .h(r(28.))
@@ -529,8 +540,9 @@ impl Render for SelectionToolbar {
                     .font_weight(FontWeight::MEDIUM)
                     .text_size(r(15.))
                     .text_color(t.c.ink)
-                    .when(on, |d| d.bg(t.c.riddle_wash).border_1().border_color(t.c.riddle_line))
-                    .hover(|s| s.bg(t.c.riddle_wash))
+                    .bg(swatch_bg)
+                    .when(on, |d| d.border_1().border_color(t.c.riddle_line))
+                    .on_hover(on_swatch_hover)
                     .press_keep(&t, move |_, window, cx| {
                         cx.stop_propagation();
                         ed.update(cx, |e, cx| {
@@ -546,9 +558,11 @@ impl Render for SelectionToolbar {
             let ed = editor.clone();
             let on = active_color == Some(c);
             let col = t.c.text(text_color_of(c));
+            let swatch_id = ElementId::from(("sel-col", idx));
+            let (_, swatch_bg, on_swatch_hover) = wash(&swatch_id, on, &t, window, cx);
             colors_row = colors_row.child(
                 div()
-                    .id(("sel-col", idx))
+                    .id(swatch_id)
                     .tooltip(title_tip(color_name(c)))
                     .w(r(28.))
                     .h(r(28.))
@@ -561,8 +575,9 @@ impl Render for SelectionToolbar {
                     .font_weight(FontWeight::MEDIUM)
                     .text_size(r(15.))
                     .text_color(col)
-                    .when(on, |d| d.bg(t.c.riddle_wash).border_1().border_color(t.c.riddle_line))
-                    .hover(|s| s.bg(t.c.riddle_wash))
+                    .bg(swatch_bg)
+                    .when(on, |d| d.border_1().border_color(t.c.riddle_line))
+                    .on_hover(on_swatch_hover)
                     .press_keep(&t, move |_, window, cx| {
                         cx.stop_propagation();
                         ed.update(cx, |e, cx| {
@@ -597,9 +612,12 @@ impl Render for SelectionToolbar {
                 .child(self.ask.clone())
                 .into_any_element()
         } else {
-            let action_row = |id: &'static str, label: String, sub: String, handler: ToolbarAction| {
+            let action_row = |window: &mut Window, cx: &mut Context<Self>, id: &'static str, label: String, sub: String, handler: ToolbarAction| {
+                let eid = ElementId::from(id);
+                let (_, row_bg, on_row_hover) = wash(&eid, false, &t, window, cx);
                 div()
-                    .id(id)
+                    .id(eid)
+                    .bg(row_bg)
                     .w_full()
                     .px(r(8.))
                     .py(r(7.))
@@ -609,7 +627,7 @@ impl Render for SelectionToolbar {
                     .justify_between()
                     .line_height(relative(1.3))
                     .cursor(crate::cursors::hand())
-                    .hover(|s| s.bg(t.c.riddle_wash))
+                    .on_hover(on_row_hover)
                     .press_keep(&t, cx.listener(move |this, _, window, cx| {
                         cx.stop_propagation();
                         handler(this, window, cx);
@@ -620,7 +638,7 @@ impl Render for SelectionToolbar {
             div()
                 .flex()
                 .flex_col()
-                .child(action_row(
+                .child(action_row(window, cx,
                     "sel-act-riddle",
                     format!("{mind} this"),
                     riddle_kbd,
@@ -628,7 +646,7 @@ impl Render for SelectionToolbar {
                         this.fire("riddle", window, cx);
                     }),
                 ))
-                .child(action_row(
+                .child(action_row(window, cx,
                     "sel-act-ask",
                     format!("Ask {mind}"),
                     "Your own question".to_string(),
@@ -636,7 +654,7 @@ impl Render for SelectionToolbar {
                         this.start_ask(window, cx);
                     }),
                 ))
-                .child(action_row(
+                .child(action_row(window, cx,
                     "sel-act-visualize",
                     "Visualize".to_string(),
                     "See it drawn out".to_string(),

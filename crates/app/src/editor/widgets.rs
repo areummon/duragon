@@ -7,7 +7,6 @@ use std::sync::Arc;
 
 use duragon_core::model::{AiTask, Author, DrawingState};
 use duragon_editor::decorations::{Widget, WidgetKey, WidgetKind};
-use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 
 use crate::effects;
@@ -72,6 +71,16 @@ impl WidgetHost {
             .collect()
     }
 
+    /// The inline answers mounted in the note.
+    pub fn answers(&self) -> Vec<Entity<InlineAnswerView>> {
+        self.views.values().filter_map(|v| v.clone().downcast::<InlineAnswerView>().ok()).collect()
+    }
+
+    /// The `?` marks mounted in the note.
+    pub fn q_marks(&self) -> Vec<Entity<QMarkView>> {
+        self.views.values().filter_map(|v| v.clone().downcast::<QMarkView>().ok()).collect()
+    }
+
     /// Closes the options menu of every live inline answer and marks-mode card; true if one was open.
     pub fn close_menus(&self, cx: &mut App) -> bool {
         let mut closed = false;
@@ -93,9 +102,15 @@ pub struct InlineAnswerView {
     threads: Entity<Threads>,
     open_card: Option<Entity<ThreadCard>>,
     menu_open: bool,
+    motion: (f32, f32),
 }
 
 impl InlineAnswerView {
+    /// The opacity and vertical offset the settle animation drew last.
+    pub fn settle(&self) -> (f32, f32) {
+        self.motion
+    }
+
     pub fn new(thread_id: Arc<str>, threads: Entity<Threads>, cx: &mut Context<Self>) -> Self {
         cx.observe(&threads, |_, _, cx| cx.notify()).detach();
         cx.observe_global::<ThemeState>(|_, cx| cx.notify()).detach();
@@ -104,6 +119,7 @@ impl InlineAnswerView {
             threads,
             open_card: None,
             menu_open: false,
+            motion: (1.0, 0.0),
         }
     }
 
@@ -157,11 +173,20 @@ impl Render for InlineAnswerView {
         };
 
         let row_id: ElementId = SharedString::from(format!("inline-answer-{}", self.thread_id)).into();
+        let (settle_opacity, settle_y) =
+            crate::views::thread_motion::settle(SharedString::from(format!("inline-answer-settle-{}", self.thread_id)), window, cx);
+        self.motion = (settle_opacity, settle_y);
         let (hovered, on_hover) = ui::hover(&row_id, window, cx);
+        let replies_ink = ui::color((row_id.clone(), "replies"), if hovered { t.c.graphite } else { t.c.faint }, crate::motion::tokens::UI, window, cx);
+        let opts_alpha = ui::fade((row_id.clone(), "options"), if hovered || self.menu_open { 1.0 } else { 0.0 }, crate::motion::tokens::UI, window, cx);
+        let opts_id = ElementId::from(SharedString::from(format!("inline-answer-opts-{}", self.thread_id)));
+        let (opts_fg, opts_bg, on_opts_hover) = crate::views::thread_card::icon_button_colors(&opts_id, self.menu_open, self.menu_open, &t, window, cx);
 
         let mut root = div()
             .id(row_id)
             .relative()
+            .opacity(settle_opacity)
+            .top(px(settle_y))
             .w_full()
             .my(px(18.))
             .pl(px(22.))
@@ -239,12 +264,12 @@ impl Render for InlineAnswerView {
                         .font_family(t.font.sans)
                         .text_size(px(12.5))
                         .line_height(relative(1.4))
-                        .text_color(if hovered { t.c.graphite } else { t.c.faint })
+                        .text_color(replies_ink)
                         .child(label),
                 );
             }
 
-            if let Some(src_el) = render_sources(&m.sources, &t) {
+            if let Some(src_el) = render_sources(&m.sources, &t, window, cx) {
                 content = content.child(src_el);
             }
 
@@ -272,21 +297,20 @@ impl Render for InlineAnswerView {
             }
 
             // Hover/open Ellipsis options menu at top-right (`InlineAnswer.svelte:37-40`).
-            let show_opts = hovered || self.menu_open;
+            let show_opts = hovered || self.menu_open || opts_alpha > 0.01;
             if show_opts {
-                let rule_50 = Hsla::from(t.c.rule).opacity(0.5);
-                let mut opts = div().absolute().top(px(-1.)).right_0().child(
+                let mut opts = div().absolute().top(px(-1.)).right_0().opacity(opts_alpha).child(
                     div()
-                        .id(SharedString::from(format!("inline-answer-opts-{}", self.thread_id)))
+                        .id(opts_id)
                         .size(px(28.))
                         .rounded_full()
                         .flex()
                         .items_center()
                         .justify_center()
-                        .text_color(if self.menu_open { t.c.ink } else { t.c.faint })
-                        .when(self.menu_open, |d| d.bg(rule_50))
+                        .text_color(opts_fg)
+                        .bg(opts_bg)
                         .cursor(crate::cursors::hand())
-                        .hover(|s| s.text_color(t.c.ink).bg(rule_50))
+                        .on_hover(on_opts_hover)
                         .on_mouse_down(
                             MouseButton::Left,
                             cx.listener(|this, _, _, cx| {
@@ -295,7 +319,7 @@ impl Render for InlineAnswerView {
                                 cx.notify();
                             }),
                         )
-                        .child(icon_with_stroke(Icon::Ellipsis, r(16.), Stroke::W16).text_color(if self.menu_open { t.c.ink } else { t.c.faint })),
+                        .child(icon_with_stroke(Icon::Ellipsis, r(16.), Stroke::W16).text_color(opts_fg)),
                 );
                 if ui::rising_live(SharedString::from(format!("inline-answer-menu-{}", self.thread_id)), self.menu_open, window, cx) {
                     let weak = cx.entity().downgrade();
@@ -345,13 +369,19 @@ impl Render for InlineAnswerView {
 pub struct QMarkView {
     thread_id: Arc<str>,
     threads: Entity<Threads>,
+    opacity: f32,
 }
 
 impl QMarkView {
     pub fn new(thread_id: Arc<str>, threads: Entity<Threads>, cx: &mut Context<Self>) -> Self {
         cx.observe(&threads, |_, _, cx| cx.notify()).detach();
         cx.observe_global::<ThemeState>(|_, cx| cx.notify()).detach();
-        Self { thread_id, threads }
+        Self { thread_id, threads, opacity: 1.0 }
+    }
+
+    /// The opacity the mark drew last.
+    pub fn opacity(&self) -> f32 {
+        self.opacity
     }
 }
 
@@ -362,8 +392,8 @@ impl Render for QMarkView {
         let threads = self.threads.clone();
         let is_open = threads.read(cx).open.as_deref() == Some(self.thread_id.as_ref());
         let id: ElementId = SharedString::from(format!("q-mark-{}", self.thread_id)).into();
-        let (hovered, on_hover) = ui::hover(&id, window, cx);
-        let opacity = if hovered || is_open { 1.0 } else { 0.6 };
+        let opacity = crate::views::thread_motion::q_mark_in((id.clone(), "in"), window, cx);
+        self.opacity = opacity;
 
         div()
             .id(id)
@@ -374,7 +404,6 @@ impl Render for QMarkView {
             .gap(px(2.))
             .opacity(opacity)
             .cursor(crate::cursors::hand())
-            .on_hover(on_hover)
             .on_mouse_down(MouseButton::Left, move |_, window, cx| {
                 cx.stop_propagation();
                 let next = if is_open { None } else { Some(tid.clone()) };

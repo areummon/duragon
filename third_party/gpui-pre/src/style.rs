@@ -9,7 +9,7 @@ use crate::{
     CornersRefinement, CursorStyle, DefiniteLength, DevicePixels, Edges, EdgesRefinement, Font,
     FontFallbacks, FontFeatures, FontStyle, FontWeight, GridLocation, Hsla, Length, Pixels, Point,
     PointRefinement, Rgba, SharedString, Size, SizeRefinement, Styled, TextRun, Window, black, phi,
-    point, px, quad, rems, size,
+    fill, point, px, quad, rems, size,
 };
 use collections::HashSet;
 use refineable::Refineable;
@@ -291,6 +291,12 @@ pub struct Style {
     /// Box shadow of the element
     pub box_shadow: Vec<BoxShadow>,
 
+    /// A CSS-style outline: a ring drawn outside the border box that takes no layout space and fills nothing.
+    pub outline: Option<OutlineRing>,
+
+    /// A dotted line along the element's baseline edge, like `text-decoration: underline dotted` on a one-line label.
+    pub dotted_underline: Option<Hsla>,
+
     /// The text style of this element
     #[refineable]
     pub text: TextStyleRefinement,
@@ -342,6 +348,17 @@ pub enum Visibility {
     Visible,
     /// The element should not be drawn, but should still take up space in the layout.
     Hidden,
+}
+
+/// A ring around an element, like CSS `outline` with `outline-offset`.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct OutlineRing {
+    /// Ring thickness.
+    pub width: Pixels,
+    /// Gap between the border box and the ring. Negative draws the ring inside.
+    pub offset: Pixels,
+    /// Ring color.
+    pub color: Hsla,
 }
 
 /// The possible values of the box-shadow property
@@ -768,6 +785,45 @@ impl Style {
             ));
         }
 
+        if let Some(color) = self.dotted_underline {
+            let y = bounds.bottom() - px(2.);
+            let mut x = bounds.left();
+            while x < bounds.right() {
+                window.paint_quad(fill(
+                    Bounds {
+                        origin: point(x, y),
+                        size: size(px(1.).min(bounds.right() - x), px(1.)),
+                    },
+                    color,
+                ));
+                x += px(2.);
+            }
+        }
+
+        if let Some(o) = self.outline {
+            let grow = o.offset + o.width;
+            let ring = Bounds {
+                origin: bounds.origin - point(grow, grow),
+                size: bounds.size + size(grow * 2., grow * 2.),
+            };
+            let radii = Corners {
+                top_left: (corner_radii.top_left + grow).max(px(0.)),
+                top_right: (corner_radii.top_right + grow).max(px(0.)),
+                bottom_right: (corner_radii.bottom_right + grow).max(px(0.)),
+                bottom_left: (corner_radii.bottom_left + grow).max(px(0.)),
+            };
+            let mut transparent = o.color;
+            transparent.a = 0.;
+            window.paint_quad(quad(
+                ring,
+                radii,
+                transparent,
+                Edges::all(o.width),
+                o.color,
+                BorderStyle::default(),
+            ));
+        }
+
         #[cfg(debug_assertions)]
         if self.debug_below {
             cx.remove_global::<DebugBelow>();
@@ -819,6 +875,8 @@ impl Default for Style {
             border_style: BorderStyle::default(),
             corner_radii: Corners::default(),
             box_shadow: Default::default(),
+            outline: None,
+            dotted_underline: None,
             text: TextStyleRefinement::default(),
             mouse_cursor: None,
             opacity: None,

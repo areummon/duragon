@@ -282,6 +282,37 @@ fn a_hold_stores_what_waits_then_refuses_writes_until_it_is_done() {
     assert_eq!(plain(&h, &alpha), "Alpha\nafter");
 }
 
+#[test]
+fn closing_writes_the_words_waiting_for_every_note_that_is_not_held() {
+    let mut h = two_notes();
+    let (alpha, beta) = (id_of(&mut h, "Alpha"), id_of(&mut h, "Beta"));
+    let doc = |title: &str, body: &str| SaveDoc {
+        title: title.into(),
+        json: note_doc(title, body).to_string(),
+        plain: format!("{title}\n{body}"),
+    };
+    let saves = h.cx.update(|cx| Models::get(cx).saves.clone());
+    let (release, released) = oneshot::channel::<()>();
+    let beta_before = plain(&h, &beta);
+    let held = h.cx.update(|cx| {
+        saves.update(cx, |s, cx| {
+            assert!(s.put(alpha.clone(), doc("Alpha", "typed first"), cx));
+            assert!(s.put(alpha.clone(), doc("Alpha", "typed last"), cx));
+            s.hold(beta.clone(), cx, async move |_| {
+                let _ = released.await;
+                Ok(())
+            })
+        })
+    });
+    h.settle();
+    h.cx.update(|cx| saves.update(cx, |s, cx| s.store_all_now(Some((beta.clone(), doc("Beta", "refused"))), cx)));
+    assert_eq!(plain(&h, &alpha), "Alpha\ntyped last");
+    assert_eq!(plain(&h, &beta), beta_before);
+    release.send(()).expect("release");
+    h.settle();
+    h.cx.update(|_| drop(held));
+}
+
 /// The document range of each note link, with its target.
 fn note_links(doc: &Node) -> Vec<(std::ops::Range<duragon_editor::Pos>, String)> {
     fn walk(node: &Node, base: u32, out: &mut Vec<(std::ops::Range<duragon_editor::Pos>, String)>) {

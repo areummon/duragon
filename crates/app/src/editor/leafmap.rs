@@ -206,6 +206,7 @@ impl LeafMap {
             }
             match seg {
                 Seg::Text { byte, .. } if at <= pos.end => return byte + (at - pos.start) as usize,
+                Seg::Opaque { bytes, .. } if pos.is_empty() && at == pos.start => return bytes.end,
                 Seg::Opaque { bytes, .. } if at <= pos.start => return bytes.start,
                 Seg::Opaque { bytes, .. } if at <= pos.end => return bytes.end,
                 Seg::Hidden { byte, .. } if at <= pos.end => return *byte,

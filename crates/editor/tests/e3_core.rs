@@ -221,3 +221,29 @@ fn enter_hard_break_navigation_word_delete_and_ranges() {
     assert_eq!(autofocus_selection(&state.doc, true), Selection::new(Pos::new(1), Pos::new(6)));
     let _ = move_char(&state, 1, false);
 }
+
+#[test]
+fn dropping_the_selection_moves_it_in_one_undo_step_and_copies_when_asked() {
+    use duragon_editor::clipboard::drop_selection;
+    let doc = parse_doc(
+        &json!({ "type": "doc", "content": [
+            { "type": "title", "content": [{ "type": "text", "text": "Title" }] },
+            { "type": "paragraph", "content": [{ "type": "text", "text": "alpha beta gamma" }] }
+        ] }),
+        "Title",
+    )
+    .unwrap();
+    let text = |s: &EditorState| s.doc.text_content();
+    let state = EditorState::load(doc, Selection::new(Pos::new(14), Pos::new(18)));
+    assert_eq!(text(&state), "Titlealpha beta gamma");
+
+    let moved = state.apply(drop_selection(&state, Pos::new(24), false, 10).expect("move")).state;
+    assert_eq!(text(&moved), "Titlealpha  gammabeta");
+    assert_eq!(moved.selection, Selection::new(Pos::new(20), Pos::new(24)), "the moved words stay selected");
+    let undone = moved.apply(undo(&moved, 20).tr.expect("undo")).state;
+    assert_eq!(text(&undone), "Titlealpha beta gamma", "one undo puts it back");
+
+    let copied = state.apply(drop_selection(&state, Pos::new(24), true, 10).expect("copy")).state;
+    assert_eq!(text(&copied), "Titlealpha beta gammabeta");
+    assert!(drop_selection(&state, Pos::new(16), false, 10).is_none(), "a drop inside the selection does nothing");
+}

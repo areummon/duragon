@@ -351,3 +351,80 @@ fn caret_blink_redraws_the_caret_without_repainting_the_note() {
         "the note was not repainted for the blink"
     );
 }
+
+fn mouse(h: &mut Harness, event: gpui_kit::PlatformInput) {
+    let window = h.window;
+    h.cx.update_window(window, |_, window, cx| {
+        window.dispatch_event(event, cx);
+    })
+    .expect("mouse event");
+    h.settle();
+}
+
+fn press(at: gpui_kit::Point<gpui_kit::Pixels>, click_count: usize) -> gpui_kit::PlatformInput {
+    gpui_kit::PlatformInput::MouseDown(MouseDownEvent {
+        button: MouseButton::Left,
+        position: at,
+        modifiers: Modifiers::default(),
+        click_count,
+        first_mouse: false,
+    })
+}
+
+fn drag_selected_words(copy: bool) -> (String, Selection) {
+    let mut h = launch(Fixture {
+        notes: vec![("Title".into(), simple_doc("Title", "alpha beta gamma"))],
+        replace_default_note: true,
+        ..Fixture::default()
+    });
+    h.draw();
+    let ed = active_editor(&mut h);
+    let at = |h: &mut Harness, pos: u32| h.cx.update(|cx| ed.read(cx).geometry().borrow().caret(Pos::new(pos)).expect("caret rect").center());
+    let (inside, end) = (at(&mut h, 16), at(&mut h, 24));
+    mouse(&mut h, press(inside, 2));
+    mouse(&mut h, gpui_kit::PlatformInput::MouseUp(gpui_kit::MouseUpEvent { button: MouseButton::Left, position: inside, modifiers: Modifiers::default(), click_count: 2 }));
+    assert_eq!(h.cx.update(|cx| ed.read(cx).state().selection), Selection::new(Pos::new(14), Pos::new(18)), "the word is selected");
+
+    mouse(&mut h, press(inside, 1));
+    for x in [inside.x + gpui_kit::px(6.), end.x] {
+        mouse(
+            &mut h,
+            gpui_kit::PlatformInput::MouseMove(gpui_kit::MouseMoveEvent {
+                position: gpui_kit::point(x, end.y),
+                pressed_button: Some(MouseButton::Left),
+                modifiers: Modifiers::default(),
+            }),
+        );
+    }
+    let modifiers = Modifiers { control: copy, ..Modifiers::default() };
+    mouse(&mut h, gpui_kit::PlatformInput::MouseUp(gpui_kit::MouseUpEvent { button: MouseButton::Left, position: end, modifiers, click_count: 1 }));
+    h.draw();
+    h.cx.update(|cx| (ed.read(cx).state().doc.text_content(), ed.read(cx).state().selection))
+}
+
+#[test]
+fn dragging_a_selected_range_moves_it_and_ctrl_copies_it() {
+    let (text, selection) = drag_selected_words(false);
+    assert_eq!(text, "Titlealpha  gammabeta");
+    assert_eq!(selection, Selection::new(Pos::new(20), Pos::new(24)), "the moved words stay selected");
+    let (text, _) = drag_selected_words(true);
+    assert_eq!(text, "Titlealpha beta gammabeta");
+}
+
+#[test]
+fn pressing_inside_the_selection_without_dragging_puts_the_caret_there() {
+    let mut h = launch(Fixture {
+        notes: vec![("Title".into(), simple_doc("Title", "alpha beta gamma"))],
+        replace_default_note: true,
+        ..Fixture::default()
+    });
+    h.draw();
+    let ed = active_editor(&mut h);
+    let inside = h.cx.update(|cx| ed.read(cx).geometry().borrow().caret(Pos::new(16)).expect("caret rect").center());
+    mouse(&mut h, press(inside, 2));
+    mouse(&mut h, gpui_kit::PlatformInput::MouseUp(gpui_kit::MouseUpEvent { button: MouseButton::Left, position: inside, modifiers: Modifiers::default(), click_count: 2 }));
+    mouse(&mut h, press(inside, 1));
+    mouse(&mut h, gpui_kit::PlatformInput::MouseUp(gpui_kit::MouseUpEvent { button: MouseButton::Left, position: inside, modifiers: Modifiers::default(), click_count: 1 }));
+    let sel = h.cx.update(|cx| ed.read(cx).state().selection);
+    assert!(sel.is_empty(&h.cx.update(|cx| ed.read(cx).state().doc.clone())), "a click collapses the selection: {sel:?}");
+}

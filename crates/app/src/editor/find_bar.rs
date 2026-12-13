@@ -7,7 +7,7 @@ use gpui_kit::*;
 
 use crate::motion::{presence, tokens, Enter, VisualExt};
 use crate::state::{Layer, LayersEvent, Models};
-use crate::theme::{theme, ThemeState};
+use crate::theme::{theme, with_alpha, ThemeState};
 use crate::ui::text_field::{TextField, TextFieldEvent};
 use crate::ui::{icon_with_stroke, r, shadows, Icon, Stroke};
 
@@ -174,24 +174,29 @@ impl Render for FindBar {
             "0 / 0".to_string()
         };
 
-        let border_color = if focused { t.mix.find_focus_border } else { t.c.rule };
+        let border_color = crate::ui::color("find-bar-border", if focused { t.mix.find_focus_border } else { t.c.rule }, crate::motion::tokens::UI, window, cx);
         let nav_disabled = match_count == 0;
 
-        let nav_btn = |id: &'static str, ico: Icon, disabled: bool| {
+        let nav_btn = |id: &'static str, ico: Icon, disabled: bool, window: &mut Window, cx: &mut Context<Self>| {
+            let eid = ElementId::from(id);
+            let (hot, on_hover) = crate::ui::hot(&eid, window, cx);
+            let wash = hot.color("bg", with_alpha(t.c.riddle_wash, 0.0), t.c.riddle_wash, crate::motion::tokens::UI, window, cx);
+            let fg = hot.color("fg", t.c.graphite, t.c.ink, crate::motion::tokens::UI, window, cx);
             let mut b = div()
-                .id(id)
+                .id(eid)
                 .w(r(26.))
                 .h(r(26.))
                 .rounded(r(6.))
                 .flex()
                 .items_center()
                 .justify_center()
-                .text_color(t.c.graphite)
-                .child(icon_with_stroke(ico, r(14.), Stroke::W16).text_color(t.c.graphite));
+                .bg(if disabled { with_alpha(t.c.riddle_wash, 0.0) } else { wash })
+                .text_color(if disabled { t.c.graphite } else { fg })
+                .child(icon_with_stroke(ico, r(14.), Stroke::W16).text_color(if disabled { t.c.graphite } else { fg }));
             if disabled {
                 b = b.opacity(0.35);
             } else {
-                b = b.cursor(crate::cursors::hand()).hover(|s| s.bg(t.c.riddle_wash).text_color(t.c.ink));
+                b = b.cursor(crate::cursors::hand()).on_hover(on_hover);
             }
             b
         };
@@ -243,7 +248,7 @@ impl Render for FindBar {
             );
         }
 
-        let prev = nav_btn("find-prev", Icon::ChevronUp, nav_disabled).on_mouse_down(
+        let prev = nav_btn("find-prev", Icon::ChevronUp, nav_disabled, window, cx).on_mouse_down(
             MouseButton::Left,
             cx.listener(move |this, _, _, cx| {
                 cx.stop_propagation();
@@ -252,7 +257,7 @@ impl Render for FindBar {
                 }
             }),
         );
-        let next = nav_btn("find-next", Icon::ChevronDown, nav_disabled).on_mouse_down(
+        let next = nav_btn("find-next", Icon::ChevronDown, nav_disabled, window, cx).on_mouse_down(
             MouseButton::Left,
             cx.listener(move |this, _, _, cx| {
                 cx.stop_propagation();
@@ -261,7 +266,7 @@ impl Render for FindBar {
                 }
             }),
         );
-        let close = nav_btn("find-close", Icon::X, false).on_mouse_down(
+        let close = nav_btn("find-close", Icon::X, false, window, cx).on_mouse_down(
             MouseButton::Left,
             cx.listener(|this, _, window, cx| {
                 cx.stop_propagation();

@@ -293,12 +293,21 @@ impl Page {
                 .gap_y(px(4.))
                 .mt(px(16.))
                 .pt(px(16.))
-                .border_t_1()
-                .border_color(t.c.rule)
+                .border_t(t.size.border_thickness)
+                .border_color(t.c.ink)
+                .font_family(t.font.serif)
                 .text_size(px(13.))
                 .line_height(relative(1.5))
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                .child(div().mr(px(2.)).text_color(t.c.faint).child("Mentioned in"));
+                .child(
+                    div()
+                        .mr(px(2.))
+                        .font_family(t.font.small_caps)
+                        .font_weight(FontWeight(500.0))
+                        .letter_spacing(relative(0.075))
+                        .text_color(t.c.faint)
+                        .child("Mentioned in"),
+                );
             for (i, link) in backlinks.into_iter().enumerate() {
                 if i > 0 {
                     footer = footer.child(div().text_color(t.c.faint).child("·"));
@@ -452,7 +461,7 @@ impl Render for Page {
             .relative()
             .mx_auto()
             .w(px(rendered_width))
-            .pt(px(106.))
+            .pt(px(96.))
             .pb(px(vh * 0.34))
             .child(self.render_handle(DragSide::Left, rendered_width, &t, window, cx))
             .child(self.render_handle(DragSide::Right, rendered_width, &t, window, cx));
@@ -464,7 +473,8 @@ impl Render for Page {
         if let Some(scope) = &open_scope {
             page_col = page_col
                 .child(self.render_note_slot(scope, scrolled, &t, window, cx))
-                .child(self.margin.clone());
+                .child(AnyView::from(self.margin.clone()).cached(StyleRefinement::default().absolute().inset_0()))
+                .child(self.margin.read(cx).blots());
         }
 
         let stage = div()

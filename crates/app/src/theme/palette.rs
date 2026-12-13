@@ -1,4 +1,4 @@
-//! The raw palette, spec 1.2. Nothing outside `theme` imports it: views read roles.
+//! The raw palette (greene.sh light & dark tokens). Nothing outside `theme` imports it: views read roles.
 use gpui_kit::Rgba;
 
 pub const fn hex(rgb: u32) -> Rgba {
@@ -15,24 +15,23 @@ pub const fn hexa(rgba: u32) -> Rgba {
     }
 }
 
-pub const SAND_50: Rgba = hex(0xf8f7f4);
-pub const SAND_100: Rgba = hex(0xf1f0ec);
-pub const SAND_200: Rgba = hex(0xebe9e3);
-pub const SAND_300: Rgba = hex(0xdedbd4);
-pub const SAND_600: Rgba = hex(0x8e8a83);
+pub const LIGHT_PAPER: Rgba = hex(0xffffff);
+pub const LIGHT_SHELF: Rgba = hex(0xf7f7f5);
+pub const LIGHT_CODE: Rgba = hex(0xf7f7f5);
+pub const LIGHT_RULE: Rgba = hex(0xd8d5cd);
+pub const LIGHT_FAINT: Rgba = hex(0x6b6a66);
+pub const LIGHT_GRAPHITE: Rgba = hex(0x3a3a38);
+pub const LIGHT_INK: Rgba = hex(0x000000);
 pub const SAND_650: Rgba = hex(0x858179);
-pub const SAND_800: Rgba = hex(0x5c5953);
-pub const SAND_900: Rgba = hex(0x2a2824);
-pub const SAND_1000: Rgba = hex(0x1d1c1a);
 
-pub const INK_50: Rgba = hex(0x151514);
-pub const INK_100: Rgba = hex(0x1a1a19);
-pub const INK_300: Rgba = hex(0x33322f);
-pub const INK_600: Rgba = hex(0x7a776f);
+pub const DARK_PAPER: Rgba = hex(0x171717);
+pub const DARK_SHELF: Rgba = hex(0x1f2226);
+pub const DARK_CODE: Rgba = hex(0x24292e);
+pub const DARK_RULE: Rgba = hex(0x444c56);
+pub const DARK_FAINT: Rgba = hex(0x86847d);
+pub const DARK_GRAPHITE: Rgba = hex(0xb5b3ac);
+pub const DARK_INK: Rgba = hex(0xe8e6df);
 pub const INK_700: Rgba = hex(0x9a968e);
-pub const INK_800: Rgba = hex(0xa9a69e);
-pub const INK_900: Rgba = hex(0xe9e7e2);
-pub const INK_1000: Rgba = hex(0xebe8e2);
 
 pub const GOLD_600: Rgba = hex(0xd99a1e);
 pub const GOLD_400: Rgba = hex(0xf2b84b);
@@ -62,20 +61,20 @@ pub const OLIVE_300: Rgba = hex(0xd8c68e);
 pub const VIOLET_700: Rgba = hex(0x6a4a8e);
 pub const VIOLET_300: Rgba = hex(0xc9b0e8);
 
+pub const BLACK_A14: Rgba = hexa(0x0000000e);
+pub const BLACK_A31: Rgba = hexa(0x0000001f);
+pub const BLACK_A77: Rgba = hexa(0x0000004d);
+pub const BLACK_A82: Rgba = hexa(0x00000052);
 pub const BLACK_A115: Rgba = hexa(0x00000073);
 pub const BLACK_A153: Rgba = hexa(0x00000099);
 pub const WHITE_A18: Rgba = hexa(0xffffff12);
-pub const BLACK_A31: Rgba = hexa(0x0000001f);
-pub const BLACK_A77: Rgba = hexa(0x0000004d);
-pub const INK_900_A20: Rgba = hexa(0xe9e7e214);
-pub const INK_900_A87: Rgba = hexa(0xe9e7e257);
+pub const DARK_INK_A20: Rgba = hexa(0xe8e6df14);
+pub const DARK_INK_A87: Rgba = hexa(0xe8e6df57);
 pub const SAND_1000_A10: Rgba = hexa(0x1d1c1a0a);
-pub const SAND_1000_A14: Rgba = hexa(0x1d1c1a0e);
 pub const SAND_1000_A18: Rgba = hexa(0x1d1c1a12);
 pub const SAND_1000_A31: Rgba = hexa(0x1d1c1a1f);
 pub const SAND_1000_A41: Rgba = hexa(0x1d1c1a29);
 pub const SAND_1000_A51: Rgba = hexa(0x1d1c1a33);
-pub const SAND_1000_A82: Rgba = hexa(0x1d1c1a52);
 
 /// `--ink-sepia`, the same in both themes.
 pub const INK_SEPIA: Rgba = hex(0xb08a5a);

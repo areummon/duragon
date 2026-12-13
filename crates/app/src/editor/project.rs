@@ -15,7 +15,10 @@ use gpui_kit::base::text::MarkdownNode;
 use gpui_kit::{Hsla, Rgba};
 
 use super::leafmap::{LeafMap, LeafMapBuilder};
-use super::math::{math_font_size, render_math, QMarkInlineAtom, RenderedMath, MATH_NODE_NAME, QMARK_NODE_NAME};
+use super::math::{
+    math_font_size, render_math, IndentInlineAtom, QMarkInlineAtom, RenderedMath, INDENT_NODE_NAME, MATH_NODE_NAME,
+    QMARK_NODE_NAME,
+};
 use crate::theme::{TextColor, Theme};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -82,6 +85,50 @@ pub struct Leaf {
 pub struct Projected {
     pub tree: Container,
     pub leaves: Vec<Leaf>,
+}
+
+/// Returns a copy of `projected` with a zero-doc-width first-line indent atom (`INDENT_NODE_NAME`)
+/// prepended to its top-level paragraph leaf, preserving all inline marks, math atoms, foreground
+/// ranges, underlines, and `LeafMap` document-position mappings.
+pub fn splice_indent(projected: &Projected, indent_px: f32) -> Projected {
+    let Container::Text { leaf: leaf_idx, role: TextRole::Paragraph } = projected.tree else {
+        return projected.clone();
+    };
+    let Some(orig_leaf) = projected.leaves.get(leaf_idx) else {
+        return projected.clone();
+    };
+    if orig_leaf.text.is_empty() || indent_px <= 0.0 {
+        return projected.clone();
+    }
+
+    let atom_len = '\u{FFFC}'.len_utf8();
+    let mut out = projected.clone();
+    let leaf = &mut out.leaves[leaf_idx];
+
+    let mut para = Paragraph::default().with_leaf_key(leaf.key);
+    para.push(InlineNode::custom(MarkdownNode::new(INDENT_NODE_NAME, IndentInlineAtom(indent_px))));
+    if let BlockNode::Paragraph(existing) = &leaf.node {
+        for child in existing.children() {
+            para.push(child.clone());
+        }
+    }
+
+    let mut new_text = String::with_capacity(atom_len + leaf.text.len());
+    new_text.push('\u{FFFC}');
+    new_text.push_str(&leaf.text);
+
+    leaf.text = new_text.into();
+    leaf.node = BlockNode::Paragraph(para);
+    leaf.map = leaf.map.insert_opaque_zero(0, atom_len);
+    for (range, _) in &mut leaf.foreground {
+        range.start += atom_len;
+        range.end += atom_len;
+    }
+    for u in &mut leaf.underlines {
+        u.bytes.start += atom_len;
+        u.bytes.end += atom_len;
+    }
+    out
 }
 
 /// Returns a copy of `projected` with any `Slot::Inline(pos)` `QMarkView` widgets spliced into
@@ -302,17 +349,17 @@ fn paragraph_node(flat: &Flat, key: u64) -> BlockNode {
     BlockNode::Paragraph(p)
 }
 
-/// The font size, weight and tracking (all in em of the size) a heading is set in (spec 1.5).
+/// The font size, weight and tracking (all in em of the size) a heading is set in (greene.sh).
 pub fn heading_metrics(level: u8) -> (f32, f32, f32) {
     match level {
-        1 => (1.75, 500.0, -0.02),
-        2 => (1.4, 500.0, -0.02),
-        3 => (1.15, 500.0, -0.02),
-        _ => (1.0, 600.0, -0.004),
+        1 => (1.25, 400.0, 0.15),
+        2 => (1.25, 450.0, 0.125),
+        3 => (1.0, 450.0, 0.0),
+        _ => (1.0, 600.0, 0.0),
     }
 }
 
-pub const TITLE_SIZE: f32 = 39.0;
+pub const TITLE_SIZE: f32 = 44.0;
 
 struct Projector<'a> {
     style: &'a Style,
@@ -535,9 +582,13 @@ impl Projector<'_> {
         let start = Pos::new(rel + 1);
         let key = node.key().get();
         let (role, font) = match node.ty() {
-            NodeType::Title => (TextRole::Title, t.font.sans),
-            NodeType::Heading(level) => (TextRole::Heading(level.get()), t.font.sans),
-            _ => (TextRole::Paragraph, t.font.sans),
+            NodeType::Title => (TextRole::Title, t.font.small_caps),
+            NodeType::Heading(level) => {
+                let l = level.get();
+                let font = if l <= 2 { t.font.small_caps } else { t.font.serif };
+                (TextRole::Heading(l), font)
+            }
+            _ => (TextRole::Paragraph, t.font.serif),
         };
         let font_size = match role {
             TextRole::Paragraph => size,
@@ -631,7 +682,7 @@ impl Projector<'_> {
         }
         push(&mut p, at..code.len(), false);
         let leaf = self.leaves.len();
-        let size = 13.5;
+        let size = self.style.size() * 0.95;
         self.leaves.push(Leaf {
             key,
             text: code.as_str().into(),
@@ -1068,5 +1119,50 @@ mod tests {
         let tab_after_ab = raw.find("ab\tc").unwrap() + 2;
         let expected_byte2 = leaf.text.find("ab  c").unwrap() + 2;
         assert_eq!(leaf.map.opaque_at(Pos::new(1 + tab_after_ab as u32)), Some(expected_byte2..expected_byte2 + 2));
+    }
+
+    #[test]
+    fn splice_indent_preserves_leaf_map_round_trips_and_shifts_decorations() {
+        let style = Style { theme: test_theme() };
+        let para = Node::branch(
+            NodeType::Paragraph,
+            vec![
+                Node::new_text("Hello ", MarkSet::new()),
+                Node::new_text("world", MarkSet::new().with(&Mark::Underline).with(&Mark::TextColor(DocColor::Red))),
+            ],
+        );
+        let projected = project(&para, &style);
+        let indented = splice_indent(&projected, 24.0);
+        let leaf = &indented.leaves[0];
+        let atom_len = '\u{FFFC}'.len_utf8();
+
+        assert_eq!(&*leaf.text, "\u{FFFC}Hello world");
+        // Start of paragraph maps AFTER the indent atom so caret sits before 'H'.
+        assert_eq!(leaf.map.to_byte(Pos::new(1)), atom_len);
+        assert_eq!(leaf.map.to_byte(Pos::new(2)), atom_len + 1);
+        assert_eq!(leaf.map.to_byte(Pos::new(12)), atom_len + 11);
+
+        // Clicking anywhere on or before the indent atom maps back to paragraph start.
+        assert_eq!(leaf.map.to_pos(0, Assoc::Before), Pos::new(1));
+        assert_eq!(leaf.map.to_pos(atom_len, Assoc::Before), Pos::new(1));
+        assert_eq!(leaf.map.to_pos(atom_len, Assoc::After), Pos::new(1));
+        for offset in 0..=11u32 {
+            let p = Pos::new(1 + offset);
+            let b = leaf.map.to_byte(p);
+            assert_eq!(b, atom_len + offset as usize);
+            assert_eq!(leaf.map.to_pos(b, Assoc::Before), p);
+            assert_eq!(leaf.map.to_pos(b, Assoc::After), p);
+        }
+
+        // Foreground & underline ranges shift by atom_len.
+        assert_eq!(leaf.foreground.len(), 1);
+        assert_eq!(leaf.foreground[0].0, (atom_len + 6)..(atom_len + 11));
+        assert_eq!(leaf.underlines.len(), 1);
+        assert_eq!(leaf.underlines[0].bytes, (atom_len + 6)..(atom_len + 11));
+
+        // Empty paragraphs stay unindented.
+        let empty = Node::branch(NodeType::Paragraph, vec![]);
+        let empty_indented = splice_indent(&project(&empty, &style), 24.0);
+        assert_eq!(&*empty_indented.leaves[0].text, "");
     }
 }

@@ -53,6 +53,31 @@ pub fn color(id: impl Into<motion::TransitionId>, target: Rgba, m: Motion, windo
     motion::transition_color(id, target, m, window, cx)
 }
 
+/// An opacity that moves to `target` by `m`. Opacity keeps its timing under reduced motion.
+pub fn fade(id: impl Into<motion::TransitionId>, target: f32, m: Motion, window: &mut Window, cx: &mut App) -> f32 {
+    motion::transition_visual(id, motion::Visual::SHOWN.with_opacity(target), m, window, cx).opacity
+}
+
+/// A hover flag that drives transitions, for a state change master writes as `transition: color 150ms ...` on `:hover`.
+/// `.on_hover` takes the returned handler; the element paints `color`/`alpha`, not `.hover(...)`.
+#[derive(Clone)]
+pub(crate) struct Hot {
+    pub on: bool,
+    id: ElementId,
+}
+
+pub(crate) fn hot(id: &ElementId, window: &mut Window, cx: &mut App) -> (Hot, impl Fn(&bool, &mut Window, &mut App) + 'static) {
+    let (on, handler) = hover(id, window, cx);
+    (Hot { on, id: id.clone() }, handler)
+}
+
+impl Hot {
+    /// The colour of `part` of this element: `rest`, or `hot` while hovered.
+    pub fn color(&self, part: &'static str, rest: Rgba, hot: Rgba, m: Motion, window: &mut Window, cx: &mut App) -> Rgba {
+        color((self.id.clone(), part), if self.on { hot } else { rest }, m, window, cx)
+    }
+}
+
 /// Hover state kept in keyed element state. The returned handler goes in `.on_hover`.
 pub(crate) fn hover(id: &ElementId, window: &mut Window, cx: &mut App) -> (bool, impl Fn(&bool, &mut Window, &mut App) + 'static) {
     let state = window.use_keyed_state(ElementId::NamedChild(id.clone().into(), "hover".into()), cx, |_, _| false);

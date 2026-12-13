@@ -152,6 +152,28 @@ impl Saves {
         cx.spawn(async move |_, _| done_rx.await.unwrap_or_else(|_| Err(anyhow::anyhow!("the app closed").into())))
     }
 
+    /// Window close: writes the words of every note that is not held, `last` (the open editor's unsaved words) included,
+    /// straight to the database. A write queued on the background executor might not finish before the process exits.
+    /// A write already out is not waited for.
+    pub fn store_all_now(&mut self, last: Option<(String, SaveDoc)>, cx: &mut Context<Self>) {
+        if let Some((note_id, doc)) = last {
+            let slot = self.notes.entry(note_id).or_default();
+            if !slot.refusing {
+                slot.pending = Some(doc);
+            }
+        }
+        let Some(services) = cx.try_global::<Services>() else { return };
+        for (note_id, slot) in &mut self.notes {
+            if slot.refusing {
+                continue;
+            }
+            slot.retry = None;
+            if let Some(doc) = slot.pending.take() {
+                let _ = services.db.save_note_raw(note_id, &doc.title, &doc.json, &doc.plain);
+            }
+        }
+    }
+
     /// Drops what waits for a note that is gone, so nothing retries a write to it and a write still out lands nowhere.
     pub fn forget(&mut self, note_id: &str) {
         if let Some(slot) = self.notes.get_mut(note_id) {

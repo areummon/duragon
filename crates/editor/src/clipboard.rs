@@ -798,3 +798,33 @@ fn collapse_html_ws(s: &str) -> String {
     out
 }
 
+
+/// Dropping the selected range at `target`, as ProseMirror's drop handler does: the range moves (deleted, then
+/// inserted at the mapped target) or, with `copy`, is inserted again. One transaction, so one undo step, and the
+/// dropped content ends up selected. `None` when the selection is empty or `target` lies inside it.
+pub fn drop_selection(state: &EditorState, target: crate::pos::Pos, copy: bool, time_ms: u64) -> Option<Transaction> {
+    let doc = &state.doc;
+    let (from, to) = (state.selection.from(doc), state.selection.to(doc));
+    if from == to || (from..=to).contains(&target) {
+        return None;
+    }
+    let slice = doc.slice(from, to).ok()?;
+    let mut tr = state.tr(Origin::Paste, time_ms);
+    if !copy {
+        tr.delete(from, to).ok()?;
+    }
+    let at = tr.mapping().map(target, crate::mapping::Assoc::After);
+    let before = tr.doc().clone();
+    let map_from = tr.steps().len();
+    tr.replace_range(at, at, slice).ok()?;
+    if *tr.doc() == before {
+        return None;
+    }
+    let mut end = at;
+    if let Some(last) = tr.mapping().maps().get(tr.steps().len().checked_sub(1)?).filter(|_| tr.steps().len() > map_from) {
+        last.for_each(|_, _, _, new_to| end = crate::pos::Pos::new(new_to));
+    }
+    let (a, b) = (tr.doc().resolve(at).ok()?, tr.doc().resolve(end).ok()?);
+    tr.set_selection(crate::state::text_between(&a, &b, None));
+    tr.doc_changed().then_some(tr)
+}

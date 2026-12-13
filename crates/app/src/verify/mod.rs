@@ -8,6 +8,8 @@ pub mod harness;
 #[cfg(any(test, feature = "test-support"))]
 pub mod parity;
 #[cfg(any(test, feature = "test-support"))]
+pub mod probe;
+#[cfg(any(test, feature = "test-support"))]
 pub mod states;
 pub mod snapshot;
 pub mod test_id;

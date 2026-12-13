@@ -202,3 +202,54 @@ pub fn paint_pencil_stroke(
     paint_pass(style.main_width, 0.0, 0.0, 0.55, window);
     paint_pass(0.7, style.grain_offset.0, style.grain_offset.1, 0.30, window);
 }
+
+/// `quiet-mark` over its 2400ms (`progress` 0..1), `ease-out` on each segment: opacity 0, 1 at 15%, held to 70%, then
+/// 0 at 100%, and translateX(-4px) to 0 by 15%. Reduced motion is a still mark at 0.8. Returns `(opacity, x)`.
+pub fn quiet_mark(progress: f32, reduced: bool) -> (f32, f32) {
+    if reduced {
+        return (0.8, 0.0);
+    }
+    let ease = |t: f32| crate::motion::Ease::Settle.sample(t);
+    let p = progress.clamp(0.0, 1.0);
+    if p < 0.15 {
+        let e = ease(p / 0.15);
+        (e, -4.0 * (1.0 - e))
+    } else if p < 0.7 {
+        (1.0, 0.0)
+    } else {
+        (1.0 - ease((p - 0.7) / 0.3), 0.0)
+    }
+}
+
+#[cfg(test)]
+mod motion_tests {
+    use core::prelude::v1::test;
+
+    use super::*;
+    use crate::motion::Ease;
+
+    #[test]
+    fn the_quiet_mark_follows_its_keyframes_with_ease_out_on_each_segment() {
+        let e = |t: f32| Ease::Settle.sample(t);
+        let cases = [
+            (0.0, 0.0, -4.0),
+            (0.075, e(0.5), -4.0 * (1.0 - e(0.5))),
+            (0.15, 1.0, 0.0),
+            (0.4, 1.0, 0.0),
+            (0.7, 1.0, 0.0),
+            (0.85, 1.0 - e(0.5), 0.0),
+            (1.0, 0.0, 0.0),
+        ];
+        for (p, opacity, x) in cases {
+            let (o, dx) = quiet_mark(p, false);
+            assert!((o - opacity).abs() < 1e-4 && (dx - x).abs() < 1e-4, "at {p}: got ({o}, {dx}), want ({opacity}, {x})");
+        }
+    }
+
+    #[test]
+    fn the_quiet_mark_is_still_at_0_8_when_reduced() {
+        for p in [0.0, 0.1, 0.5, 0.9, 1.0] {
+            assert_eq!(quiet_mark(p, true), (0.8, 0.0));
+        }
+    }
+}
