@@ -198,11 +198,11 @@ impl Render for InlineAnswerView {
                     this.close_menu(cx);
                 }),
             )
-            // Keys stay inside the answer, except typed text, which goes on to the reply field's input handler.
+            // Keys stay inside the answer, except Escape, which the workspace answers, and typed text, which goes on to the reply field's input handler.
             .on_key_down(|e: &KeyDownEvent, _, cx| {
                 let m = e.keystroke.modifiers;
                 let typed = e.keystroke.key_char.as_deref().is_some_and(|c| !c.chars().all(char::is_control));
-                if !typed || m.control || m.platform || m.alt {
+                if e.keystroke.key != "escape" && (!typed || m.control || m.platform || m.alt) {
                     cx.stop_propagation();
                 }
             })
