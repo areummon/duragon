@@ -1,7 +1,7 @@
 //! End-to-end integration tests for Unit P8: Margin and threads (blot golden vectors, margin
 //! stacking, thread card expand/collapse/reply/resolve/reopen, ThreadDialog open/Escape close,
 //! JustMyWords toggle, Voice auto-speak deduplication, and zero idle animation frames).
-#![cfg(feature = "test-support")]
+#![cfg(all(feature = "test-support", unix))]
 
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};

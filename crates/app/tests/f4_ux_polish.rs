@@ -10,7 +10,7 @@
 //!    `FrameGeometry::line_rects` bounding box, both with Sidebar closed and open.
 //! 5. Pasting text into `NoteEditor` (plain text, HTML, and ProseMirror slice) triggers
 //!    `ChangeWatch` and fires `AiJob::Read` against a fake CLI after the settle delay.
-#![cfg(feature = "test-support")]
+#![cfg(all(feature = "test-support", unix))]
 
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};

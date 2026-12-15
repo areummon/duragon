@@ -1,5 +1,5 @@
 //! Memory curve for AI replies: live heap (counting allocator) and RSS after each phase of rendering and churn.
-#![cfg(feature = "test-support")]
+#![cfg(all(feature = "test-support", target_os = "linux"))]
 
 mod common;
 

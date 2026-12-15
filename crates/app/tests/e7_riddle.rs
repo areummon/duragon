@@ -1,6 +1,6 @@
 //! End-to-end integration tests for Unit E7: Riddle editor side (anchors, ChangeWatch, addressing,
 //! inline answers, per-note `Threads`, `hasOpenQuestion` recomputation, and `collapse_on_type`).
-#![cfg(feature = "test-support")]
+#![cfg(all(feature = "test-support", unix))]
 
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};

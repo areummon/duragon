@@ -1,6 +1,6 @@
 //! Integration tests for Unit P7: Chat panel, InkText, AI drawings & DrawingDialog,
 //! plus the P6 follow-up regression test for coalesced `about_edits_in_flight`.
-#![cfg(feature = "test-support")]
+#![cfg(all(feature = "test-support", unix))]
 
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};

@@ -6,7 +6,7 @@
 //!    Enter flushes unsaved edits to SQLite before `AiJob::Answer` runs.
 //! 3. `ThreadCard` reply composer focuses on click, displays a blinking caret (`CaretBlink`),
 //!    accepts typed characters (including space), and submits replies on Enter end-to-end.
-#![cfg(feature = "test-support")]
+#![cfg(all(feature = "test-support", unix))]
 
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};

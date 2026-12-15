@@ -423,6 +423,7 @@ fn row_ends_of_a_wrapped_cjk_line_stay_on_character_boundaries() {
 }
 
 impl Rig {
+    #[cfg(any(target_os = "linux", target_os = "freebsd"))]
     fn mouse(&mut self, button: gpui_kit::MouseButton, at: gpui_kit::Point<gpui_kit::Pixels>) {
         use gpui_kit::{Modifiers, MouseDownEvent, PlatformInput};
         self.cx
@@ -492,6 +493,7 @@ fn ctrl_shift_v_pastes_the_clipboard_as_text() {
     assert_eq!(r.text(), "plain");
 }
 
+#[cfg(any(target_os = "linux", target_os = "freebsd"))]
 #[test]
 fn a_selection_becomes_the_primary_selection_and_a_middle_click_pastes_it() {
     let mut r = rig(|f| f);

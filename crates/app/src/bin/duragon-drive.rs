@@ -5,6 +5,7 @@
 //!   duragon-drive type "hello"
 //!   duragon-drive wait ready [timeout_ms]
 //!   duragon-drive click '{"NoteRow":"<id>"}'
+#[cfg(unix)]
 use std::io::{BufRead, BufReader, Write};
 
 use duragon_app::verify::drive::DriveCommand;
@@ -40,7 +41,7 @@ fn main() {
     }
     #[cfg(not(unix))]
     {
-        let _ = (socket, cmd, BufReader::new(std::io::empty()).lines());
+        let _ = (socket, cmd);
         fail("the driver needs unix sockets");
     }
 }
