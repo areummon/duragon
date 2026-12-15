@@ -664,6 +664,7 @@ pub fn render_ink_blocks(props: InkTextProps<'_>, blocks: &[Block], window: &mut
     let mut still_animating = false;
 
     let mut col = div()
+        .relative()
         .flex()
         .flex_col()
         .w_full()
@@ -672,6 +673,10 @@ pub fn render_ink_blocks(props: InkTextProps<'_>, blocks: &[Block], window: &mut
         .line_height(relative(props.line_height))
         .text_color(props.color);
 
+    #[cfg(any(test, feature = "test-support"))]
+    {
+        col = col.child(crate::verify::bounds::mark(format!("ink:{}", props.id)));
+    }
     let mut prev_was_para = false;
     for (bi, block) in blocks.iter().enumerate() {
         match block {
@@ -1135,6 +1140,8 @@ fn render_math_element(
         if !hovered {
             scrolled.update(cx, |h, _| *h = false);
         }
+        #[cfg(any(test, feature = "test-support"))]
+        let probe_key = format!("ink-symbol:{id}:{si}");
         let anchor = window.use_keyed_state((sym_id.clone(), "anchor"), cx, |_, _| Bounds::<Pixels>::default());
         let tip_shown = (hovered && !*scrolled.read(cx)) || (focused && !*hushed.read(cx));
         let ask_cb = on_ask.clone();
@@ -1151,7 +1158,16 @@ fn render_math_element(
             .on_hover(on_hover)
             .child({
                 let anchor = anchor.clone();
-                canvas(move |bounds, _, cx| anchor.update(cx, |b, _| *b = bounds), |_, _, _, _| {}).absolute().size_full()
+                canvas(
+                    move |bounds, _, cx| {
+                        #[cfg(any(test, feature = "test-support"))]
+                        crate::verify::bounds::record(&probe_key, bounds);
+                        anchor.update(cx, |b, _| *b = bounds)
+                    },
+                    |_, _, _, _| {},
+                )
+                .absolute()
+                .size_full()
             })
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .on_click(move |_, window, cx| {
