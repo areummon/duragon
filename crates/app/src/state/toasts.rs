@@ -1,6 +1,7 @@
 //! One toast at a time, with an optional action button (e.g. Undo) and 6000ms lifetime (spec 4.7, 5.8).
+//! The lifetime runs only while the pointer is off the toast and the window is active.
 use std::rc::Rc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use gpui_kit::{App, Context, Task, Window};
 
@@ -20,12 +21,21 @@ impl ToastAction {
     }
 }
 
-#[derive(Default)]
 pub struct Toasts {
     text: Option<String>,
     action: Option<ToastAction>,
     seq: u64,
     timer: Option<Task<()>>,
+    remaining: Duration,
+    running_since: Option<Instant>,
+    hovered: bool,
+    window_active: bool,
+}
+
+impl Default for Toasts {
+    fn default() -> Self {
+        Self { text: None, action: None, seq: 0, timer: None, remaining: Duration::ZERO, running_since: None, hovered: false, window_active: true }
+    }
 }
 
 impl Toasts {
@@ -33,21 +43,58 @@ impl Toasts {
         self.text = Some(text.into());
         self.action = action;
         self.seq = self.seq.wrapping_add(1);
-        let seq = self.seq;
+        self.remaining = Duration::from_millis(tokens::TOAST_LIFETIME_MS);
+        self.hovered = false;
+        self.running_since = None;
         // Dropping any prior timer cancels its expiry.
-        self.timer = Some(cx.spawn(async move |this, cx| {
-            cx.background_executor().timer(Duration::from_millis(tokens::TOAST_LIFETIME_MS)).await;
-            let _ = this.update(cx, |this, cx| {
-                if this.seq == seq {
-                    this.hide(cx);
-                }
-            });
-        }));
+        self.timer = None;
+        self.sync_timer(cx);
         cx.notify();
+    }
+
+    fn sync_timer(&mut self, cx: &mut Context<Self>) {
+        let now = cx.background_executor().now();
+        let paused = self.hovered || !self.window_active || self.text.is_none();
+        match (paused, self.running_since) {
+            (true, Some(since)) => {
+                self.remaining = self.remaining.saturating_sub(now.saturating_duration_since(since));
+                self.running_since = None;
+                self.timer = None;
+            }
+            (false, None) => {
+                self.running_since = Some(now);
+                let (seq, remaining) = (self.seq, self.remaining);
+                self.timer = Some(cx.spawn(async move |this, cx| {
+                    cx.background_executor().timer(remaining).await;
+                    let _ = this.update(cx, |this, cx| {
+                        if this.seq == seq {
+                            this.hide(cx);
+                        }
+                    });
+                }));
+            }
+            _ => {}
+        }
+    }
+
+    pub fn set_hovered(&mut self, hovered: bool, cx: &mut Context<Self>) {
+        if self.hovered != hovered {
+            self.hovered = hovered;
+            self.sync_timer(cx);
+        }
+    }
+
+    pub fn set_window_active(&mut self, active: bool, cx: &mut Context<Self>) {
+        if self.window_active != active {
+            self.window_active = active;
+            self.sync_timer(cx);
+        }
     }
 
     pub fn hide(&mut self, cx: &mut Context<Self>) {
         self.timer = None;
+        self.running_since = None;
+        self.hovered = false;
         if self.text.is_some() || self.action.is_some() {
             self.text = None;
             self.action = None;
@@ -62,6 +109,8 @@ impl Toasts {
         };
         self.text = None;
         self.timer = None;
+        self.running_since = None;
+        self.hovered = false;
         cx.notify();
         let run = action.run;
         window.defer(cx, move |window, cx| run(window, cx));

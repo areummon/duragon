@@ -106,6 +106,7 @@ impl Render for Gallery {
                         cx.notify();
                     });
                 })),
+                px(11.),
                 div().flex().flex_col().gap_3().w(r(300.)).pt(r(22.)).pb(r(20.)).pl(r(22.)).pr(r(56.)).child(div().font_family(t.font.serif).text_size(r(20.)).child("Delete this note?")).child(
                     div().text_size(r(13.)).text_color(t.c.graphite).child("It moves to the trash and stays there for thirty days."),
                 ),
@@ -152,10 +153,10 @@ impl Render for Gallery {
             cx,
         ));
         let rows = (1..=24).map(|i| div().py(px(3.)).text_size(r(13.)).child(format!("Scrollable row {i}")));
-        let scroller = div().w(r(260.)).h(px(130.)).rounded(r(10.)).border_1().border_color(t.c.rule).bg(t.c.paper).p(px(8.)).child(scroll_area(
+        let scroller = div().w(r(260.)).h(px(130.)).rounded(r(10.)).border_1().border_color(t.c.rule).bg(t.c.paper).px(px(8.)).child(scroll_area(
             "g-scroll",
             &self.scroll,
-            div().flex().flex_col().children(rows),
+            div().flex().flex_col().py(px(8.)).children(rows),
             cx,
         ));
 

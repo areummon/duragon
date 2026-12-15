@@ -169,7 +169,7 @@ fn snap_while_switching(m: Motion, cx: &App) -> Motion {
 /// How an entrance and its exit look. Exits run the same curve toward hidden (spec 2.4).
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Enter {
-    /// `rise(y, scale, ms)`: `quintOut`; opacity t, translateY((1-t)*y), scale s+(1-s)t.
+    /// `rise(y, scale, ms)`: `quintOut`; opacity t, translateY((1-t)*y), scale s+(1-s)t. Exits in at most 140ms.
     Rise { y: f32, scale: f32, ms: u32 },
     /// `pop(ms, from)`: `ease-step`; opacity t, scale from+(1-from)t. Exits in 140ms.
     Pop { from: f32, ms: u32 },
@@ -184,7 +184,7 @@ pub enum Enter {
 impl Enter {
     fn motion(self, entering: bool) -> Motion {
         match self {
-            Enter::Rise { ms, .. } => Motion::new(ms, Ease::QuintOut),
+            Enter::Rise { ms, .. } => Motion::new(if entering { ms } else { ms.min(140) }, Ease::QuintOut),
             Enter::Pop { ms, .. } => Motion::new(if entering { ms } else { 140 }, Ease::Step),
             Enter::Veil { ms } => Motion::new(ms, Ease::Step),
             Enter::Unfold { ms } => Motion::new(ms, Ease::QuintOut),
@@ -549,6 +549,20 @@ mod tests {
     }
 
     #[test]
+    fn rise_leaves_in_at_most_140ms() {
+        let q = Ease::QuintOut.sample(0.5);
+        let mut rig = Rig::new(Kind::Rise, false);
+        rig.open.set(true);
+        rig.frame();
+        rig.at(180);
+        rig.open.set(false);
+        assert_visual("rise exit starts shown", rig.frame().unwrap(), 1.0, 0.0, 1.0, 1.0);
+        let mid = rig.at(70).unwrap();
+        assert!(close(mid.opacity, 1.0 - q), "exit at half of 140ms: {}", mid.opacity);
+        assert!(rig.at(70).is_none(), "unmounted when the 140ms exit ends");
+    }
+
+    #[test]
     fn pop_runs_ease_step_in_and_leaves_in_140ms() {
         let s = Ease::Step.sample(0.5);
         let [a, b, c] = samples(Kind::Pop, false, 200);
@@ -609,7 +623,7 @@ mod tests {
     #[test]
     fn interrupted_reversal_shortens_duration_proportionally() {
         // Cut a 180ms quintOut rise at 30% (54ms): eased progress is 1 - 0.7^5 = 0.83193.
-        // Svelte 5 reverses over duration * |0 - 0.83193| = 149.75ms (not the full 180ms).
+        // The exit is capped at 140ms, so it reverses over 140 * 0.83193 = 116.5ms.
         let mut rig = Rig::new(Kind::Rise, false);
         rig.open.set(true);
         rig.frame();
@@ -621,13 +635,11 @@ mod tests {
         let rev_start = rig.frame().expect("still mounted at reversal start");
         assert!(close(rev_start.opacity, expected_v), "reversal starts from current eased progress");
 
-        // Still mounted at 140ms into the reversal (< 149.75ms).
-        let still_there = rig.at(140);
-        assert!(still_there.is_some(), "expected still mounted at 140ms of ~150ms reversal");
+        let still_there = rig.at(110);
+        assert!(still_there.is_some(), "expected still mounted at 110ms of ~116ms reversal");
 
-        // Unmounted by 152ms (well before the unshortened 180ms).
-        let gone = rig.at(12);
-        assert!(gone.is_none(), "expected unmounted at 152ms (~0.832 * 180ms), got {gone:?}");
+        let gone = rig.at(10);
+        assert!(gone.is_none(), "expected unmounted at 120ms, got {gone:?}");
     }
 
     #[test]

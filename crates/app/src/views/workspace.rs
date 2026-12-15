@@ -117,6 +117,7 @@ impl Workspace {
         cx.observe(&models.voice, |_, _, cx| cx.notify()).detach();
         cx.observe_global::<ThemeState>(|_, cx| cx.notify()).detach();
         cx.observe_window_activation(window, |_, window, cx| {
+            Models::cloned(cx).toasts.update(cx, |t, cx| t.set_window_active(window.is_window_active(), cx));
             if !window.is_window_active() {
                 Models::cloned(cx).voice.update(cx, |v, cx| v.on_blur(window, cx));
             }

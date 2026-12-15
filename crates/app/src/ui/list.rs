@@ -1,5 +1,5 @@
 //! The command list and the scroll area.
-use gpui_kit::base::{Scrollbar, ScrollbarAxis};
+use gpui_kit::base::{Scrollbar, ScrollbarAxis, ScrollbarMode};
 use gpui_kit::*;
 
 use super::{hover, icon, kbd, r, theme_of, Icon};
@@ -71,7 +71,7 @@ pub fn command_list(id: impl Into<ElementId>, query: impl Into<SharedString>, ro
     root
 }
 
-/// A scrolling region with a thin themed thumb: `faint`, `graphite` on hover. The thumb fades in and out over 150ms.
+/// A scrolling region with a thin themed thumb: `faint`, `graphite` on hover. The thumb stays drawn while the content overflows.
 pub fn scroll_area(id: impl Into<ElementId>, handle: &ScrollHandle, content: impl IntoElement, cx: &App) -> Div {
     let id: ElementId = id.into();
     let t = theme_of(cx);
@@ -85,6 +85,7 @@ pub fn scroll_area(id: impl Into<ElementId>, handle: &ScrollHandle, content: imp
                 Scrollbar::new(handle)
                     .id((id, "bar"))
                     .axis(ScrollbarAxis::Vertical)
+                    .mode(ScrollbarMode::Always)
                     .styles(|s| s.thumb(|th| th.bg(thumb).width(px(4.)).radius(px(2.))).thumb_hover(|th| th.bg(hover_thumb))),
             ),
         )
