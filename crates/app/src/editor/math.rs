@@ -22,6 +22,9 @@ const RASTER_SCALE: f32 = 2.0;
 /// Maximum cached rendered formulas before eviction.
 const MAX_CACHE_ENTRIES: usize = 512;
 
+/// Heap the cached rasters and SVGs may hold before the oldest are evicted.
+const MAX_CACHE_BYTES: usize = 32 << 20;
+
 /// Default SVG padding in logical pixels.
 const SVG_PADDING: f32 = 1.0;
 
@@ -202,9 +205,22 @@ fn rgba_key(c: Rgba) -> [u8; 4] {
 #[derive(Default)]
 pub struct MathCache {
     entries: HashMap<CacheKey, Result<Arc<RenderedMath>, String>>,
+    bytes: usize,
+}
+
+impl RenderedMath {
+    fn heap_bytes(&self) -> usize {
+        let pixels = (self.width * RASTER_SCALE).ceil() as usize * (self.height * RASTER_SCALE).ceil() as usize;
+        pixels * 4 + self.svg.len()
+    }
 }
 
 impl MathCache {
+    /// Heap held by the cached rasters and SVGs.
+    pub fn bytes(&self) -> usize {
+        self.bytes
+    }
+
     pub fn get_or_render(&mut self, tex: &str, display: bool, font_size: f32, ink: Rgba) -> Result<Arc<RenderedMath>, String> {
         let key = CacheKey {
             tex: tex.to_string(),
@@ -217,6 +233,7 @@ impl MathCache {
         }
         if self.entries.len() >= MAX_CACHE_ENTRIES {
             self.entries.clear();
+            self.bytes = 0;
         }
         let res = render_math_svg(tex, display, font_size).and_then(|svg_out| {
             let (image, width, height) = rasterize_svg(&svg_out.svg, ink)?;
@@ -230,6 +247,9 @@ impl MathCache {
                 symbol_boxes: svg_out.symbol_boxes,
             }))
         });
+        if let Ok(m) = &res {
+            self.bytes += m.heap_bytes();
+        }
         self.entries.insert(key, res.clone());
         res
     }
@@ -372,6 +392,17 @@ mod tests {
 
         let display = render_math(r"\int_0^1 x^2 \, dx = \frac{1}{3}", true, 19.36, ink).expect("display math");
         assert!(display.width > 20.0 && display.height > 20.0);
+    }
+
+    #[test]
+    fn the_cache_stays_under_its_byte_budget_however_many_formulas_pass_through() {
+        let mut cache = MathCache::default();
+        let ink = rgb(0x1d1c1a);
+        for k in 0..300 {
+            let tex = format!(r"\sum_{{n=1}}^{{{k}}} \frac{{(-1)^n \alpha_{{{k}}}}}{{n^2 + \sqrt{{1 + x^{{{k}}}}}}} + \prod_{{j=1}}^{{{k}}} \left(1 + \frac{{1}}{{j}}\right)");
+            cache.get_or_render(&tex, true, 19.36, ink).expect("formula");
+        }
+        assert!(cache.bytes() <= MAX_CACHE_BYTES, "cache holds {} bytes, budget {MAX_CACHE_BYTES}", cache.bytes());
     }
 
     #[test]
