@@ -101,6 +101,8 @@ pub struct InlineAnswerView {
     thread_id: Arc<str>,
     threads: Entity<Threads>,
     open_card: Option<Entity<ThreadCard>>,
+    /// The reply typed but not sent when the card folded, handed to the next card.
+    draft: String,
     menu_open: bool,
     motion: (f32, f32),
 }
@@ -118,6 +120,7 @@ impl InlineAnswerView {
             thread_id,
             threads,
             open_card: None,
+            draft: String::new(),
             menu_open: false,
             motion: (1.0, 0.0),
         }
@@ -213,11 +216,18 @@ impl Render for InlineAnswerView {
             let card = self.open_card.get_or_insert_with(|| {
                 let tid = self.thread_id.to_string();
                 let th = self.threads.clone();
-                cx.new(|cx| ThreadCard::new(tid, ThreadVariant::Inline, th, cx))
+                let draft = std::mem::take(&mut self.draft);
+                cx.new(|cx| {
+                    let mut card = ThreadCard::new(tid, ThreadVariant::Inline, th, cx);
+                    card.set_draft(draft, cx);
+                    card
+                })
             });
             return root.child(card.clone()).into_any_element();
         }
-        self.open_card = None;
+        if let Some(card) = self.open_card.take() {
+            self.draft = card.read(cx).draft(cx).to_string();
+        }
 
         let mut content = div().flex().flex_col().w_full().pr(px(32.));
 
