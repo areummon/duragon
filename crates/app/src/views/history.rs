@@ -2,7 +2,7 @@
 //!
 //! Lists saved snapshots for the open note from `duragon-core`, previews the selected revision's
 //! body (with its title line stripped), supports Up/Down selection, and restores a draft via `Session`.
-use crate::ui::KeyStop;
+use crate::ui::{r, KeyStop};
 use duragon_core::model::NoteRevision;
 use gpui_kit::base::FocusTrapElement;
 use gpui_kit::*;
@@ -229,8 +229,8 @@ impl Render for HistoryDialog {
                     .test_id(TestId::HistoryDialog)
                     .focus_trap("history-trap", &self.focus)
                     .relative()
-                    .w(px(card_w))
-                    .rounded(px(14.))
+                    .w(r(card_w))
+                    .rounded(r(14.))
                     .bg(t.c.paper)
                     .shadow(ui::shadows(&t.shadow.lift))
                     .text_color(t.c.ink)
@@ -238,14 +238,14 @@ impl Render for HistoryDialog {
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .child(
                         div()
-                            .pt(px(26.))
-                            .px(px(32.))
-                            .pb(px(30.))
+                            .pt(r(26.))
+                            .px(r(32.))
+                            .pb(r(30.))
                             .flex()
                             .flex_col()
                             .child(
                                 div()
-                                    .text_size(px(19.))
+                                    .text_size(r(19.))
                                     .line_height(relative(1.3))
                                     .font_weight(FontWeight::MEDIUM)
                                     .letter_spacing(px(-0.19))
@@ -253,14 +253,14 @@ impl Render for HistoryDialog {
                             )
                             .child(
                                 div()
-                                    .mt(px(8.))
-                                    .text_size(px(14.))
+                                    .mt(r(8.))
+                                    .text_size(r(14.))
                                     .line_height(relative(1.5))
                                     .text_color(t.c.graphite)
                                     .child("Snapshots are saved automatically as you write."),
                             ),
                     )
-                    .child(div().absolute().top(px(18.)).right(px(18.)).child(close_btn))
+                    .child(div().absolute().top(r(18.)).right(r(18.)).child(close_btn))
             } else {
                 let card_w = 760.0f32.min(vw - 48.0).max(320.0);
                 let card_h = 560.0f32.min(vh - 48.0).max(260.0);
@@ -274,11 +274,11 @@ impl Render for HistoryDialog {
                     .overflow_y_scroll()
                     .track_scroll(&self.list_scroll)
                     .on_scroll(|_, _, cx| cx.stop_propagation())
-                    .px(px(10.))
-                    .pb(px(14.))
+                    .px(r(10.))
+                    .pb(r(14.))
                     .flex()
                     .flex_col()
-                    .gap(px(2.));
+                    .gap(r(2.));
 
                 for rev in self.revisions.clone() {
                     let active = selected.as_ref().is_some_and(|s| s.id == rev.id);
@@ -292,12 +292,12 @@ impl Render for HistoryDialog {
                     let mut item = div()
                         .test_id(rid)
                         .w_full()
-                        .px(px(10.))
-                        .py(px(8.))
-                        .rounded(px(8.))
+                        .px(r(10.))
+                        .py(r(8.))
+                        .rounded(r(8.))
                         .flex()
                         .flex_col()
-                        .gap(px(2.))
+                        .gap(r(2.))
                         .cursor(crate::cursors::hand())
                         .on_hover(on_hover)
                         .button_stop(&t).on_click(cx.listener(move |this, _, _, cx| {
@@ -305,7 +305,7 @@ impl Render for HistoryDialog {
                         }))
                         .child(
                             div()
-                                .text_size(px(13.5))
+                                .text_size(r(13.5))
                                 .line_height(relative(1.3))
                                 .font_weight(FontWeight::MEDIUM)
                                 .text_color(if active || hovered { t.c.ink } else { t.c.graphite })
@@ -316,7 +316,7 @@ impl Render for HistoryDialog {
                                 .overflow_hidden()
                                 .whitespace_nowrap()
                                 .text_ellipsis()
-                                .text_size(px(12.5))
+                                .text_size(r(12.5))
                                 .line_height(relative(1.3))
                                 .text_color(t.c.faint)
                                 .child(title),
@@ -333,9 +333,9 @@ impl Render for HistoryDialog {
 
                 let aside = div()
                     .flex_none()
-                    .w(px(aside_w))
+                    .w(r(aside_w))
                     .h_full()
-                    .rounded_l(px(14.))
+                    .rounded_l(r(14.))
                     .bg(t.c.shelf)
                     .border_r_1()
                     .border_color(t.c.rule)
@@ -343,10 +343,10 @@ impl Render for HistoryDialog {
                     .flex_col()
                     .child(
                         div()
-                            .pt(px(22.))
-                            .px(px(20.))
-                            .pb(px(12.))
-                            .text_size(px(15.))
+                            .pt(r(22.))
+                            .px(r(20.))
+                            .pb(r(12.))
+                            .text_size(r(15.))
                             .line_height(relative(1.3))
                             .font_weight(FontWeight::MEDIUM)
                             .text_color(t.c.ink)
@@ -395,10 +395,10 @@ impl Render for HistoryDialog {
                     }
 
                     let head = div()
-                        .pt(px(if narrow { 18. } else { 22. }))
-                        .pr(px(if narrow { 52. } else { 56. }))
-                        .pb(px(if narrow { 12. } else { 14. }))
-                        .pl(px(if narrow { 20. } else { 28. }))
+                        .pt(r(if narrow { 18. } else { 22. }))
+                        .pr(r(if narrow { 52. } else { 56. }))
+                        .pb(r(if narrow { 12. } else { 14. }))
+                        .pl(r(if narrow { 20. } else { 28. }))
                         .border_b_1()
                         .border_color(t.c.rule)
                         .flex()
@@ -408,7 +408,7 @@ impl Render for HistoryDialog {
                                 .overflow_hidden()
                                 .whitespace_nowrap()
                                 .text_ellipsis()
-                                .text_size(px(16.))
+                                .text_size(r(16.))
                                 .line_height(relative(1.3))
                                 .font_weight(FontWeight::MEDIUM)
                                 .text_color(t.c.ink)
@@ -416,8 +416,8 @@ impl Render for HistoryDialog {
                         )
                         .child(
                             div()
-                                .mt(px(2.))
-                                .text_size(px(12.5))
+                                .mt(r(2.))
+                                .text_size(r(12.5))
                                 .line_height(relative(1.3))
                                 .text_color(t.c.faint)
                                 .child(sel_when),
@@ -430,17 +430,17 @@ impl Render for HistoryDialog {
                         .overflow_y_scroll()
                         .track_scroll(&self.preview_scroll)
                         .on_scroll(|_, _, cx| cx.stop_propagation())
-                        .px(px(if narrow { 20. } else { 28. }))
-                        .py(px(if narrow { 16. } else { 20. }))
+                        .px(r(if narrow { 20. } else { 28. }))
+                        .py(r(if narrow { 16. } else { 20. }))
                         .child(if body.is_empty() {
                             div()
-                                .text_size(px(14.))
+                                .text_size(r(14.))
                                 .line_height(relative(1.5))
                                 .text_color(t.c.faint)
                                 .child("Empty note.")
                         } else {
                             div()
-                                .text_size(px(14.5))
+                                .text_size(r(14.5))
                                 .line_height(relative(1.65))
                                 .text_color(t.c.ink)
                                 .child(body)
@@ -450,16 +450,16 @@ impl Render for HistoryDialog {
                         .flex()
                         .items_center()
                         .justify_between()
-                        .gap(px(12.))
-                        .pt(px(12.))
-                        .pr(px(if narrow { 16. } else { 24. }))
-                        .pb(px(14.))
-                        .pl(px(if narrow { 20. } else { 28. }))
+                        .gap(r(12.))
+                        .pt(r(12.))
+                        .pr(r(if narrow { 16. } else { 24. }))
+                        .pb(r(14.))
+                        .pl(r(if narrow { 20. } else { 28. }))
                         .border_t_1()
                         .border_color(t.c.rule)
                         .child(
                             div()
-                                .text_size(px(12.5))
+                                .text_size(r(12.5))
                                 .line_height(relative(1.3))
                                 .text_color(t.c.faint)
                                 .child("Your current draft is saved first."),
@@ -474,9 +474,9 @@ impl Render for HistoryDialog {
                     .focus_trap("history-trap", &self.focus)
                     .on_key_down(cx.listener(Self::on_key_down))
                     .relative()
-                    .w(px(card_w))
-                    .h(px(card_h))
-                    .rounded(px(14.))
+                    .w(r(card_w))
+                    .h(r(card_h))
+                    .rounded(r(14.))
                     .bg(t.c.paper)
                     .shadow(ui::shadows(&t.shadow.lift))
                     .overflow_hidden()
@@ -486,7 +486,7 @@ impl Render for HistoryDialog {
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .child(aside)
                     .child(main)
-                    .child(div().absolute().top(px(18.)).right(px(18.)).child(close_btn))
+                    .child(div().absolute().top(r(18.)).right(r(18.)).child(close_btn))
             };
 
             layer = layer.child(card.visual("history-card-visual", cv));
