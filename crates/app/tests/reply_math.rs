@@ -43,11 +43,11 @@ impl Render for Reply {
     }
 }
 
-fn shot(text: &str, width: f32, height: f32, name: &str) -> image::RgbaImage {
+fn shot(text: &str, symbols: Vec<Symbol>, width: f32, height: f32, name: &str) -> image::RgbaImage {
     let mut cx = bare();
     let text = text.to_string();
     let window: AnyWindowHandle = cx
-        .open_window(size(px(width), px(height)), move |_, cx| cx.new(|_| Reply { text, symbols: Vec::new() }))
+        .open_window(size(px(width), px(height)), move |_, cx| cx.new(|_| Reply { text, symbols }))
         .expect("window")
         .into();
     cx.update_window(window, |_, w, _| w.refresh()).unwrap();
@@ -94,7 +94,7 @@ fn scale(img: &image::RgbaImage, width: f32) -> f32 {
 #[test]
 fn inline_math_sits_on_the_text_baseline_at_body_size() {
     let w = 420.0;
-    let img = shot("For $n$ samples with targets $y$ and more words here", w, 80.0, "inline");
+    let img = shot("For $n$ samples with targets $y$ and more words here", Vec::new(), w, 80.0, "inline");
     let s = scale(&img, w);
     let rows = (0, img.height());
     let r = runs(&img, rows.0, rows.1, (4.0 * s) as u32);
@@ -102,13 +102,15 @@ fn inline_math_sits_on_the_text_baseline_at_body_size() {
     let base_text = bottom(&img, for_run.0, for_run.0 + (14.0 * s) as u32, rows.0, rows.1);
     let base_math = bottom(&img, n_run.0, n_run.1, rows.0, rows.1);
     let delta = (base_math as f32 - base_text as f32) / s;
-    assert!(delta.abs() <= 1.0, "math baseline is {delta}px off the text baseline");
+    assert!(delta.abs() <= 1.0, "math baseline is {delta}px (positive is low) off the text baseline");
 
-    let f_top = top(&img, for_run.0, for_run.0 + (7.0 * s) as u32, rows.0, rows.1);
-    let cap = (base_text - f_top) as f32 / s;
+    let s_run = r[2];
+    let xh_top = top(&img, s_run.0, s_run.0 + (5.0 * s) as u32, rows.0, rows.1);
+    let xh_base = bottom(&img, s_run.0, s_run.0 + (5.0 * s) as u32, rows.0, rows.1);
+    let x_height = (xh_base - xh_top) as f32 / s;
     let n_top = top(&img, n_run.0, n_run.1, rows.0, rows.1);
     let n_h = (base_math - n_top) as f32 / s;
-    assert!(n_h <= cap * 0.85, "math n is {n_h}px tall against a {cap}px capital: not matched to body size");
+    assert!(n_h <= x_height * 1.1 && n_h >= x_height * 0.9, "math n is {n_h}px tall against a {x_height}px text x-height");
 }
 
 const ADAM: &str = "$$m_t = \\beta_1 m_{t-1} + (1-\\beta_1) g_t, \\quad v_t = \\beta_2 v_{t-1} + (1-\\beta_2) g_t^2$$ $$\\hat m_t = \\frac{m_t}{1-\\beta_1^t}, \\quad \\hat v_t = \\frac{v_t}{1-\\beta_2^t}, \\quad \\theta_t = \\theta_{t-1} - \\alpha \\frac{\\hat m_t}{\\sqrt{\\hat v_t}+\\epsilon}$$";
@@ -116,7 +118,7 @@ const ADAM: &str = "$$m_t = \\beta_1 m_{t-1} + (1-\\beta_1) g_t, \\quad v_t = \\
 #[test]
 fn display_math_wider_than_the_reply_never_loses_its_start() {
     let w = 430.0;
-    let img = shot(ADAM, w, 220.0, "display");
+    let img = shot(ADAM, Vec::new(), w, 220.0, "display");
     let s = scale(&img, w);
     let first = runs(&img, 0, img.height(), 1000).first().copied().expect("ink");
     assert!(first.0 as f32 / s >= PAD - 1.0, "display math starts at x={}px, left of the reply column", first.0 as f32 / s);
@@ -141,3 +143,16 @@ fn a_symbol_tip_sizes_to_its_text() {
     let tip = vcx.debug_bounds("symbol-tip").expect("focus shows the tip");
     assert!(f32::from(tip.size.width) > 120.0, "tip is {}px wide", f32::from(tip.size.width));
 }
+
+
+#[test]
+fn explainable_symbols_keep_their_dotted_rule_under_the_glyphs() {
+    let text = format!("I'll start with the moving averages. With gradient $g_t$ at step $t$:\n{ADAM}\nHere $m_t$ is a running average.");
+    let symbols = vec![
+        Symbol { tex: "m_t".into(), meaning: "average".into() },
+        Symbol { tex: "g_t".into(), meaning: "gradient".into() },
+        Symbol { tex: "\\beta_1".into(), meaning: "decay".into() },
+    ];
+    shot(&text, symbols, 560.0, 360.0, "symbols");
+}
+

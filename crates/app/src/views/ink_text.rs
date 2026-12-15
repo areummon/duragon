@@ -60,6 +60,12 @@ pub struct LocatedSymbol {
 
 /// Height of the symbol tip: 12.5px text at 1.4 line height plus 4px padding top and bottom.
 const SYMBOL_TIP_HEIGHT: f32 = 26.0;
+const SYMBOL_TIP_MAX_WIDTH: f32 = 240.0;
+
+/// RaTeX em per body em. Its KaTeX glyphs have a taller x-height than Alegreya, so an em-for-em render reads about a
+/// fifth too large beside the prose; these bring the x-heights level.
+const INLINE_MATH_EM: f32 = 0.86;
+const DISPLAY_MATH_EM: f32 = 0.9;
 
 /// Follow-up prompt when the writer clicks an explained formula symbol (`symbolTip.ts:129`).
 pub fn ask_about_symbol(symbol: &Symbol) -> String {
@@ -731,10 +737,11 @@ pub fn render_ink_blocks(props: InkTextProps<'_>, blocks: &[Block], window: &mut
                     (props.id.clone(), SharedString::from(format!("math-{bi}"))),
                     tex,
                     true,
-                    props.font_size * 1.06,
+                    props.font_size * DISPLAY_MATH_EM,
                     props.color,
                     props.symbols,
                     props.on_ask.clone(),
+                    None,
                     &t,
                     window,
                     cx,
@@ -748,9 +755,10 @@ pub fn render_ink_blocks(props: InkTextProps<'_>, blocks: &[Block], window: &mut
                         .mb(px(bot_m))
                         .py(px(props.font_size * 0.1))
                         .w_full()
+                        .id((props.id.clone(), SharedString::from(format!("math-scroll-{bi}"))))
+                        .overflow_x_scroll()
                         .flex()
-                        .justify_center()
-                        .child(math_el),
+                        .child(div().mx_auto().flex_none().child(math_el)),
                 );
                 prev_was_para = false;
             }
@@ -867,6 +875,14 @@ fn render_rich_para(
     let base_id: ElementId = id.into();
     let mut flow = div().flex().flex_wrap().items_baseline().w_full();
     let mut item_idx = 0usize;
+    let text_drop = {
+        let ts = window.text_system();
+        let font_id = ts.resolve_font(&font(props.font_family));
+        let size = px(props.font_size);
+        let (ascent, descent) = (ts.ascent(font_id, size), ts.descent(font_id, size).abs());
+        let line = size * props.line_height;
+        f32::from((line - ascent - descent) / 2. + descent)
+    };
 
     for inline in inlines {
         match inline {
@@ -941,16 +957,17 @@ fn render_rich_para(
                     (base_id.clone(), SharedString::from(format!("im-{item_idx}"))),
                     tex,
                     false,
-                    props.font_size * 1.02,
+                    props.font_size * INLINE_MATH_EM,
                     props.color,
                     props.symbols,
                     props.on_ask.clone(),
+                    Some(text_drop),
                     t,
                     window,
                     cx,
                 );
                 item_idx += 1;
-                flow = flow.child(div().mx(px(1.)).opacity(opacity).child(el));
+                flow = flow.child(el.mx(px(1.)).opacity(opacity));
             }
         }
     }
@@ -1044,18 +1061,18 @@ fn render_math_element(
     ink: Rgba,
     symbols: &[Symbol],
     on_ask: Option<OnAskSymbol>,
+    text_drop: Option<f32>,
     t: &Theme,
     window: &mut Window,
     cx: &mut App,
-) -> AnyElement {
+) -> Div {
     let id: ElementId = id.into();
     let Ok(rendered) = render_math(tex, display, font_size, ink) else {
         return div()
             .font_family(t.font.mono)
             .text_size(px(font_size * 0.85))
             .text_color(t.c.text(TextColor::Red))
-            .child(tex.to_string())
-            .into_any_element();
+            .child(tex.to_string());
     };
 
     let located = if on_ask.is_some() && !symbols.is_empty() {
@@ -1064,18 +1081,22 @@ fn render_math_element(
         Vec::new()
     };
 
-    let mut box_el = div()
-        .relative()
-        .w(px(rendered.width))
-        .h(px(rendered.height))
-        .child(
-            img(ImageSource::Render(rendered.image.clone()))
-                .w(px(rendered.width))
-                .h(px(rendered.height)),
-        );
+    let k = rendered.px_per_unit();
+    // gpui reports no baseline for text, so flex aligns an inline formula bottom to the text line box's bottom. It is
+    // lifted so its baseline sits `text_drop` above that edge, where the text baseline is.
+    let box_el = div().relative().w(px(rendered.width)).h(px(rendered.height)).child(
+        img(ImageSource::Render(rendered.image.clone())).w(px(rendered.width)).h(px(rendered.height)),
+    );
+    let mut box_el = match text_drop {
+        Some(drop) => box_el.top(px(-(drop - (rendered.height - rendered.ascent * k)))),
+        None => box_el,
+    };
 
     let mut stops = std::collections::HashSet::new();
     for (si, sym) in located.into_iter().enumerate() {
+        let mut sym = sym;
+        (sym.x, sym.y, sym.width, sym.height) = (sym.x * k, sym.y * k, sym.width * k, sym.height * k);
+        sym.height = sym.height.min((rendered.height - sym.y).max(1.0));
         let sym_id: ElementId = (id.clone(), SharedString::from(format!("sym-{si}"))).into();
         let (hovered, on_hover) = ui::hover(&sym_id, window, cx);
         // Only the first occurrence of a symbol is a tab stop (`symbolButtons`), and focusing it shows its tip.
@@ -1122,16 +1143,23 @@ fn render_math_element(
                     cb(sym_payload.clone(), window, cx);
                 }
             })
-            // 1px subtle underline under explainable symbol (`InkText.svelte:135`).
-            .child(
-                div()
-                    .absolute()
-                    .left_0()
-                    .right_0()
-                    .bottom_0()
-                    .h(px(1.))
-                    .bg(theme::with_alpha(t.c.faint, 0.35)),
-            );
+            // A dotted rule under each explainable symbol, 1px every 3px (`InkText.svelte` `[data-sym]`).
+            .child({
+                let dot = t.c.faint;
+                canvas(
+                    |_, _, _| {},
+                    move |bounds, _, window, _| {
+                        let y = bounds.bottom() - px(1.);
+                        let mut x = bounds.left();
+                        while x < bounds.right() {
+                            window.paint_quad(fill(Bounds::new(point(x, y), size(px(1.), px(1.))), dot));
+                            x += px(3.);
+                        }
+                    },
+                )
+                .absolute()
+                .size_full()
+            });
         if let Some(handle) = stop {
             let (wash, line) = (t.c.riddle_wash, t.c.riddle_line);
             hit = hit.track_focus(&handle).focus_visible(move |s| {
@@ -1156,7 +1184,8 @@ fn render_math_element(
         }
         if let Some(tip_alpha) = crate::views::symbol_tip::tip_opacity(&sym_id, tip_shown, window, cx) {
             let tip = div()
-                .max_w(r(240.))
+                .debug_selector(|| "symbol-tip".into())
+                .max_w(r(SYMBOL_TIP_MAX_WIDTH))
                 .px(r(8.))
                 .py(r(4.))
                 .rounded(r(6.))
@@ -1187,7 +1216,12 @@ fn render_math_element(
                     .size_full(),
                 );
             }
-            let holder = div().absolute().left_0().debug_selector(|| "symbol-tip".into());
+            // The holder is wide enough for the tip's widest wrap and the tip shrinks to its text inside it; a symbol
+            // too near the right edge hangs the tip leftward from its right side instead.
+            let tip_max = f32::from(r(SYMBOL_TIP_MAX_WIDTH).to_pixels(window.rem_size()));
+            let hang_left = f32::from(anchor.read(cx).origin.x) + tip_max > f32::from(window.viewport_size().width) - 8.0;
+            let holder = div().absolute().w(px(tip_max)).flex();
+            let holder = if hang_left { holder.right_0().justify_end() } else { holder.left_0() };
             hit = hit.child(if room_above {
                 holder.bottom(px(sym.height + 6.0)).child(tip)
             } else {
@@ -1197,7 +1231,7 @@ fn render_math_element(
         box_el = box_el.child(hit);
     }
 
-    box_el.into_any_element()
+    box_el
 }
 
 #[cfg(test)]
