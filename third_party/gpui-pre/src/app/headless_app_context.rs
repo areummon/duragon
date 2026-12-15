@@ -139,6 +139,11 @@ impl HeadlessAppContext {
         test_window(&self.app, window).simulate_scale_factor_change(scale_factor);
     }
 
+    /// Simulates the window losing OS focus.
+    pub fn deactivate_window(&mut self, window: AnyWindowHandle) {
+        test_window(&self.app, window).simulate_deactivation();
+    }
+
     /// Advances the simulated clock.
     pub fn advance_clock(&self, duration: Duration) {
         self.dispatcher.advance_clock(duration);

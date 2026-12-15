@@ -272,4 +272,24 @@ fn code_block_honours_tab_size_two_and_scrolls_horizontally() {
         (offset_after_shift - (-200.0)).abs() < 2.0,
         "Shift+wheel should scroll code block horizontally from -120 to -200, got {offset_after_shift}"
     );
+
+    // Platforms already turn Shift+wheel into an x delta; it must apply once, not twice.
+    h.cx.update_window(h.window, |_, window, cx| {
+        window.dispatch_event(
+            gpui_kit::PlatformInput::Scroll(gpui_kit::ScrollEvent {
+                position: inside,
+                delta: gpui_kit::ScrollDelta::Pixels(gpui_kit::point(px(-50.), px(0.))),
+                modifiers: gpui_kit::Modifiers { shift: true, ..Default::default() },
+                touch_phase: gpui_kit::TouchPhase::Moved,
+                source: gpui_kit::ScrollSource::default(),
+            }),
+            cx,
+        );
+    })
+    .expect("shift x wheel");
+    let offset_after_x = h.cx.update(|cx| f32::from(h.view.read(cx).code_scroll(code_key).unwrap().offset().x));
+    assert!(
+        (offset_after_x - (-250.0)).abs() < 2.0,
+        "Shift + x delta of 50 must scroll exactly once, from -200 to -250, got {offset_after_x}"
+    );
 }

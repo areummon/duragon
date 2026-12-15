@@ -274,6 +274,35 @@ fn idle_focused_between_blink_ticks_and_unfocused_editor_request_zero_frames() {
 }
 
 #[test]
+fn focused_editor_stops_blinking_while_window_inactive() {
+    let mut h = launch(Fixture {
+        notes: vec![("Idle".into(), simple_doc("Idle", "hello"))],
+        replace_default_note: true,
+        ..Fixture::default()
+    });
+    h.draw();
+    h.draw();
+    let ed = active_editor(&mut h);
+    let window = h.window;
+
+    h.cx.deactivate_window(window);
+    assert!(!h.cx.update_window(window, |_, window, _| window.is_window_active()).unwrap(), "editor window inactive");
+    h.draw();
+    let start = h.cx.update(|cx| ed.read(cx).stats.borrow().frames.len());
+    h.advance(Duration::from_secs(3));
+    let end = h.cx.update(|cx| ed.read(cx).stats.borrow().frames.len());
+    assert_eq!(end, start, "a focused editor in a background window must request 0 frames");
+
+    h.cx.update_window(window, |_, window, _| window.activate_window()).expect("activate");
+    h.advance(Duration::from_millis(10));
+    h.draw();
+    let vis_before = h.cx.update(|cx| ed.read(cx).caret_visible());
+    h.advance(Duration::from_millis(CARET_BLINK_MS + 50));
+    let vis_after = h.cx.update(|cx| ed.read(cx).caret_visible());
+    assert_ne!(vis_before, vis_after, "blinking resumes when the window is active again");
+}
+
+#[test]
 fn autofocus_and_mouse_click_selection() {
     // Untitled note focuses title at Pos(1).
     let mut h = launch(Fixture {

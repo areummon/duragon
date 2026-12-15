@@ -309,6 +309,17 @@ impl TestWindow {
         self.0.lock().native_view_focused_callback = Some(callback);
     }
 
+    pub(crate) fn simulate_deactivation(&self) {
+        let platform = self.0.lock().platform.upgrade();
+        if let Some(platform) = platform {
+            let mut active = platform.active_window.borrow_mut();
+            if active.as_ref().is_some_and(|w| Rc::ptr_eq(&w.0, &self.0)) {
+                *active = None;
+            }
+        }
+        self.simulate_active_status_change(false);
+    }
+
     pub(crate) fn simulate_active_status_change(&self, active: bool) {
         let mut lock = self.0.lock();
         let Some(mut callback) = lock.active_status_change_callback.take() else {

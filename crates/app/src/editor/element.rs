@@ -149,7 +149,10 @@ impl Element for EditorElement {
         }
         let frame = self.geometry.borrow();
         let ts = window.text_system().clone();
-        let clip = gpui_kit::ContentMask { bounds: bounds.intersect(&window.content_mask().bounds) };
+        // Anchor underlines paint 2-3px below the last line box, past the flow's bottom edge.
+        let mut under = bounds;
+        under.size.height += px(4.0);
+        let clip = gpui_kit::ContentMask { bounds: under.intersect(&window.content_mask().bounds) };
         window.with_content_mask(Some(clip), |window| {
             for leaf in &self.leaves {
                 let Some(fl) = frame.leaves.get(&leaf.key) else { continue };

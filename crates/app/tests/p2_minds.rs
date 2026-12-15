@@ -426,3 +426,40 @@ fn resolving_a_full_screen_thread_gives_focus_back_to_the_note() {
     let focused = h.cx.update_window(h.window, |_, window, cx| ed.read(cx).focus_handle(cx).is_focused(window)).expect("window");
     assert!(focused, "typing after Resolve reaches the note");
 }
+
+
+#[test]
+fn anchor_underline_paints_below_its_last_line() {
+    let doc = json!({
+        "type": "doc",
+        "content": [
+            { "type": "title", "content": [{ "type": "text", "text": "Biology" }] },
+            { "type": "paragraph", "content": [{ "type": "text", "text": QUOTE }] }
+        ]
+    });
+    let mut h = launch_wide(Fixture {
+        notes: vec![("Biology".into(), doc)],
+        open_threads: vec![("Biology".into(), QUOTE.into())],
+        replace_default_note: true,
+        ..Fixture::default()
+    });
+    h.draw().advance(Duration::from_millis(500));
+    h.draw();
+    let tid = first_thread_id(&mut h);
+    let ed = h.cx.update(|cx| Models::get(cx).session.read(cx).scope().unwrap().editor.clone().unwrap());
+    let line = h.cx.update(|cx| {
+        let e = ed.read(cx);
+        let range = e.anchor_range(&tid).expect("anchor");
+        let geo = e.geometry();
+        let geo = geo.borrow();
+        geo.line_rects(range).into_iter().next().expect("anchor line")
+    });
+    let path = std::env::temp_dir().join("duragon-anchor-underline.png");
+    h.screenshot(&path).unwrap();
+    let img = image::open(&path).expect("screenshot").to_rgba8();
+    let y0 = f32::from(line.bottom()) as u32;
+    let (x0, x1) = (f32::from(line.left()) as u32, f32::from(line.right()) as u32);
+    let bg = *img.get_pixel(x0 + 2, y0 + 8);
+    let painted = (y0 + 1..=y0 + 4).any(|y| (x0..x1).any(|x| *img.get_pixel(x, y) != bg));
+    assert!(painted, "an underline must paint just under the last line, bg {bg:?}");
+}

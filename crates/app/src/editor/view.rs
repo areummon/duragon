@@ -1687,8 +1687,13 @@ impl Draw<'_, '_> {
                                 if max_x <= 0.5 {
                                     return;
                                 }
+                                // Linux and macOS already turn Shift+wheel into an x delta, which the
+                                // overflow scroll above has applied; only map a bare y delta here.
                                 let d = e.delta.pixel_delta(window.line_height());
-                                let dx = if f32::from(d.x).abs() > 0.01 { f32::from(d.x) } else { f32::from(d.y) };
+                                if f32::from(d.x).abs() > 0.01 {
+                                    return;
+                                }
+                                let dx = f32::from(d.y);
                                 if dx.abs() <= 0.01 {
                                     return;
                                 }
@@ -1796,7 +1801,7 @@ impl Render for NoteEditor {
         let started = Instant::now();
         let t = theme(cx);
         let focused = self.focus.is_focused(window);
-        self.sync_blink(focused, t.reduced_motion, cx);
+        self.sync_blink(focused && window.is_window_active(), t.reduced_motion, cx);
 
         let style = Style { theme: t.clone() };
         let size = style.size();

@@ -137,6 +137,8 @@ pub fn launch_with(fixture: Fixture, root: Root, window_size: Size<Pixels>) -> H
     });
     // The baselines are 1x screenshots; the headless window defaults to 2x.
     cx.simulate_window_scale_factor_change(window, 1.0);
+    // A launched app window is the active one; carets blink only in an active window.
+    cx.update_window(window, |_, window, _| window.activate_window()).expect("activate window");
     let mut harness = Harness { cx, dirs, first_theme, window, workspace, _rt: Some(rt), _tmp: tmp };
     harness.settle();
     harness

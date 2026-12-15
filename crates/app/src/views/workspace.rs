@@ -117,8 +117,13 @@ impl Workspace {
         cx.observe(&models.voice, |_, _, cx| cx.notify()).detach();
         cx.observe_global::<ThemeState>(|_, cx| cx.notify()).detach();
         cx.observe_window_activation(window, |_, window, cx| {
+            let models = Models::cloned(cx);
             if !window.is_window_active() {
-                Models::cloned(cx).voice.update(cx, |v, cx| v.on_blur(window, cx));
+                models.voice.update(cx, |v, cx| v.on_blur(window, cx));
+            }
+            // The note caret blinks only while the window is active, so re-render it on change.
+            if let Some(editor) = models.session.read(cx).scope().and_then(|s| s.editor.clone()) {
+                editor.update(cx, |_, cx| cx.notify());
             }
         })
         .detach();
