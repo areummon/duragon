@@ -16,7 +16,7 @@ use gpui_kit::*;
 
 use crate::cursors;
 use crate::editor::code;
-use crate::editor::math::{render_math, render_math_svg, SymbolBox};
+use crate::editor::math::{render_math, render_math_svg, SymbolBox, MARKER_RED};
 use crate::motion::Ease;
 use crate::theme::{self, theme, TextColor, Theme};
 use crate::ui::{self, icon, r, Icon};
@@ -427,26 +427,22 @@ fn match_at(toks: &[String], mut i: usize, pat: &[String]) -> Option<usize> {
 /// Encodes symbol index `i` (0..250) as a unique marker color `#fe00XX` for RaTeX `SymbolBox` lookup.
 fn marker_color_hex(index: usize) -> String {
     let tag = (index + 1).min(254) as u8;
-    format!("#fe00{tag:02x}")
+    format!("#{MARKER_RED:02x}00{tag:02x}")
 }
 
-/// Parses a RaTeX `Color { r: ..., g: ..., b: ..., a: ... }` debug string back to the symbol index.
-fn parse_marker_color(color_dbg: &str) -> Option<usize> {
-    // Expect r ~= 0.996 (0xfe/255), g ~= 0.0, b ~= tag/255.
-    let extract = |key: &str| -> Option<f32> {
-        let idx = color_dbg.find(key)?;
-        let rest = &color_dbg[idx + key.len()..];
-        let end = rest.find([',', ' ', '}']).unwrap_or(rest.len());
-        rest[..end].parse::<f32>().ok()
-    };
-    let r = extract("r: ")?;
-    let g = extract("g: ")?;
-    let b = extract("b: ")?;
-    if (r * 255.0 - 254.0).abs() > 2.0 || (g * 255.0).abs() > 2.0 {
-        return None;
+/// Extends a match over the `^x` and `_x` scripts that follow it. A group around the base alone would turn
+/// `g_t^2` into `{g_t}^2`, which TeX lays out differently, so the symbol takes its scripts along.
+fn with_scripts(toks: &[String], mut end: usize) -> usize {
+    loop {
+        let mut at = end;
+        while toks.get(at).is_some_and(|t| t.trim().is_empty()) {
+            at += 1;
+        }
+        if !toks.get(at).is_some_and(|t| t == "^" || t == "_") {
+            return end;
+        }
+        end = skip_group(toks, at + 1);
     }
-    let tag = (b * 255.0).round() as usize;
-    tag.checked_sub(1)
 }
 
 /// Wraps each occurrence of `symbols` in `tex` with a unique `{\color{#fe00XX}{...}}` tag so
@@ -466,7 +462,7 @@ pub fn mark_symbols_with_color(tex: &str, symbols: &[Symbol]) -> (String, Vec<us
     let mut i = 0;
     while i < toks.len() {
         if !toks[i].trim().is_empty() {
-            if let Some((idx, end)) = pats.iter().find_map(|(idx, pat)| match_at(&toks, i, pat).map(|e| (*idx, e))) {
+            if let Some((idx, end)) = pats.iter().find_map(|(idx, pat)| match_at(&toks, i, pat).map(|e| (*idx, with_scripts(&toks, e)))) {
                 let body: String = toks[i..end].concat();
                 let trimmed = body.trim_end();
                 let trailing = &body[trimmed.len()..];
@@ -604,7 +600,7 @@ fn locate_symbols_in_tex_uncached(tex: &str, display: bool, font_size: f32, symb
         .symbol_boxes
         .into_iter()
         .filter_map(|b: SymbolBox| {
-            let occ = parse_marker_color(&b.color)?;
+            let occ = usize::from(b.marker).checked_sub(1)?;
             let idx = *occ_to_sym.get(occ)?;
             let sym = symbols.get(idx)?;
             Some(LocatedSymbol {
@@ -1114,13 +1110,12 @@ fn render_math_element(
         None => box_el,
     };
     #[cfg(any(test, feature = "test-support"))]
-    let mut box_el = box_el.child(crate::verify::bounds::mark(format!("ink-math:{id}")));
+    {
+        box_el = box_el.child(crate::verify::bounds::mark(format!("ink-math:{id}")));
+    }
 
     let mut stops = std::collections::HashSet::new();
     for (si, sym) in located.into_iter().enumerate() {
-        let mut sym = sym;
-        (sym.x, sym.y, sym.width, sym.height) = (sym.x * k, sym.y * k, sym.width * k, sym.height * k);
-        sym.height = sym.height.min((rendered.height - sym.y).max(1.0));
         let sym_id: ElementId = (id.clone(), SharedString::from(format!("sym-{si}"))).into();
         let (hovered, on_hover) = ui::hover(&sym_id, window, cx);
         // Only the first occurrence of a symbol is a tab stop (`symbolButtons`), and focusing it shows its tip.
@@ -1153,8 +1148,8 @@ fn render_math_element(
             .absolute()
             .left(px(sym.x))
             .top(px(sym.y))
-            .w(px(sym.width.max(8.0)))
-            .h(px(sym.height.max(10.0)))
+            .w(px(sym.width))
+            .h(px(sym.height))
             .rounded(px(3.))
             .cursor(cursors::hand())
             .on_hover(on_hover)
@@ -1184,7 +1179,7 @@ fn render_math_element(
                 canvas(
                     |_, _, _| {},
                     move |bounds, _, window, _| {
-                        let y = bounds.bottom() - px(1.);
+                        let y = bounds.bottom() + px(1.);
                         let mut x = bounds.left();
                         while x < bounds.right() {
                             window.paint_quad(fill(Bounds::new(point(x, y), size(px(1.), px(1.))), dot));
@@ -1231,8 +1226,11 @@ fn render_math_element(
                 .line_height(relative(1.4))
                 .opacity(tip_alpha)
                 .child(sym.meaning.clone());
-            // The tip flips below when there is no room above the symbol's box (`symbolTip.ts` `place`).
-            let room_above = f32::from(anchor.read(cx).origin.y) - 6.0 - SYMBOL_TIP_HEIGHT >= 8.0;
+            #[cfg(any(test, feature = "test-support"))]
+            let tip = tip.relative().child(crate::verify::bounds::mark("symbol-tip".into()));
+            // The tip sits clear of the whole formula, above it, and flips below when there is no room above (`symbolTip.ts` `place`).
+            let formula_top = f32::from(anchor.read(cx).origin.y) - sym.y;
+            let room_above = formula_top - 6.0 - SYMBOL_TIP_HEIGHT >= 8.0;
             if tip_shown {
                 let (scrolled, hushed) = (scrolled.clone(), hushed.clone());
                 hit = hit.child(
@@ -1258,9 +1256,9 @@ fn render_math_element(
             let holder = div().absolute().w(px(tip_max)).flex();
             let holder = if hang_left { holder.right_0().justify_end() } else { holder.left_0() };
             hit = hit.child(if room_above {
-                holder.bottom(px(sym.height + 6.0)).child(tip)
+                holder.bottom(px(sym.y + sym.height + 6.0)).child(tip)
             } else {
-                holder.top(px(sym.height + 6.0)).child(tip)
+                holder.top(px(rendered.height - sym.y + 6.0)).child(tip)
             });
         }
         box_el = box_el.child(hit);

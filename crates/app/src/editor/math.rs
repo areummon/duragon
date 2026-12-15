@@ -33,10 +33,10 @@ pub fn math_font_size(note_size: f32) -> f32 {
     note_size * 1.01
 }
 
-/// Bounding box (in logical SVG pixels) of a `\color{...}`-tagged symbol group (used by P7 `InkText` tooltips).
+/// Ink bounding box of a marker-coloured symbol group, in the logical pixels of the painted image (used by `InkText` tooltips).
 #[derive(Clone, Debug, PartialEq)]
 pub struct SymbolBox {
-    pub color: String,
+    pub marker: u8,
     pub x: f32,
     pub y: f32,
     pub width: f32,
@@ -99,7 +99,7 @@ pub fn render_math_svg(tex: &str, display: bool, font_size: f32) -> Result<MathS
         let ascent = (dl.height as f32) * font_size + SVG_PADDING;
         let depth = (dl.depth as f32) * font_size + SVG_PADDING;
         let height = (ascent + depth).max(1.0);
-        let symbol_boxes = locate_symbol_boxes(&dl.items, font_size, SVG_PADDING);
+        let symbol_boxes = if dl.items.iter().any(|it| marker_tag(item_color(it)).is_some()) { locate_symbol_boxes(&svg)? } else { Vec::new() };
         Ok(MathSvg { svg, width: width.max(1.0), height, ascent, depth, symbol_boxes })
     }));
     match result {
@@ -108,41 +108,50 @@ pub fn render_math_svg(tex: &str, display: bool, font_size: f32) -> Result<MathS
     }
 }
 
-fn locate_symbol_boxes(items: &[DisplayItem], font_size: f32, padding: f32) -> Vec<SymbolBox> {
-    let mut boxes: BTreeMap<String, (f64, f64, f64, f64)> = BTreeMap::new();
-    for it in items {
-        let (x, y, w, c) = match it {
-            DisplayItem::GlyphPath { x, y, scale, color, .. } => (*x, *y, *scale * 0.6, format!("{color:?}")),
-            DisplayItem::Line { x, y, width, color, .. } => (*x, *y, *width, format!("{color:?}")),
-            DisplayItem::Path { x, y, color, .. } => (*x, *y, 0.5, format!("{color:?}")),
-            DisplayItem::Rect { x, y, width, color, .. } => (*x, *y, *width, format!("{color:?}")),
-        };
-        // Skip default black ink; only collect explicitly colored groups.
-        if c.contains("r: 0.0, g: 0.0, b: 0.0") || c == "Color { r: 0.0, g: 0.0, b: 0.0, a: 1.0 }" {
+/// Red channel of a marker colour `#fe00XX`: `XX` tags a symbol group so its ink can be found in the raster.
+pub const MARKER_RED: u8 = 0xfe;
+
+/// Raster scale at which marker ink is measured, so a thin marked line still has fully covered pixels.
+const INK_SCALE: f32 = 4.0;
+
+fn marker_tag(c: &ratex_types::color::Color) -> Option<u8> {
+    let byte = |v: f32| (v * 255.0).round() as u8;
+    (byte(c.r) == MARKER_RED && byte(c.g) == 0 && byte(c.b) > 0).then(|| byte(c.b))
+}
+
+fn item_color(it: &DisplayItem) -> &ratex_types::color::Color {
+    match it {
+        DisplayItem::GlyphPath { color, .. } | DisplayItem::Line { color, .. } | DisplayItem::Path { color, .. } | DisplayItem::Rect { color, .. } => color,
+    }
+}
+
+/// Ink bounding box of every marker-coloured group, measured on the raster of `svg` so each box sits on the pixels
+/// that are painted, in the logical pixels the image is drawn in.
+fn locate_symbol_boxes(svg: &str) -> Result<Vec<SymbolBox>, String> {
+    let tree = resvg::usvg::Tree::from_str(svg, &resvg::usvg::Options::default()).map_err(|e| e.to_string())?;
+    let sz = tree.size();
+    let (pw, ph) = ((sz.width() * INK_SCALE).ceil().max(1.0) as u32, (sz.height() * INK_SCALE).ceil().max(1.0) as u32);
+    let mut pm = resvg::tiny_skia::Pixmap::new(pw, ph).ok_or_else(|| "pixmap allocation failed".to_string())?;
+    resvg::render(&tree, resvg::tiny_skia::Transform::from_scale(INK_SCALE, INK_SCALE), &mut pm.as_mut());
+    let mut ink: BTreeMap<u8, (u32, u32, u32, u32)> = BTreeMap::new();
+    for (i, px) in pm.data().as_chunks::<4>().0.iter().enumerate() {
+        if px[3] != 255 || px[0] != MARKER_RED || px[1] != 0 || px[2] == 0 {
             continue;
         }
-        let e = boxes.entry(c).or_insert((f64::MAX, f64::MAX, f64::MIN, f64::MIN));
-        e.0 = e.0.min(x);
-        e.1 = e.1.min(y - 0.7);
-        e.2 = e.2.max(x + w);
-        e.3 = e.3.max(y + 0.2);
+        let (x, y) = (i as u32 % pw, i as u32 / pw);
+        let e = ink.entry(px[2]).or_insert((x, y, x, y));
+        *e = (e.0.min(x), e.1.min(y), e.2.max(x), e.3.max(y));
     }
-    boxes
+    Ok(ink
         .into_iter()
-        .map(|(color, (x0, y0, x1, y1))| {
-            let px0 = (x0 as f32) * font_size + padding;
-            let py0 = (y0 as f32) * font_size + padding;
-            let px1 = (x1 as f32) * font_size + padding;
-            let py1 = (y1 as f32) * font_size + padding;
-            SymbolBox {
-                color,
-                x: px0.max(0.0),
-                y: py0.max(0.0),
-                width: (px1 - px0).max(1.0),
-                height: (py1 - py0).max(1.0),
-            }
+        .map(|(marker, (x0, y0, x1, y1))| SymbolBox {
+            marker,
+            x: x0 as f32 / INK_SCALE,
+            y: y0 as f32 / INK_SCALE,
+            width: (x1 + 1 - x0) as f32 / INK_SCALE,
+            height: (y1 + 1 - y0) as f32 / INK_SCALE,
         })
-        .collect()
+        .collect())
 }
 
 /// Rasterizes an embedded-glyph SVG into a BGRA `RenderImage`, recoloring black ink pixels to `ink`.
@@ -484,7 +493,7 @@ mod tests {
 
     #[test]
     fn locates_colored_symbol_boxes_for_ink_text() {
-        let tex = r"\color{#ff0001}{\hat m_t} = \beta_1 \color{#ff0002}{g_t^2}";
+        let tex = r"\color{#fe0001}{\hat m_t} = \beta_1 \color{#fe0002}{g_t^2}";
         let out = render_math_svg(tex, false, 20.0).expect("colored math");
         assert!(out.symbol_boxes.len() >= 2, "expected >= 2 symbol boxes, got {:?}", out.symbol_boxes);
     }

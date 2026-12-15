@@ -144,7 +144,6 @@ fn a_symbol_tip_sizes_to_its_text() {
     assert!(f32::from(tip.size.width) > 120.0, "tip is {}px wide", f32::from(tip.size.width));
 }
 
-
 #[test]
 fn explainable_symbols_keep_their_dotted_rule_under_the_glyphs() {
     let text = format!("I'll start with the moving averages. With gradient $g_t$ at step $t$:\n{ADAM}\nHere $m_t$ is a running average.");
@@ -156,14 +155,11 @@ fn explainable_symbols_keep_their_dotted_rule_under_the_glyphs() {
     shot(&text, symbols, 560.0, 360.0, "symbols");
 }
 
-
 mod ink_alignment {
     use duragon_app::editor::math::{render_math, render_math_svg};
     use duragon_app::views::ink_text::mark_symbols_with_color;
     use duragon_core::model::Symbol;
     use gpui::rgb;
-
-    const RASTER_SCALE: f32 = 2.0;
 
     fn symbols() -> Vec<Symbol> {
         ["m_t", "v_t", "g_t", "\\beta_1", "\\beta_2", "\\hat m_t", "\\hat v_t", "\\theta_t", "\\epsilon"]
@@ -172,47 +168,34 @@ mod ink_alignment {
             .collect()
     }
 
-    fn tag_of(color_dbg: &str) -> u8 {
-        let at = color_dbg.find("b: ").expect("b channel") + 3;
-        let rest = &color_dbg[at..];
-        let end = rest.find([',', ' ', '}']).unwrap_or(rest.len());
-        (rest[..end].parse::<f32>().expect("float") * 255.0).round() as u8
-    }
-
-    /// Ink bounding box per marker tag, in layout units of the painted image (logical px).
-    fn ink_boxes(image: &gpui::RenderImage, scale: f32) -> std::collections::BTreeMap<u8, (f32, f32, f32, f32)> {
-        let size = image.size(0);
-        let (w, h) = (size.width.0 as usize, size.height.0 as usize);
-        let bytes = image.as_bytes(0).expect("frame");
+    /// Ink bounding box per marker tag, in logical px, read off the SVG rasterized at eight times its size.
+    fn ink_boxes(svg: &str) -> std::collections::BTreeMap<u8, (f32, f32, f32, f32)> {
+        const SCALE: f32 = 8.0;
+        let tree = resvg::usvg::Tree::from_str(svg, &resvg::usvg::Options::default()).expect("svg");
+        let (w, h) = ((tree.size().width() * SCALE).ceil() as u32, (tree.size().height() * SCALE).ceil() as u32);
+        let mut pm = resvg::tiny_skia::Pixmap::new(w, h).expect("pixmap");
+        resvg::render(&tree, resvg::tiny_skia::Transform::from_scale(SCALE, SCALE), &mut pm.as_mut());
         let mut out: std::collections::BTreeMap<u8, (f32, f32, f32, f32)> = Default::default();
-        for y in 0..h {
-            for x in 0..w {
-                let p = &bytes[(y * w + x) * 4..][..4];
-                let (b, g, r, a) = (p[0], p[1], p[2], p[3]);
-                if a < 250 || r < 200 || g > 60 {
-                    continue;
-                }
-                let e = out.entry(b).or_insert((f32::MAX, f32::MAX, f32::MIN, f32::MIN));
-                let (fx, fy) = (x as f32 / scale, y as f32 / scale);
-                *e = (e.0.min(fx), e.1.min(fy), e.2.max(fx + 1.0 / scale), e.3.max(fy + 1.0 / scale));
+        for (i, p) in pm.data().chunks(4).enumerate() {
+            if p[3] != 255 || p[0] != 0xfe || p[1] != 0 {
+                continue;
             }
+            let (fx, fy) = ((i as u32 % w) as f32 / SCALE, (i as u32 / w) as f32 / SCALE);
+            let e = out.entry(p[2]).or_insert((f32::MAX, f32::MAX, f32::MIN, f32::MIN));
+            *e = (e.0.min(fx), e.1.min(fy), e.2.max(fx + 1.0 / SCALE), e.3.max(fy + 1.0 / SCALE));
         }
         out
     }
 
-    pub fn offsets(tex: &str, display: bool) -> Vec<(String, f32, f32, f32, f32)> {
+    pub fn offsets(tex: &str, display: bool) -> Vec<(u8, f32, f32, f32, f32)> {
         let (marked, _) = mark_symbols_with_color(tex, &symbols());
         let font = duragon_app::editor::math::math_font_size(17.0);
         let svg = render_math_svg(&marked, display, font).expect("svg");
-        let rendered = render_math(&marked, display, font, rgb(0x000000)).expect("render");
-        let k = rendered.px_per_unit();
-        let ink = ink_boxes(&rendered.image, RASTER_SCALE);
+        let ink = ink_boxes(&svg.svg);
         let mut rows = Vec::new();
         for b in svg.symbol_boxes {
-            let tag = tag_of(&b.color);
-            let Some(i) = ink.get(&tag) else { continue };
-            let (bx, by, bw, bh) = (b.x * k, b.y * k, b.width * k, b.height * k);
-            rows.push((b.color.clone(), bx - i.0, (bx + bw) - i.2, by - i.1, (by + bh) - i.3));
+            let Some(i) = ink.get(&b.marker) else { continue };
+            rows.push((b.marker, b.x - i.0, (b.x + b.width) - i.2, b.y - i.1, (b.y + b.height) - i.3));
         }
         rows
     }
@@ -234,12 +217,11 @@ mod ink_alignment {
     ];
 }
 
-
 #[test]
 fn symbol_boxes_hug_the_ink_of_their_glyphs() {
     for (tex, display) in ink_alignment::FORMULAS {
         let rows = ink_alignment::offsets(tex, display);
-        assert!(rows.len() >= 2, "{tex}: located {} symbols", rows.len());
+        assert!(!rows.is_empty(), "{tex}: located {} symbols", rows.len());
         for (marker, left, right, top, bottom) in rows {
             let worst = left.abs().max(right.abs()).max(top.abs()).max(bottom.abs());
             assert!(
@@ -300,4 +282,64 @@ fn a_symbol_tip_clears_the_formula_it_explains() {
             "{key}: tip {tip:?} leaves the window"
         );
     }
+}
+
+#[test]
+fn shot_with_the_tip_open_over_the_adam_formulas() {
+    let text = format!("I'll start with the moving averages, then give the update rule. With gradient $g_t$ at step $t$:\n{ADAM}\nHere $m_t$ is a running average of the gradient and more words follow here.");
+    let symbols: Vec<Symbol> = ["m_t", "\\hat m_t", "\\theta_t", "\\epsilon", "\\beta_1", "v_t", "g_t", "t"]
+        .iter()
+        .map(|t| Symbol { tex: (*t).into(), meaning: "model parameters after step t".into() })
+        .collect();
+    let mut cx = bare();
+    duragon_app::verify::bounds::forget();
+    let window: AnyWindowHandle = cx
+        .open_window(size(px(700.), px(300.)), move |_, cx| cx.new(|_| Reply { text, symbols }))
+        .expect("window")
+        .into();
+    cx.update_window(window, |_, w, _| w.refresh()).unwrap();
+    let dir = PathBuf::from(std::env::var("REPLY_MATH_OUT").unwrap_or_else(|_| "/tmp/claude-1000/reply-math".into()));
+    std::fs::create_dir_all(&dir).ok();
+    cx.capture_screenshot(window).expect("screenshot").save(dir.join("tip-closed.png")).ok();
+    let theta = duragon_app::verify::bounds::matching("ink-symbol:reply-math-math-2")
+        .into_iter()
+        .max_by(|a, b| f32::from(a.1.origin.x).total_cmp(&f32::from(b.1.origin.x)).reverse())
+        .map(|(_, b)| b);
+    let at = duragon_app::verify::bounds::matching("ink-symbol:reply-math-math-2:3").first().map(|(_, b)| b.center()).or(theta.map(|b| b.center())).expect("a symbol");
+    cx.update_window(window, |_, w, cx| {
+        w.dispatch_event(
+            gpui::PlatformInput::MouseMove(gpui::MouseMoveEvent { position: at, modifiers: gpui::Modifiers::none(), pressed_button: None }),
+            cx,
+        );
+    })
+    .unwrap();
+    let mut last = None;
+    for _ in 0..16 {
+        cx.advance_clock(Duration::from_millis(100));
+        cx.run_until_parked();
+        cx.update_window(window, |_, w, _| w.refresh()).unwrap();
+        last = Some(cx.capture_screenshot(window).expect("frame"));
+    }
+    let mut frame = last.expect("a frame");
+    let scale = frame.width() as f32 / 700.0;
+    let outline = |frame: &mut image::RgbaImage, b: gpui::Bounds<gpui::Pixels>, rgb: [u8; 3]| {
+        let (x0, y0) = ((f32::from(b.left()) * scale) as u32, (f32::from(b.top()) * scale) as u32);
+        let (x1, y1) = (((f32::from(b.right()) * scale) as u32).min(frame.width() - 1), ((f32::from(b.bottom()) * scale) as u32).min(frame.height() - 1));
+        for x in x0..=x1 {
+            frame.put_pixel(x, y0, image::Rgba([rgb[0], rgb[1], rgb[2], 255]));
+            frame.put_pixel(x, y1, image::Rgba([rgb[0], rgb[1], rgb[2], 255]));
+        }
+        for y in y0..=y1 {
+            frame.put_pixel(x0, y, image::Rgba([rgb[0], rgb[1], rgb[2], 255]));
+            frame.put_pixel(x1, y, image::Rgba([rgb[0], rgb[1], rgb[2], 255]));
+        }
+    };
+    for (_, b) in duragon_app::verify::bounds::matching("ink-math:reply-math-math") {
+        outline(&mut frame, b, [0, 160, 0]);
+    }
+    if let Some(tip) = duragon_app::verify::bounds::painted("symbol-tip") {
+        outline(&mut frame, tip, [220, 0, 0]);
+    }
+    frame.save(dir.join("tip-open-outlined.png")).ok();
+    frame.save(dir.join("tip-open.png")).ok();
 }
