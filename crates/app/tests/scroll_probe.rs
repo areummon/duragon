@@ -16,7 +16,7 @@ struct ProbeResult {
 }
 
 fn run_scroll_probe(block_count: usize, max_steps: usize) -> ProbeResult {
-    let long = "word ".repeat(120);
+    let long = "WWMMWWMM ".repeat(70);
     let blocks = (0..block_count).map(|i| if i % 3 == 0 { p(&long) } else { p(&format!("short {i}")) }).collect();
     let mut h = launch_stage(doc("Probe", blocks), size(px(1280.), px(860.)), false);
     h.scroll_to(1e9);
