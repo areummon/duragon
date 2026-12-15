@@ -366,6 +366,67 @@ mod clicked {
         assert_eq!(h.snapshot().threads.open_id, None, "Esc folds the inline answer");
     }
 
+    fn open_inline_again(h: &mut Harness) {
+        h.cx.update_window(h.window, |_, window, cx| {
+            let th = Models::get(cx).session.read(cx).scope().unwrap().threads.clone();
+            th.update(cx, |t, cx| t.open_thread_in(Some(TID.into()), window, cx));
+        })
+        .expect("reopen thread");
+        for _ in 0..4 {
+            h.draw();
+        }
+        h.advance(Duration::from_millis(700));
+        h.draw();
+    }
+
+    fn message_count(h: &mut Harness) -> usize {
+        h.cx.update(|cx| {
+            let th = Models::get(cx).session.read(cx).scope().unwrap().threads.clone();
+            let n = th.read(cx).list.iter().find(|t| t.id == TID).map_or(0, |t| t.messages.len());
+            n
+        })
+    }
+
+    fn last_you_reply(h: &mut Harness) -> Option<String> {
+        h.cx.update(|cx| {
+            let th = Models::get(cx).session.read(cx).scope().unwrap().threads.clone();
+            let th = th.read(cx);
+            let t = th.list.iter().find(|t| t.id == TID)?;
+            t.messages.last().filter(|m| m.author == Author::You).map(|m| m.text.clone())
+        })
+    }
+
+    #[test]
+    fn escape_in_a_clicked_inline_answer_keeps_its_draft() {
+        let mut h = launch_answered(ThreadKind::Reply);
+        click_text(&mut h, "ink:inline-answer-ink-m1");
+        h.type_text("half a thought");
+        h.keys("escape");
+        settle_frames(&mut h);
+        assert_eq!(h.snapshot().threads.open_id, None, "Esc folds the inline answer");
+        open_inline_again(&mut h);
+        h.keys("enter");
+        settle_frames(&mut h);
+        assert_eq!(last_you_reply(&mut h).as_deref(), Some("half a thought"), "the draft comes back after Esc");
+    }
+
+    #[test]
+    fn a_sent_inline_reply_leaves_no_draft_behind() {
+        let mut h = launch_answered(ThreadKind::Reply);
+        click_text(&mut h, "ink:inline-answer-ink-m1");
+        h.type_text("sent already");
+        h.keys("enter");
+        settle_frames(&mut h);
+        assert_eq!(last_you_reply(&mut h).as_deref(), Some("sent already"));
+        h.keys("escape");
+        settle_frames(&mut h);
+        let sent = message_count(&mut h);
+        open_inline_again(&mut h);
+        h.keys("enter");
+        settle_frames(&mut h);
+        assert_eq!(message_count(&mut h), sent, "reopening does not resend the spent draft");
+    }
+
     #[test]
     fn escape_in_a_margin_card_keeps_its_draft() {
         let mut h = launch_answered(ThreadKind::Question);
