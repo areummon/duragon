@@ -22,6 +22,14 @@ use crate::verify::test_id::{TestId, TestIdExt};
 const NEAR_EDGE_PX: f32 = 32.0;
 const EDGE_REST_MS: u64 = 120;
 const DRAG_THRESHOLD_PX: f32 = 4.0;
+const ROW_FOLD_MS: u64 = 200;
+
+/// A note row that left the library and is folding away. `index` is its place among the surviving notes of its container.
+struct Leaving {
+    note: NoteMeta,
+    index: usize,
+    since: std::time::Instant,
+}
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum NoteMenuView {
@@ -137,6 +145,8 @@ pub struct Sidebar {
     edge_timer: Option<Task<()>>,
     boxes: Rc<RefCell<LayoutBoxes>>,
     list_scroll: ScrollHandle,
+    seen: Vec<NoteMeta>,
+    leaving: Vec<Leaving>,
 }
 
 impl Sidebar {
@@ -163,6 +173,8 @@ impl Sidebar {
             edge_timer: None,
             boxes: Rc::new(RefCell::new(LayoutBoxes::default())),
             list_scroll: ScrollHandle::new(),
+            seen: Vec::new(),
+            leaving: Vec::new(),
         }
     }
 
@@ -546,15 +558,39 @@ impl Sidebar {
         row
     }
 
+    /// Notes that left since the last frame fold away over `ROW_FOLD_MS`; inserts stay instant.
+    fn track_departures(&mut self, notes: &[NoteMeta], now: std::time::Instant, reduced: bool) {
+        if !reduced {
+            for (i, old) in self.seen.iter().enumerate() {
+                if notes.iter().any(|n| n.id == old.id) || self.leaving.iter().any(|l| l.note.id == old.id) {
+                    continue;
+                }
+                let index = self.seen[..i].iter().filter(|n| n.folder_id == old.folder_id && notes.iter().any(|m| m.id == n.id)).count();
+                self.leaving.push(Leaving { note: old.clone(), index, since: now });
+            }
+        }
+        let fold = Duration::from_millis(ROW_FOLD_MS);
+        self.leaving.retain(|l| !reduced && now.saturating_duration_since(l.since) < fold);
+        self.seen = notes.to_vec();
+    }
+
+    fn with_leaving(&self, folder_id: Option<&str>, mut notes: Vec<NoteMeta>) -> Vec<NoteMeta> {
+        for l in self.leaving.iter().filter(|l| l.note.folder_id.as_deref() == folder_id) {
+            notes.insert(l.index.min(notes.len()), l.note.clone());
+        }
+        notes
+    }
+
     fn render_note_row(&self, note: &NoteMeta, t: &Theme, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let dragging = self.drag.is_some();
         let lifted = self.drag.as_ref().is_some_and(|d| d.item.kind == DragKind::Note && d.item.id == note.id);
+        let present = !self.leaving.iter().any(|l| l.note.id == note.id);
         let is_current = Models::get(cx).session.read(cx).open_note_id() == Some(note.id.as_str());
         let menu_open = self.note_menu.as_ref().is_some_and(|m| m.id == note.id);
         let row_tid = TestId::SidebarRow(note.id.clone());
         let row_id = row_tid.element_id();
         let (hovered, on_hover) = ui::hover(&row_id, window, cx);
-        let show_wash = is_current || (hovered && !dragging);
+        let wash = ui::color((row_id.clone(), "wash"), if hovered && !dragging { t.c.riddle_wash } else { crate::theme::with_alpha(t.c.riddle_wash, 0.0) }, tokens::UI_FAST, window, cx);
         let row_fg = if is_current { t.c.ink } else { t.c.graphite };
 
         let title = if note.title.is_empty() { "Untitled".to_string() } else { note.title.clone() };
@@ -609,7 +645,7 @@ impl Sidebar {
             cx,
         )
         .opacity;
-        let more_fg = if more_hover { t.c.ink } else { t.c.faint };
+        let more_fg = ui::color((more_id.clone(), "fg"), if more_hover { t.c.ink } else { t.c.faint }, tokens::UI_FAST, window, cx);
         let boxes = self.boxes.clone();
         let note_id_box = note.id.clone();
         let note_id_click = note.id.clone();
@@ -662,14 +698,19 @@ impl Sidebar {
                 .size_full(),
             )
             .child(open_btn);
-        if show_wash {
-            row = row.bg(t.c.riddle_wash);
-        }
+        row = row.bg(if is_current { t.c.riddle_wash } else { wash });
         if lifted {
             row = row.opacity(0.4);
         }
         row = row.child(more_btn);
-        row.into_any_element()
+        let fold = transition_visual(
+            SharedString::from(format!("sidebar-row-fold-{}", note.id)),
+            Visual::SHOWN.with_reveal(if present { 1.0 } else { 0.0 }).with_opacity(if present { 1.0 } else { 0.0 }),
+            crate::motion::Motion::new(ROW_FOLD_MS as u32, crate::motion::Ease::QuintOut),
+            window,
+            cx,
+        );
+        row.visual(SharedString::from(format!("sidebar-row-vis-{}", note.id)), fold)
     }
 
     fn render_folder_tree(
@@ -722,8 +763,8 @@ impl Sidebar {
 
         if is_drop {
             row = row.bg(t.c.riddle_wash).border_1().border_color(t.c.riddle_line);
-        } else if hovered && !dragging {
-            row = row.bg(t.c.riddle_wash);
+        } else {
+            row = row.bg(ui::color((id.clone(), "wash"), if hovered && !dragging { t.c.riddle_wash } else { crate::theme::with_alpha(t.c.riddle_wash, 0.0) }, tokens::UI_FAST, window, cx));
         }
         if lifted {
             row = row.opacity(0.4);
@@ -796,7 +837,7 @@ impl Sidebar {
                 cx,
             )
             .opacity;
-            let more_fg = if more_hover { t.c.ink } else { t.c.faint };
+            let more_fg = ui::color((more_id.clone(), "fg"), if more_hover { t.c.ink } else { t.c.faint }, tokens::UI_FAST, window, cx);
             let boxes_more = self.boxes.clone();
             let fid_more_box = folder.id.clone();
             let fid_more_click = folder.id.clone();
@@ -1327,7 +1368,14 @@ impl Render for Sidebar {
         }
 
         // Drawer panel (only mounted while visible, matching CSS `visibility: hidden` after 380ms).
+        if drawer_v.opacity <= 0.001 {
+            self.seen.clear();
+            self.leaving.clear();
+        }
         if drawer_v.opacity > 0.001 {
+            let now = cx.background_executor().now();
+            let all_notes = models.library.read(cx).notes.clone();
+            self.track_departures(&all_notes, now, t.reduced_motion);
             let (total_notes, shown_notes, root_folders, folders_by_parent, notes_by_folder) = {
                 let lib = models.library.read(cx);
                 let total_notes = lib.notes.len();
@@ -1355,6 +1403,13 @@ impl Render for Sidebar {
                         }
                     }
                 }
+                let shown_notes = self.with_leaving(None, shown_notes);
+                for l in &self.leaving {
+                    if let Some(fid) = &l.note.folder_id {
+                        notes_by_folder.entry(fid.clone()).or_default();
+                    }
+                }
+                let notes_by_folder: HashMap<String, Vec<NoteMeta>> = notes_by_folder.into_iter().map(|(fid, v)| (fid.clone(), self.with_leaving(Some(&fid), v))).collect();
                 (total_notes, shown_notes, root_folders, folders_by_parent, notes_by_folder)
             };
             let find_kbd = SharedString::from(models.keymap.read(cx).label_for(AppAction::FindNote));

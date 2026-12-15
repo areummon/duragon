@@ -138,7 +138,7 @@ pub enum MenuEntry {
 }
 
 /// A menu row (spec 4.7, `ui.css:15-29`): min-height 32, padding 6 10, radius 7, gap 10. Hover or keyboard focus
-/// fills `shelf` over 100ms `ease-ui`. A selected choice is marked with a right-aligned check icon (no fill).
+/// fills `shelf`: hover over 100ms `ease-ui`, keyboard focus at once. A selected choice is marked with a right-aligned check icon (no fill).
 /// Svelte's `.menu-item` has no `:active` press scale.
 pub fn menu_item(
     id: impl Into<ElementId>,
@@ -152,7 +152,8 @@ pub fn menu_item(
     let id: ElementId = id.into();
     let t = theme_of(cx);
     let (hovered, on_hover) = hover(&id, window, cx);
-    let bg = color((id.clone(), "bg"), if hovered || focused { t.c.shelf } else { crate::theme::with_alpha(t.c.shelf, 0.0) }, tokens::UI_FAST, window, cx);
+    let wash = color((id.clone(), "bg"), if hovered { t.c.shelf } else { crate::theme::with_alpha(t.c.shelf, 0.0) }, tokens::UI_FAST, window, cx);
+    let bg = if focused { t.c.shelf } else { wash };
     let mut row = div()
         .id(id)
         .flex()
@@ -209,11 +210,12 @@ pub fn tooltip(id: impl Into<ElementId>, shown: bool, text: impl Into<SharedStri
 
 /// A modal (spec 4.7, `Modal.svelte`): `veil` scrim (padding 24) fades in 200ms; the card is `paper` + `lift`
 /// (no extra 1px border, no default card padding — callers own their interior padding), radius 14, 14px/1.4,
-/// with a `CloseButton` at top 18 / right 18. Pops in from 0.98 over 200ms and out in 140ms.
+/// with a `CloseButton` at top 18 / right 18. `scrim_radius` rounds the scrim to the box it sits in. Pops in from 0.98 over 200ms and out in 140ms.
 pub fn dialog(
     id: impl Into<ElementId>,
     open: bool,
     on_close: Option<ClickHandler>,
+    scrim_radius: Pixels,
     content: impl IntoElement,
     window: &mut Window,
     cx: &mut App,
@@ -235,6 +237,7 @@ pub fn dialog(
             .absolute()
             .inset_0()
             .bg(t.c.veil)
+            .rounded(scrim_radius)
             .opacity(scrim.opacity)
             .on_scroll(|_, _, cx| cx.stop_propagation()),
     );
@@ -320,6 +323,12 @@ pub fn toast_with_action(
     let t = theme_of(cx);
     let v = presence((id.clone(), "presence"), shown, Enter::Rise { y: 6.0, scale: 1.0, ms: 200 }, window, cx)?;
     let mut body = card(&t)
+        .id((id.clone(), "hover"))
+        .on_hover(|hovered, _, cx| {
+            if let Some(models) = cx.try_global::<crate::state::Models>().cloned() {
+                models.toasts.update(cx, |t, cx| t.set_hovered(*hovered, cx));
+            }
+        })
         .border(t.size.border_thickness)
         .flex()
         .items_center()
@@ -461,9 +470,9 @@ mod tests {
         rig.open.set(false);
         let (live, opacity) = rig.frame();
         assert!(live && opacity == Some(1.0), "the exit starts from fully shown: {live} {opacity:?}");
-        let (live, opacity) = rig.at(90);
+        let (live, opacity) = rig.at(70);
         assert!(live && close_to(opacity.expect("still mounted"), 1.0 - quint(0.5)), "half way out: {opacity:?}");
-        assert_eq!(rig.at(90), (false, None), "gone when the 180ms exit ends");
+        assert_eq!(rig.at(70), (false, None), "gone when the 140ms exit ends");
     }
 
     fn close_to(a: f32, b: f32) -> bool {

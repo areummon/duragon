@@ -98,7 +98,6 @@ fn track(id: ElementId, on: bool, [w, h, knob, inset, travel]: [f32; 5], small: 
     let t = theme_of(cx);
     let on_track = if small { t.c.graphite } else { t.c.ink };
     let bg = color((id.clone(), "track"), if on { on_track } else { t.c.rule }, tokens::TRACK, window, cx);
-    let knob_bg = color((id.clone(), "knob-colour"), if on { t.c.paper } else { t.c.faint }, tokens::TRACK, window, cx);
     let x = transition_visual((id.clone(), "knob"), Visual::SHOWN.with_offset(if on { travel } else { 0. }, 0.), tokens::KNOB, window, cx).offset.x;
     div()
         .id(id)
@@ -109,7 +108,7 @@ fn track(id: ElementId, on: bool, [w, h, knob, inset, travel]: [f32; 5], small: 
         .rounded_full()
         .bg(bg)
         .cursor(cursors::hand())
-        .child(div().absolute().top(px(inset)).left(px(inset) + x).size(px(knob)).rounded_full().bg(knob_bg))
+        .child(div().absolute().top(px(inset)).left(px(inset) + x).size(px(knob)).rounded_full().bg(t.c.paper))
 }
 
 /// The speaking-speed slider: a 4px track, an `ink` fill and a 16px knob. `value` is 0..=1 along the track.

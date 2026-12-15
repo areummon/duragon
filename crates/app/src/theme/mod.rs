@@ -231,7 +231,7 @@ impl Theme {
         let shadow = if dark {
             Shadows {
                 lift: vec![
-                    ShadowSpec { color: WHITE_A18, x: 0.0, y: 0.0, blur: 0.0, spread: 1.0 },
+                    ShadowSpec { color: WHITE_A38, x: 0.0, y: 0.0, blur: 0.0, spread: 1.0 },
                     ShadowSpec { color: BLACK_A153, x: 0.0, y: 8.0, blur: 20.0, spread: -8.0 },
                 ],
                 drag_ghost: drag_ghost(c.rule),
@@ -479,9 +479,9 @@ mod tests {
             assert_eq!(to_hex(f(&l)), light, "{name} light");
             assert_eq!(to_hex(f(&d)), dark, "{name} dark");
         };
-        exact("close hover border", &|t| t.mix.close_hover_border, "#adaaa4", "#656b71");
-        exact("find focus border", &|t| t.mix.find_focus_border, "#a8a6a0", "#686e74");
-        exact("job border strong", &|t| t.mix.job_border_strong, "#a09e98", "#6f747a");
+        exact("close hover border", &|t| t.mix.close_hover_border, "#adaaa4", "#6a6a69");
+        exact("find focus border", &|t| t.mix.find_focus_border, "#a8a6a0", "#6e6d6c");
+        exact("job border strong", &|t| t.mix.job_border_strong, "#a09e98", "#747371");
         exact("history bubble", &|t| t.mix.history_bubble, "#242424", "#cbc9c3");
 
         let near = |name: &str, f: &dyn Fn(&Theme) -> Rgba, light: &str, dark: &str| {
@@ -497,7 +497,7 @@ mod tests {
         near("quote highlight end", &|t| t.mix.quote_highlight_end, "#ebebeb", "#282827");
         near("resolved anchor active", &|t| t.mix.resolved_anchor_active, "#f2f2f2", "#212121");
         near("bulb highlight", &|t| t.mix.bulb_highlight, "#f2dcb0", "#644f29");
-        near("icon hover", &|t| t.mix.icon_hover, "#eceae6", "#2e3237");
+        near("icon hover", &|t| t.mix.icon_hover, "#eceae6", "#313131");
         near("riddle wash", &|t| t.c.riddle_wash, "#f1f1f1", "#272727");
     }
 
@@ -506,12 +506,12 @@ mod tests {
         let (l, d) = (resolve(false), resolve(true));
         for (name, role, light, dark) in [
             ("paper", (&l.c.paper, &d.c.paper), "#ffffff", "#171717"),
-            ("shelf", (&l.c.shelf, &d.c.shelf), "#f7f7f5", "#1f2226"),
-            ("code", (&l.c.code, &d.c.code), "#f7f7f5", "#24292e"),
+            ("shelf", (&l.c.shelf, &d.c.shelf), "#f7f7f5", "#222222"),
+            ("code", (&l.c.code, &d.c.code), "#f7f7f5", "#292929"),
             ("ink", (&l.c.ink, &d.c.ink), "#000000", "#e8e6df"),
             ("graphite", (&l.c.graphite, &d.c.graphite), "#3a3a38", "#b5b3ac"),
             ("faint", (&l.c.faint, &d.c.faint), "#6b6a66", "#86847d"),
-            ("rule", (&l.c.rule, &d.c.rule), "#d8d5cd", "#444c56"),
+            ("rule", (&l.c.rule, &d.c.rule), "#d8d5cd", "#4b4b4b"),
             ("riddle", (&l.c.riddle, &d.c.riddle), "#000000", "#e8e6df"),
             ("bulb", (&l.c.bulb, &d.c.bulb), "#d99a1e", "#f2b84b"),
             ("code-keyword", (&l.c.syntax.keyword, &d.c.syntax.keyword), "#8a3a5e", "#e0a2c0"),
