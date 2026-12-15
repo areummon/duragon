@@ -42,6 +42,10 @@ jobs:
             platform: macos
             target: aarch64-apple-darwin
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 40
+    env:
+      # One set of dev artifacts shared by tests and the binary build, with a smaller cache.
+      CARGO_PROFILE_DEV_DEBUG: 0
     steps:
       - uses: actions/checkout@v7
 
@@ -51,9 +55,13 @@ jobs:
           targets: ${{ matrix.target }}
 
       - uses: Swatinem/rust-cache@v2
+        with:
+          cache-on-failure: true
+          shared-key: ${{ matrix.platform }}
       - run: cargo clippy --workspace --all-targets --features duragon-app/test-support -- -D warnings
       # Headless UI tests render offscreen: gpui_platform::current_headless_renderer returns Ok(None) on Windows and
       # a Metal renderer on macOS (no pixel baselines for a VM GPU), so only the render-free crates run here.
       - run: cargo test -p duragon-core -p duragon-editor -p duragon-voice
-      - name: Build release binary
-        run: cargo build --release -p duragon-app --bin duragon
+      # Dev profile reuses the test step's dependency artifacts; this proves the app binary compiles and links.
+      - name: Build app binary
+        run: cargo build -p duragon-app --bin duragon
