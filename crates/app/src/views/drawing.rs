@@ -1281,16 +1281,8 @@ impl Render for DrawingDialog {
             let header = div()
                 .flex()
                 .items_center()
-                .justify_between()
+                .justify_end()
                 .mb(r(18.))
-                .child(
-                    div()
-                        .font_family(t.font.voice)
-                        .text_size(r(18.))
-                        .font_weight(FontWeight::NORMAL)
-                        .text_color(t.c.riddle)
-                        .child("The drawing, larger"),
-                )
                 .child(close_btn);
 
             let drawing_el = render_drawing_card(
