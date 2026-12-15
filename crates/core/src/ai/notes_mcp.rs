@@ -153,6 +153,20 @@ pub fn parse_cli_args(args: &[String]) -> Option<McpCliArgs> {
     })
 }
 
+/// Runs `duragon --notes-mcp` over the process's stdin and stdout until stdin ends.
+pub fn serve_cli(args: &McpCliArgs) -> Result<()> {
+    let db_path = std::path::Path::new(&args.db);
+    let db = Db::open_read_only(db_path)?;
+    let search_client = if args.web {
+        let pinned = db.get_settings().ok().and_then(|s| s.web_search_engine);
+        let creds = db_path.parent().map(|dir| CredentialsStore::new(dir.join("credentials.json")));
+        SearchClient::resolve(pinned, creds.as_ref())
+    } else {
+        None
+    };
+    serve_with_web(&db, &args.exclude, args.notes, search_client, std::io::stdin().lock(), std::io::stdout().lock())
+}
+
 /// Serves newline-delimited JSON-RPC 2.0 until `input` ends.
 pub fn serve(db: &Db, exclude: &str, input: impl BufRead, output: impl Write) -> Result<()> {
     serve_sync(db, exclude, true, input, output)
@@ -197,7 +211,7 @@ pub async fn serve_with_web_async(
             Err(e) => Some(error(Value::Null, -32700, &format!("parse error: {e}"))),
         };
         if let Some(reply) = reply {
-            writeln!(output, "{reply}")?;
+            writeln!(output, "{}", sorted(reply))?;
             output.flush()?;
         }
     }
@@ -221,7 +235,7 @@ fn serve_sync(
             Err(e) => Some(error(Value::Null, -32700, &format!("parse error: {e}"))),
         };
         if let Some(reply) = reply {
-            writeln!(output, "{reply}")?;
+            writeln!(output, "{}", sorted(reply))?;
             output.flush()?;
         }
     }
@@ -363,4 +377,18 @@ pub(crate) fn read(db: &Db, exclude: &str, id: &str) -> Result<String, String> {
         text.push_str("\n\n[truncated: the note continues]");
     }
     Ok(format!("Title: {}\n\n{text}", mask(untitled(&title))))
+}
+
+/// The value with its object keys in sorted order, whichever order `serde_json` keeps them in, so the server's bytes
+/// do not depend on which features other crates in the build turn on.
+fn sorted(v: Value) -> Value {
+    match v {
+        Value::Object(map) => {
+            let mut entries: Vec<_> = map.into_iter().collect();
+            entries.sort_by(|a, b| a.0.cmp(&b.0));
+            Value::Object(entries.into_iter().map(|(k, v)| (k, sorted(v))).collect())
+        }
+        Value::Array(items) => Value::Array(items.into_iter().map(sorted).collect()),
+        other => other,
+    }
 }

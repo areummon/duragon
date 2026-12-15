@@ -1,0 +1,181 @@
+{
+ "name": "emoji-delete-forward",
+ "divergent": null,
+ "doc": {
+  "type": "doc",
+  "content": [
+   {
+    "type": "title",
+    "content": [
+     {
+      "type": "text",
+      "text": "Ttl"
+     }
+    ]
+   },
+   {
+    "type": "paragraph",
+    "content": [
+     {
+      "type": "text",
+      "text": "日本語のテキスト"
+     }
+    ]
+   },
+   {
+    "type": "paragraph",
+    "content": [
+     {
+      "type": "text",
+      "text": "a😀b👍🏽c é"
+     }
+    ]
+   },
+   {
+    "type": "paragraph",
+    "content": [
+     {
+      "type": "text",
+      "text": "end"
+     }
+    ]
+   },
+   {
+    "type": "paragraph"
+   }
+  ]
+ },
+ "steps": [
+  {
+   "op": "select",
+   "at": [
+    2,
+    1
+   ],
+   "time": 1017200
+  },
+  {
+   "op": "key",
+   "key": "Delete",
+   "time": 1017250
+  }
+ ],
+ "expect": [
+  {
+   "applied": true,
+   "note": "",
+   "doc": {
+    "type": "doc",
+    "content": [
+     {
+      "type": "title",
+      "content": [
+       {
+        "type": "text",
+        "text": "Ttl"
+       }
+      ]
+     },
+     {
+      "type": "paragraph",
+      "content": [
+       {
+        "type": "text",
+        "text": "日本語のテキスト"
+       }
+      ]
+     },
+     {
+      "type": "paragraph",
+      "content": [
+       {
+        "type": "text",
+        "text": "a😀b👍🏽c é"
+       }
+      ]
+     },
+     {
+      "type": "paragraph",
+      "content": [
+       {
+        "type": "text",
+        "text": "end"
+       }
+      ]
+     },
+     {
+      "type": "paragraph"
+     }
+    ]
+   },
+   "selection": [
+    [
+     2,
+     1
+    ],
+    [
+     2,
+     1
+    ]
+   ]
+  },
+  {
+   "applied": true,
+   "note": "native",
+   "doc": {
+    "type": "doc",
+    "content": [
+     {
+      "type": "title",
+      "content": [
+       {
+        "type": "text",
+        "text": "Ttl"
+       }
+      ]
+     },
+     {
+      "type": "paragraph",
+      "content": [
+       {
+        "type": "text",
+        "text": "日本語のテキスト"
+       }
+      ]
+     },
+     {
+      "type": "paragraph",
+      "content": [
+       {
+        "type": "text",
+        "text": "ab👍🏽c é"
+       }
+      ]
+     },
+     {
+      "type": "paragraph",
+      "content": [
+       {
+        "type": "text",
+        "text": "end"
+       }
+      ]
+     },
+     {
+      "type": "paragraph"
+     }
+    ]
+   },
+   "selection": [
+    [
+     2,
+     1
+    ],
+    [
+     2,
+     1
+    ]
+   ]
+  }
+ ]
+}

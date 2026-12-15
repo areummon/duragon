@@ -1,0 +1,198 @@
+{
+ "name": "emoji-italic-surrogates",
+ "divergent": null,
+ "doc": {
+  "type": "doc",
+  "content": [
+   {
+    "type": "title",
+    "content": [
+     {
+      "type": "text",
+      "text": "Ttl"
+     }
+    ]
+   },
+   {
+    "type": "paragraph",
+    "content": [
+     {
+      "type": "text",
+      "text": "日本語のテキスト"
+     }
+    ]
+   },
+   {
+    "type": "paragraph",
+    "content": [
+     {
+      "type": "text",
+      "text": "a😀b👍🏽c é"
+     }
+    ]
+   },
+   {
+    "type": "paragraph",
+    "content": [
+     {
+      "type": "text",
+      "text": "end"
+     }
+    ]
+   },
+   {
+    "type": "paragraph"
+   }
+  ]
+ },
+ "steps": [
+  {
+   "op": "select",
+   "at": [
+    2,
+    1
+   ],
+   "to": [
+    2,
+    9
+   ],
+   "time": 1017000
+  },
+  {
+   "op": "toggleMark",
+   "mark": "italic",
+   "time": 1017050
+  }
+ ],
+ "expect": [
+  {
+   "applied": true,
+   "note": "",
+   "doc": {
+    "type": "doc",
+    "content": [
+     {
+      "type": "title",
+      "content": [
+       {
+        "type": "text",
+        "text": "Ttl"
+       }
+      ]
+     },
+     {
+      "type": "paragraph",
+      "content": [
+       {
+        "type": "text",
+        "text": "日本語のテキスト"
+       }
+      ]
+     },
+     {
+      "type": "paragraph",
+      "content": [
+       {
+        "type": "text",
+        "text": "a😀b👍🏽c é"
+       }
+      ]
+     },
+     {
+      "type": "paragraph",
+      "content": [
+       {
+        "type": "text",
+        "text": "end"
+       }
+      ]
+     },
+     {
+      "type": "paragraph"
+     }
+    ]
+   },
+   "selection": [
+    [
+     2,
+     1
+    ],
+    [
+     2,
+     9
+    ]
+   ]
+  },
+  {
+   "applied": true,
+   "note": "",
+   "doc": {
+    "type": "doc",
+    "content": [
+     {
+      "type": "title",
+      "content": [
+       {
+        "type": "text",
+        "text": "Ttl"
+       }
+      ]
+     },
+     {
+      "type": "paragraph",
+      "content": [
+       {
+        "type": "text",
+        "text": "日本語のテキスト"
+       }
+      ]
+     },
+     {
+      "type": "paragraph",
+      "content": [
+       {
+        "type": "text",
+        "text": "a"
+       },
+       {
+        "type": "text",
+        "marks": [
+         {
+          "type": "italic"
+         }
+        ],
+        "text": "😀b👍🏽c"
+       },
+       {
+        "type": "text",
+        "text": " é"
+       }
+      ]
+     },
+     {
+      "type": "paragraph",
+      "content": [
+       {
+        "type": "text",
+        "text": "end"
+       }
+      ]
+     },
+     {
+      "type": "paragraph"
+     }
+    ]
+   },
+   "selection": [
+    [
+     2,
+     1
+    ],
+    [
+     2,
+     9
+    ]
+   ]
+  }
+ ]
+}

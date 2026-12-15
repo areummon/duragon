@@ -6,7 +6,7 @@ use common::fixture;
 use duragon_core::ai::notes_mcp::NotesSearch;
 use duragon_core::ai::search::SearchClient;
 use duragon_core::ai::{notes_mcp, run_ai, AiRequest, WebAccess};
-use duragon_core::credentials::{self, CredentialsStore};
+use duragon_core::credentials;
 use duragon_core::db::Db;
 use duragon_core::model::*;
 use serde_json::{json, Value};
@@ -210,9 +210,7 @@ async fn malformed_provider_base_urls_are_rejected_at_save_and_call() {
         "file:///etc/passwd",
     ];
 
-    let dir = tempfile::tempdir().unwrap();
     let db = Db::open_in_memory().unwrap();
-    let store = CredentialsStore::new(dir.path().join("credentials.json"));
 
     for bad in bad_urls {
         for kind in [ProviderKind::OpenAi, ProviderKind::Ollama] {
@@ -228,8 +226,9 @@ async fn malformed_provider_base_urls_are_rejected_at_save_and_call() {
                 models: vec![],
                 builtin: false,
             });
-            let err = credentials::save_settings(&db, &store, &settings, |_| true)
-                .expect_err(&format!("save_settings should reject {bad} for {kind:?}"));
+            let err = credentials::plan_save(&db, settings.clone())
+                .err()
+                .unwrap_or_else(|| panic!("save_settings should reject {bad} for {kind:?}"));
             assert!(err.to_string().contains("Custom Bad"), "{err}");
 
             let mut req = request(kind);

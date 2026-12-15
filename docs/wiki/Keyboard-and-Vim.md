@@ -1,6 +1,6 @@
 # Keyboard & Vim Mode
 
-All app shortcuts can be viewed and rebound in **Customize → Keyboard**. Custom bindings are persisted in `localStorage` (`duragon:keymap`).
+All app shortcuts can be viewed and rebound in **Customize → Keyboard**. Custom bindings are saved in `keymap.json` next to `duragon.db`.
 
 ## Default Shortcuts
 

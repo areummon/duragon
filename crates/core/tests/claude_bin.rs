@@ -19,5 +19,5 @@ async fn the_environment_outranks_the_providers_command() {
     let note = db.create_note(Some("Plants")).unwrap();
     let cap = Arc::new(Capture::default());
     Ai::new(db, cap.clone()).read(&note.meta.id, "The cell divides.", 0).await.unwrap();
-    assert!(cap.names().contains(&"ai:thread".to_string()), "{:?}", cap.all());
+    assert!(cap.all().iter().any(|e| matches!(e, duragon_core::events::CoreEvent::Thread(_))), "{:?}", cap.all());
 }

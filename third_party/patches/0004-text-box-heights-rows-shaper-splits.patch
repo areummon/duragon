@@ -1,0 +1,249 @@
+diff -ruN b/gpui-pre/src/elements/text.rs c/gpui-pre/src/elements/text.rs
+--- b/gpui-pre/src/elements/text.rs	2026-12-01 23:36:38.829493743 -0600
++++ c/gpui-pre/src/elements/text.rs	2026-12-01 23:37:49.452165904 -0600
+@@ -834,9 +834,11 @@
+     ) -> TextMeasure {
+         let text_style = window.text_style();
+         let font_size = text_style.font_size.to_pixels(window.rem_size());
+-        let line_height = text_style
+-            .line_height
+-            .to_pixels(font_size.into(), window.rem_size());
++        let line_height = crate::style::floor_to_layout_unit(
++            text_style
++                .line_height
++                .to_pixels(font_size.into(), window.rem_size()),
++        );
+ 
+         let runs = if let Some(runs) = runs {
+             runs
+diff -ruN b/gpui-pre/src/style.rs c/gpui-pre/src/style.rs
+--- b/gpui-pre/src/style.rs	2026-12-01 23:36:38.838335089 -0600
++++ c/gpui-pre/src/style.rs	2026-12-01 23:37:49.428164983 -0600
+@@ -556,9 +556,10 @@
+         }
+     }
+ 
+-    /// Returns the line height in pixels. It is not rounded: a line height of 1.35 at 16px is 21.6px.
++    /// Returns the line height in pixels, floored to 1/64px as WebKit's LayoutUnit does: a line
++    /// height of 1.35 at 16px is 21.59375px, not 21.6px.
+     pub fn line_height_in_pixels(&self, rem_size: Pixels) -> Pixels {
+-        self.line_height.to_pixels(self.font_size, rem_size)
++        floor_to_layout_unit(self.line_height.to_pixels(self.font_size, rem_size))
+     }
+ 
+     /// Returns the letter spacing in pixels.
+@@ -1539,3 +1540,8 @@
+         );
+     }
+ }
++
++/// Floors a length to 1/64px, the unit of WebKit's `LayoutUnit`.
++pub(crate) fn floor_to_layout_unit(length: Pixels) -> Pixels {
++    Pixels((length.0 * 64.0).floor() / 64.0)
++}
+diff -ruN b/gpui-pre/src/taffy.rs c/gpui-pre/src/taffy.rs
+--- b/gpui-pre/src/taffy.rs	2026-12-01 23:36:38.838933008 -0600
++++ c/gpui-pre/src/taffy.rs	2026-12-01 23:37:49.245157962 -0600
+@@ -2,7 +2,7 @@
+     AbsoluteLength, App, Bounds, DefiniteLength, Edges, GridTemplate, Length, PathHash, Pixels,
+     Point, Size, Style, Window, size,
+     util::{
+-        ceil_to_device_pixel, round_half_toward_zero, round_stroke_to_device_pixel,
++        round_half_toward_zero, round_stroke_to_device_pixel,
+         round_to_device_pixel,
+     },
+ };
+@@ -553,7 +553,7 @@
+                                 window,
+                                 cx,
+                             );
+-                            snap_measured_size_to_device_pixels(measured_size, scale_factor).into()
++                            measured_size_in_device_pixels(measured_size, scale_factor).into()
+                         },
+                     )
+                 },
+@@ -737,8 +737,8 @@
+     }
+ }
+ 
+-fn snap_measured_size_to_device_pixels(size: Size<Pixels>, scale_factor: f32) -> Size<f32> {
+-    size.map(|d| ceil_to_device_pixel(d.0.max(0.0), scale_factor))
++fn measured_size_in_device_pixels(size: Size<Pixels>, scale_factor: f32) -> Size<f32> {
++    size.map(|d| d.0.max(0.0) * scale_factor)
+ }
+ 
+ fn border_widths_to_taffy(
+diff -ruN b/gpui-pre/src/text_system/line_layout.rs c/gpui-pre/src/text_system/line_layout.rs
+--- b/gpui-pre/src/text_system/line_layout.rs	2026-12-01 23:36:38.839919938 -0600
++++ c/gpui-pre/src/text_system/line_layout.rs	2026-12-01 23:47:04.559436662 -0600
+@@ -390,13 +390,27 @@
+         self._index_for_position(position, line_height, true)
+     }
+ 
++    /// The wrapped row that contains `y`, a distance from the top of this layout.
++    ///
++    /// A row starts at `row as f32 * line_height`. With a fractional line height the quotient
++    /// of that product by `line_height` can land just below `row`, so a plain division truncates
++    /// a row start to the previous row. This takes the last row whose start is at most `y`.
++    pub fn row_for_y(y: Pixels, line_height: Pixels) -> usize {
++        let row = (y / line_height) as usize;
++        if (row + 1) as f32 * line_height.0 <= y.0 {
++            row + 1
++        } else {
++            row
++        }
++    }
++
+     fn _index_for_position(
+         &self,
+         position: Point<Pixels>,
+         line_height: Pixels,
+         closest: bool,
+     ) -> Result<usize, usize> {
+-        let wrapped_line_ix = (position.y / line_height) as usize;
++        let wrapped_line_ix = Self::row_for_y(position.y, line_height);
+ 
+         let wrapped_line_start_index;
+         let wrapped_line_start_x;
+@@ -955,6 +969,21 @@
+     use crate::{GlyphId, NoopTextSystem, TextRun, TextSystem, WindowTextSystem, font};
+ 
+     #[test]
++    fn row_for_y_returns_the_row_whose_start_is_y() {
++        for line_height in [21.6f32, 28.8, 21.59375, 28.796875, 22.0, 29.0, 1.0 / 3.0] {
++            for row in 0..200usize {
++                let start = row as f32 * line_height;
++                assert_eq!(
++                    WrappedLineLayout::row_for_y(px(start), px(line_height)),
++                    row,
++                    "row start of row {row} at line height {line_height}"
++                );
++            }
++        }
++        assert_eq!(WrappedLineLayout::row_for_y(px(-3.0), px(21.6)), 0);
++        assert_eq!(WrappedLineLayout::row_for_y(px(21.5), px(21.6)), 0);
++    }
++    #[test]
+     fn shape_line_shares_its_text_with_the_layout_cache() {
+         let text_system =
+             WindowTextSystem::new(Arc::new(TextSystem::new(Arc::new(NoopTextSystem::new()))));
+diff -ruN b/gpui-pre/src/text_system/line_wrapper.rs c/gpui-pre/src/text_system/line_wrapper.rs
+--- b/gpui-pre/src/text_system/line_wrapper.rs	2026-12-01 23:36:38.840222614 -0600
++++ c/gpui-pre/src/text_system/line_wrapper.rs	2026-12-01 23:37:37.905986543 -0600
+@@ -1179,7 +1179,7 @@
+             ("aaa required!", "aaa required", 4),
+             ("aaa foo/bar", "aaa foo", 4),
+             ("aaa foo-bar", "aaa foo-", 8),
+-            ("aaa sand-1000", "aaa sand-", 8),
++            ("aaa sand-1000", "aaa sand-", 9),
+             ("aaa (hello)", "aaa (hello", 4),
+             ("aaa αβγδε", "aaa αβγδ", 4),
+             ("aaa a\u{a0}b", "aaa a\u{a0}", 4),
+diff -ruN b/cosmic-text/src/shape.rs c/cosmic-text/src/shape.rs
+--- b/cosmic-text/src/shape.rs	2026-12-01 23:36:38.866272031 -0600
++++ c/cosmic-text/src/shape.rs	2026-12-01 23:54:26.694062481 -0600
+@@ -887,6 +887,65 @@
+     }
+ }
+ 
++/// Word-split points for shaping, as byte offsets ending at `text.len()`.
++///
++/// Between two printable ASCII characters this follows WebKit's break table, so kerning
++/// across `/` and around a hyphen before a digit is kept or dropped as WebKit does. Every
++/// other pair keeps the UAX #14 result. Keep [`ascii_break_after`] in sync with gpui-pre's
++/// `line_wrapper.rs`.
++fn webkit_break_indices(text: &str) -> impl Iterator<Item = usize> + '_ {
++    let mut uax14 = unicode_linebreak::linebreaks(text)
++        .map(|(ix, _)| ix)
++        .peekable();
++    let mut chars = text.char_indices();
++    let mut before_last: Option<char> = None;
++    let mut last: Option<char> = None;
++    let mut finished = false;
++    core::iter::from_fn(move || {
++        while !finished {
++            let (ix, next) = match chars.next() {
++                Some((ix, c)) => (ix, Some(c)),
++                None => {
++                    finished = true;
++                    (text.len(), None)
++                }
++            };
++            while uax14.next_if(|break_ix| *break_ix < ix).is_some() {}
++            let uax14_break = uax14.next_if_eq(&ix).is_some();
++            let is_break = match (last, next) {
++                (Some(last), Some(next)) if last.is_ascii_graphic() && next.is_ascii_graphic() => {
++                    ascii_break_after(before_last, last, next)
++                }
++                _ => uax14_break,
++            };
++            if let Some(next) = next {
++                before_last = last;
++                last = Some(next);
++            }
++            if is_break && ix > 0 {
++                return Some(ix);
++            }
++        }
++        None
++    })
++}
++
++/// Whether WebKit allows a break between printable ASCII `ch` and `next`, with `before` the
++/// character before `ch`. See gpui-pre's `ascii_break_after`.
++fn ascii_break_after(before: Option<char>, ch: char, next: char) -> bool {
++    match ch {
++        '-' if next.is_ascii_digit() => before.is_some_and(|c| c.is_ascii_alphanumeric()),
++        '-' => !matches!(next, ',' | '.'),
++        '?' => !matches!(
++            next,
++            '!' | '"' | '\'' | ')' | ',' | '.' | '/' | ':' | ';' | '?' | ']' | '}'
++        ),
++        '!' | '"' | '#' | '%' | '&' | ')' | '*' | '+' | ',' | '.' | ':' | ';' | '=' | '>'
++        | '\\' | ']' | '|' | '}' | '~' => matches!(next, '(' | '<' | '[' | '{'),
++        _ => false,
++    }
++}
++
+ /// A shaped span (for bidirectional processing)
+ #[derive(Clone, Debug)]
+ pub struct ShapeSpan {
+@@ -967,7 +1026,7 @@
+         }
+ 
+         let mut start_word = 0;
+-        for (end_lb, _) in unicode_linebreak::linebreaks(span) {
++        for end_lb in webkit_break_indices(span) {
+             // Check if this break opportunity splits a likely ligature (e.g. "|>" or "!=")
+             if end_lb > 0 && end_lb < span.len() {
+                 let start_idx = span_range.start;
+@@ -3057,3 +3116,29 @@
+         scratch.glyph_sets = cached_glyph_sets;
+     }
+ }
++
++#[cfg(test)]
++mod webkit_break_tests {
++    use super::webkit_break_indices;
++
++    fn breaks(text: &str) -> Vec<usize> {
++        webkit_break_indices(text).collect()
++    }
++
++    #[test]
++    fn slash_does_not_split_a_word() {
++        assert_eq!(breaks("copy/export now"), vec![12, 15]);
++    }
++
++    #[test]
++    fn hyphen_splits_after_an_alphanumeric_but_not_before_a_digit_sign() {
++        assert_eq!(breaks("just-my"), vec![5, 7]);
++        assert_eq!(breaks("43-69"), vec![3, 5]);
++        assert_eq!(breaks("x = -1"), vec![2, 4, 6]);
++    }
++
++    #[test]
++    fn non_ascii_pairs_keep_uax14() {
++        assert_eq!(breaks("你好"), vec![3, 6]);
++    }
++}

@@ -17,8 +17,9 @@ Each job has its own **Model** selector and **Thinking** selector (`Auto`, `Low`
 | Kind | Examples | How Duragon runs it |
 | :--- | :--- | :--- |
 | **CLI runners** | Claude CLI (`claude`), Antigravity CLI (`agy` over ACP), Codex CLI (`codex`) | Spawns the local CLI binary in a clean environment (`quiet.rs` strips unrelated API keys) |
-| **HTTP APIs** | Anthropic, OpenAI, Gemini, OpenRouter, custom OpenAI-compatible endpoints | Direct HTTPS calls from Rust (`crates/core/src/ai/http.rs`) with native tool calling |
-| **Local servers** | Ollama, llama.cpp, LM Studio, any OpenAI-compatible local endpoint | Direct local HTTP calls (`crates/core/src/ai/local.rs`) with automatic server detection and model listing |
+| **Custom command** | Any ACP agent you can start from a command line | Added from **Customize → Providers → Add → A command** |
+| **HTTP APIs** | Anthropic, Gemini, and OpenAI-compatible endpoints (OpenAI, OpenRouter, DeepSeek, Z.AI, or a custom base URL) | Direct HTTPS calls from Rust (`crates/core/src/ai/http.rs`) with native tool calling |
+| **Local servers** | Ollama, llama.cpp, vLLM, any OpenAI-compatible local endpoint | Direct local HTTP calls (`crates/core/src/ai/local.rs`) with automatic server detection and model listing |
 
 ## Configurable Web Search & `web_fetch`
 

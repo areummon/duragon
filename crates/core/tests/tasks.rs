@@ -4,6 +4,7 @@ use common::{fake_claude, fixture, recording_claude, Capture};
 use duragon_core::ai::tasks::resolve_quote;
 use duragon_core::ai::Ai;
 use duragon_core::db::Db;
+use duragon_core::events::CoreEvent;
 use duragon_core::model::*;
 use serde_json::{json, Value};
 use std::sync::Arc;
@@ -45,11 +46,11 @@ fn quote_resolution() {
 async fn read_creates_a_thread_for_an_exact_quote() {
     let fx = setup(json!({"said":true,"quote":"the mitochondria","message":"Where does the light get absorbed?"}), json!({}));
     fx.ai.read(&fx.note, TARGET, 0).await.unwrap();
-    assert_eq!(fx.cap.names(), vec!["ai:thinking", "ai:thread"], "{:?}", fx.cap.all());
-    let (_, th) = &fx.cap.all()[1];
-    assert_eq!(th["quote"], "the mitochondria");
-    assert_eq!(th["kind"], "question");
-    assert_eq!(th["messages"][0]["drawing"], "none");
+    assert_eq!(fx.cap.kinds(), vec!["thinking", "thread"], "{:?}", fx.cap.all());
+    let CoreEvent::Thread(th) = &fx.cap.all()[1] else { panic!("expected Thread") };
+    assert_eq!(th.quote, "the mitochondria");
+    assert_eq!(th.kind, ThreadKind::Question);
+    assert_eq!(th.messages[0].drawing, DrawingState::None);
     let threads = fx.ai.db.list_threads(&fx.note).unwrap();
     assert_eq!(threads.len(), 1);
     assert_eq!(threads[0].messages[0].author, Author::Riddled);
@@ -71,11 +72,11 @@ async fn read_answers_a_request_inline_under_the_whole_line() {
     );
     disable_learn(&fx);
     fx.ai.read(&fx.note, line, 0).await.unwrap();
-    assert_eq!(fx.cap.names(), vec!["ai:thinking", "ai:thread"], "{:?}", fx.cap.all());
-    let th = &fx.cap.all()[1].1;
-    assert_eq!(th["kind"], "reply");
-    assert_eq!(th["quote"], line.trim_end());
-    assert_eq!(th["messages"][0]["text"], "Two keys can land in one bucket.");
+    assert_eq!(fx.cap.kinds(), vec!["thinking", "thread"], "{:?}", fx.cap.all());
+    let CoreEvent::Thread(th) = &fx.cap.all()[1] else { panic!("expected Thread") };
+    assert_eq!(th.kind, ThreadKind::Reply);
+    assert_eq!(th.quote, line.trim_end());
+    assert_eq!(th.messages[0].text, "Two keys can land in one bucket.");
     let t = &fx.ai.db.list_threads(&fx.note).unwrap()[0];
     assert_eq!((t.kind, t.quote.as_str()), (ThreadKind::Reply, line.trim_end()));
 }
@@ -89,10 +90,13 @@ async fn read_reply_with_a_brief_chains_a_drawing() {
     );
     disable_learn(&fx);
     fx.ai.read(&fx.note, line, 0).await.unwrap();
-    assert_eq!(fx.cap.names(), vec!["ai:thinking", "ai:thread", "ai:thinking", "ai:message"]);
-    assert_eq!(fx.cap.all()[1].1["kind"], "reply");
-    assert_eq!(fx.cap.all()[1].1["messages"][0]["drawing"], "pending");
-    assert_eq!(fx.cap.all()[3].1["drawing"], "done");
+    assert_eq!(fx.cap.kinds(), vec!["thinking", "thread", "thinking", "message"]);
+    let ev = fx.cap.all();
+    let CoreEvent::Thread(th) = &ev[1] else { panic!("expected Thread") };
+    assert_eq!(th.kind, ThreadKind::Reply);
+    assert_eq!(th.messages[0].drawing, DrawingState::Pending);
+    let CoreEvent::Message(msg) = &ev[3] else { panic!("expected Message") };
+    assert_eq!(msg.drawing, DrawingState::Done);
     let t = &fx.ai.db.list_threads(&fx.note).unwrap()[0];
     assert_eq!((t.kind, t.messages[0].drawing), (ThreadKind::Reply, DrawingState::Done));
 }
@@ -122,8 +126,11 @@ async fn read_repairs_a_sloppy_quote() {
 async fn read_drops_a_quote_that_is_not_in_the_target() {
     let fx = setup(json!({"said":true,"quote":"chloroplasts","message":"Really?"}), json!({}));
     fx.ai.read(&fx.note, TARGET, 0).await.unwrap();
-    assert_eq!(fx.cap.names(), vec!["ai:thinking", "ai:quiet"]);
-    assert_eq!(fx.cap.all()[1].1, json!({"noteId": fx.note, "target": TARGET}));
+    assert_eq!(fx.cap.kinds(), vec!["thinking", "quiet"]);
+    match &fx.cap.all()[1] {
+        CoreEvent::Quiet { note_id, target } => assert_eq!((note_id.as_str(), target.as_str()), (fx.note.as_str(), TARGET)),
+        other => panic!("expected Quiet, got {other:?}"),
+    }
     assert!(fx.ai.db.list_threads(&fx.note).unwrap().is_empty());
 }
 
@@ -131,7 +138,7 @@ async fn read_drops_a_quote_that_is_not_in_the_target() {
 async fn read_stays_quiet_when_the_model_says_nothing() {
     let fx = setup(json!({"said":false}), json!({}));
     fx.ai.read(&fx.note, TARGET, 0).await.unwrap();
-    assert_eq!(fx.cap.names(), vec!["ai:thinking", "ai:quiet"]);
+    assert_eq!(fx.cap.kinds(), vec!["thinking", "quiet"]);
 }
 
 #[tokio::test]
@@ -168,12 +175,17 @@ async fn read_chains_a_drawing_pending_then_done() {
         json!({"svg": SVG}),
     );
     fx.ai.read(&fx.note, TARGET, 0).await.unwrap();
-    assert_eq!(fx.cap.names(), vec!["ai:thinking", "ai:thread", "ai:thinking", "ai:message"]);
+    assert_eq!(fx.cap.kinds(), vec!["thinking", "thread", "thinking", "message"]);
     let ev = fx.cap.all();
-    assert_eq!(ev[1].1["messages"][0]["drawing"], "pending");
-    assert_eq!((ev[2].1["task"].as_str(), ev[2].1["target"].as_str()), (Some("draw"), Some("Show a cell with its parts.")));
-    assert_eq!(ev[3].1["drawing"], "done");
-    assert!(ev[3].1["svg"].as_str().unwrap().starts_with("<svg xmlns="));
+    let CoreEvent::Thread(th) = &ev[1] else { panic!("expected Thread") };
+    assert_eq!(th.messages[0].drawing, DrawingState::Pending);
+    match &ev[2] {
+        CoreEvent::Thinking { task, target, .. } => assert_eq!((*task, target.as_str()), (AiTask::Draw, "Show a cell with its parts.")),
+        other => panic!("expected Thinking, got {other:?}"),
+    }
+    let CoreEvent::Message(msg) = &ev[3] else { panic!("expected Message") };
+    assert_eq!(msg.drawing, DrawingState::Done);
+    assert!(msg.svg.as_deref().unwrap().starts_with("<svg xmlns="));
     let stored = &fx.ai.db.list_threads(&fx.note).unwrap()[0].messages[0];
     assert_eq!(stored.drawing, DrawingState::Done);
     assert!(stored.svg.is_some());
@@ -186,9 +198,9 @@ async fn a_hostile_drawing_is_marked_failed() {
         json!({"svg": "<html><script>alert(1)</script></html>"}),
     );
     fx.ai.read(&fx.note, TARGET, 0).await.unwrap();
-    assert_eq!(fx.cap.names(), vec!["ai:thinking", "ai:thread", "ai:thinking", "ai:error", "ai:message"]);
-    let last = fx.cap.all().pop().unwrap().1;
-    assert_eq!((last["drawing"].as_str(), last["svg"].is_null()), (Some("failed"), true));
+    assert_eq!(fx.cap.kinds(), vec!["thinking", "thread", "thinking", "error", "message"]);
+    let CoreEvent::Message(last) = fx.cap.all().pop().unwrap() else { panic!("expected Message") };
+    assert_eq!((last.drawing, last.svg.is_none()), (DrawingState::Failed, true));
 }
 
 #[tokio::test]
@@ -197,17 +209,21 @@ async fn cli_failure_emits_ai_error() {
     let mut ai = fx.ai.clone();
     ai.bin = Some(fixture("fail.sh"));
     ai.read(&fx.note, TARGET, 0).await.unwrap();
-    assert_eq!(fx.cap.names(), vec!["ai:thinking", "ai:error"]);
-    let e = &fx.cap.all()[1].1;
-    assert_eq!(e["task"], "read");
-    assert!(e["message"].as_str().unwrap().contains("boom"));
+    assert_eq!(fx.cap.kinds(), vec!["thinking", "error"]);
+    match &fx.cap.all()[1] {
+        CoreEvent::AiError { task, message, .. } => {
+            assert_eq!(*task, AiTask::Read);
+            assert!(message.contains("boom"));
+        }
+        other => panic!("expected AiError, got {other:?}"),
+    }
 }
 
 #[tokio::test]
 async fn malformed_output_emits_ai_error() {
     let fx = setup(json!({"said":"maybe"}), json!({}));
     fx.ai.read(&fx.note, TARGET, 0).await.unwrap();
-    assert_eq!(fx.cap.names(), vec!["ai:thinking", "ai:error"]);
+    assert_eq!(fx.cap.kinds(), vec!["thinking", "error"]);
 }
 
 #[tokio::test]
@@ -228,8 +244,8 @@ async fn answer_reply_and_chat_flow() {
     assert_eq!(t.messages.len(), 3);
     assert_eq!(t.messages[1].author, Author::You);
     assert_eq!(t.messages[2].author, Author::Riddled);
-    let last = fx.cap.all().into_iter().rfind(|(n, _)| n == "ai:message").unwrap().1;
-    assert_eq!(last["threadId"], t.id);
+    let last = fx.cap.all().into_iter().rev().find_map(|e| match e { CoreEvent::Message(m) => Some(m), _ => None }).unwrap();
+    assert_eq!(last.thread_id.as_deref(), Some(t.id.as_str()));
 
     fx.ai.chat(&fx.note, "what am I missing?", "near text").await.unwrap();
     let chat = fx.ai.db.list_chat(&fx.note).unwrap();
@@ -244,11 +260,11 @@ async fn learn_updates_about_you_and_caps_length() {
     fx.ai.learn("I study biology").await.unwrap();
     let s = fx.ai.db.get_settings().unwrap();
     assert_eq!(s.about_you.chars().count(), 700);
-    assert_eq!(fx.cap.names(), vec!["about:updated"]);
+    assert_eq!(fx.cap.kinds(), vec!["about_updated"]);
 
     let fx = setup(json!({"changed":false}), json!({}));
     fx.ai.learn("hello").await.unwrap();
-    assert!(fx.cap.names().is_empty());
+    assert!(fx.cap.kinds().is_empty());
     assert_eq!(fx.ai.db.get_settings().unwrap().about_you, "");
 }
 
@@ -269,7 +285,7 @@ async fn learn_leaves_what_the_writer_wrote_meanwhile() {
     let (learned, ()) = tokio::join!(fx.ai.learn("I study biology"), writer);
     learned.unwrap();
     assert_eq!(fx.ai.db.get_settings().unwrap().about_you, "I teach biology.");
-    assert!(fx.cap.names().is_empty(), "{:?}", fx.cap.all());
+    assert!(fx.cap.kinds().is_empty(), "{:?}", fx.cap.all());
 }
 
 #[tokio::test]
@@ -280,8 +296,8 @@ async fn ask_must_say_something_and_persists_the_question() {
     fx.ai.db.save_settings(&s).unwrap();
 
     fx.ai.ask_selection(&fx.note, TARGET, Some("is this right?"), 0).await.unwrap();
-    assert_eq!(fx.cap.names(), vec!["ai:thinking", "ai:thread"]);
-    assert_eq!(fx.cap.all()[0].1["task"], "ask");
+    assert_eq!(fx.cap.kinds(), vec!["thinking", "thread"]);
+    assert!(matches!(&fx.cap.all()[0], CoreEvent::Thinking { task: AiTask::Ask, .. }));
     let t = &fx.ai.db.list_threads(&fx.note).unwrap()[0];
     assert_eq!((t.kind, t.quote.as_str()), (ThreadKind::Question, "the mitochondria"));
     assert_eq!(t.messages.len(), 2);
@@ -299,14 +315,17 @@ async fn ask_must_say_something_and_persists_the_question() {
 async fn visualize_always_chains_a_drawing() {
     let fx = setup(json!({"message":"Show the cell and its parts."}), json!({"svg": SVG}));
     fx.ai.visualize(&fx.note, TARGET).await.unwrap();
-    assert_eq!(fx.cap.names(), vec!["ai:thinking", "ai:thread", "ai:thinking", "ai:message"]);
-    assert_eq!(fx.cap.all()[0].1["task"], "visualize");
-    assert_eq!(fx.cap.all()[1].1["messages"][0]["drawing"], "pending");
-    assert_eq!(fx.cap.all()[3].1["drawing"], "done");
+    assert_eq!(fx.cap.kinds(), vec!["thinking", "thread", "thinking", "message"]);
+    let ev = fx.cap.all();
+    assert!(matches!(&ev[0], CoreEvent::Thinking { task: AiTask::Visualize, .. }));
+    let CoreEvent::Thread(th) = &ev[1] else { panic!("expected Thread") };
+    assert_eq!(th.messages[0].drawing, DrawingState::Pending);
+    let CoreEvent::Message(msg) = &ev[3] else { panic!("expected Message") };
+    assert_eq!(msg.drawing, DrawingState::Done);
 
     let fx = setup(json!({"message":" "}), json!({"svg": SVG}));
     fx.ai.visualize(&fx.note, TARGET).await.unwrap();
-    assert_eq!(fx.cap.names(), vec!["ai:thinking", "ai:error"]);
+    assert_eq!(fx.cap.kinds(), vec!["thinking", "error"]);
 }
 
 fn enable_web(fx: &Fx) {
@@ -333,7 +352,8 @@ async fn web_sources_are_persisted_cleaned_and_shown_to_later_turns() {
     assert_eq!(src.len(), 2);
     assert_eq!(src[0].title, "Rust Blog");
     assert_eq!(src[1].title, "https://doc.rust-lang.org/");
-    assert_eq!(fx.cap.all()[1].1["messages"][0]["sources"][0]["url"], "https://blog.rust-lang.org/");
+    let CoreEvent::Thread(th) = &fx.cap.all()[1] else { panic!("expected Thread") };
+    assert_eq!(th.messages[0].sources[0].url, "https://blog.rust-lang.org/");
 
     let blocks = duragon_core::doc::blocks(&duragon_core::doc::doc(vec![duragon_core::doc::paragraph("plain")]));
     let (payload, _) = duragon_core::ai::budget::fit(&duragon_core::ai::prompts::reply_payload("T", &blocks, t, "Duragon"), 30_000);
@@ -465,8 +485,8 @@ async fn returned_symbols_are_cleaned_persisted_emitted_and_listed_back() {
     explain_symbols(&fx, true);
     fx.ai.chat(&fx.note, "how far does it fall?", "").await.unwrap();
     let want = json!([{"tex":"h","meaning":"height fallen"},{"tex":"g","meaning":"gravitational acceleration"}]);
-    let emitted = fx.cap.all().into_iter().rfind(|(n, _)| n == "ai:message").unwrap().1;
-    assert_eq!(emitted["symbols"], want);
+    let emitted = fx.cap.all().into_iter().rev().find_map(|e| match e { CoreEvent::Message(m) => Some(m), _ => None }).unwrap();
+    assert_eq!(serde_json::to_value(&emitted.symbols).unwrap(), want);
     let chat = fx.ai.db.list_chat(&fx.note).unwrap();
     assert_eq!(serde_json::to_value(&chat[1].symbols).unwrap(), want);
     assert!(chat[0].symbols.is_empty(), "the writer's message has none");
@@ -507,14 +527,15 @@ async fn a_huge_note_is_cut_to_budget_around_the_target_and_the_message_says_so(
     assert!(sent.contains(&paras[1499]) && sent.contains(&paras[1501]), "the target's neighbours stay");
     assert!(sent.contains("words omitted …]"));
     assert!(sent.ends_with(&format!("TARGET (the line addressed to you):\n{target}\n")));
-    let th = &fx.cap.all()[1].1;
-    assert_eq!(th["messages"][0]["trimmed"], true, "{th}");
+    let CoreEvent::Thread(th) = &fx.cap.all()[1] else { panic!("expected Thread") };
+    assert!(th.messages[0].trimmed, "{th:?}");
     assert!(fx.ai.db.list_threads(&fx.note).unwrap()[0].messages[0].trimmed, "persisted");
 
     let small = setup(json!({"message":"Hm."}), json!({}));
     disable_learn(&small);
     small.ai.answer(&small.note, TARGET, 0).await.unwrap();
-    assert_eq!(small.cap.all()[1].1["messages"][0]["trimmed"], false);
+    let CoreEvent::Thread(small_th) = &small.cap.all()[1] else { panic!("expected Thread") };
+    assert!(!small_th.messages[0].trimmed);
 }
 
 #[tokio::test]

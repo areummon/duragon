@@ -309,3 +309,13 @@ impl Trash {
         Ok(())
     }
 }
+
+/// The platform's own trash, through the `trash` crate.
+pub struct OsTrash;
+
+impl SystemTrash for OsTrash {
+    fn take(&self, file: &Path) -> Result<()> {
+        // The default on macOS goes through Finder, the only way that keeps its Put Back.
+        Ok(::trash::delete(file)?)
+    }
+}

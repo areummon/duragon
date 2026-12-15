@@ -15,6 +15,10 @@ Switch any note's mode from the header row above the title (or set the default f
 - Ask it to *draw*, *sketch*, *diagram*, or *visualize* something to generate a step-by-step hand-drawn SVG right inside the note. Use the step controls (`< 1/3 >`) to step through or replay the diagram, or click **See it larger** to open it in the lightbox.
 - Click any inline answer to continue the thread right there, or open its `⋯` menu to move it to the margin.
 
+## Reading Pace
+
+In **Customize → General**, *Reading pace* sets how soon Duragon reads after you stop typing: *Regular*, or *Slow* (about twice as long, for when you pause mid-thought).
+
 ## Margin Placement & Just My Words
 
 In **Customize → General**, choose where margin questions appear:
@@ -32,7 +36,7 @@ Open **Customize → Minds** to create custom reviewers (for example, *Staff Eng
 - **Name & description**
 - **How it thinks** — its perspective and what it looks for
 - **Tone** — Plain, Warm, Blunt, or Riddle
-- **Frequency** — Rarely, Sometimes, or Often
+- **Frequency** — Rarely, When it matters, or Often
 
 Pick a Mind per note from the first dropdown in the note header row.
 
