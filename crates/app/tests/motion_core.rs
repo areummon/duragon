@@ -599,3 +599,45 @@ fn an_expanded_folder_does_not_unfold_again_each_time_the_drawer_opens() {
     }
 }
 
+
+/// Ctrl+F is a keyboard open: the find bar is fully there on its first frame.
+#[test]
+fn the_find_bar_opens_without_a_rise() {
+    let mut h = launch(Fixture::default());
+    open_layer(&mut h, Layer::FindBar);
+    let keys = duragon_app::motion::probe::keys();
+    let key = keys.iter().find(|k| k.starts_with("find-bar-presence")).unwrap_or_else(|| panic!("find bar drew its presence: {keys:?}"));
+    let v = h.motion::<Option<Visual>>(key).flatten().expect("drawn");
+    assert_eq!((v.opacity, f32::from(v.offset.y), v.scale), (1.0, 0.0, 1.0));
+}
+
+/// Copy swaps to a check: the incoming icon scales 0.9 -> 1 and fades in over 150ms `ease-step`, the old one fades out.
+#[test]
+fn the_copy_icon_cross_fades_to_the_check() {
+    use duragon_editor::NodeType;
+    let doc = serde_json::json!({ "type": "doc", "content": [
+        { "type": "title", "content": [{ "type": "text", "text": "Code" }] },
+        { "type": "codeBlock", "attrs": { "language": "rust" }, "content": [{ "type": "text", "text": "fn main() {}" }] }
+    ]});
+    let mut h = launch(Fixture { notes: vec![("Code".into(), doc)], replace_default_note: true, ..Fixture::default() });
+    h.advance(Duration::from_millis(400));
+    let find = |part: &str| duragon_app::motion::probe::keys().into_iter().find(|k| k.starts_with("code-copy") && k.ends_with(part)).unwrap_or_else(|| panic!("{part} layer drew: {:?}", duragon_app::motion::probe::keys()));
+    let (copy, check) = (find("-copy"), find("-check"));
+    assert_eq!(h.motion::<Visual>(&check).expect("drawn").opacity, 0.0);
+    assert_eq!(h.motion::<Visual>(&copy).expect("drawn").opacity, 1.0);
+    h.cx.update_window(h.window, |_, _, cx| {
+        let ed = Models::get(cx).session.read(cx).scope().and_then(|s| s.editor.clone()).expect("editor");
+        let leaf = ed.read(cx).state().doc.children().iter().find(|b| matches!(b.ty(), NodeType::CodeBlock { .. })).expect("code block").key().get();
+        ed.update(cx, |e, cx| e.copy_code_block(leaf, "x".into(), cx));
+    })
+    .expect("copy");
+    h.draw();
+    let times = [48, 96, 144];
+    let seen = h.sample(&times, |h| (h.motion::<Visual>(&check).expect("drawn"), h.motion::<Visual>(&copy).expect("drawn")));
+    for (ms, (inc, out)) in times.iter().zip(seen) {
+        let e = Ease::Step.sample(*ms as f32 / 150.0);
+        close(inc.opacity, e, &format!("check opacity at {ms}ms"));
+        close(inc.scale, 0.9 + 0.1 * e, &format!("check scale at {ms}ms"));
+        close(out.opacity, 1.0 - e, &format!("copy opacity at {ms}ms"));
+    }
+}

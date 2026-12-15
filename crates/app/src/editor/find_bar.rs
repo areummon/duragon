@@ -155,7 +155,7 @@ fn active_editor(cx: &App) -> Option<Entity<super::view::NoteEditor>> {
 impl Render for FindBar {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let open = Models::get(cx).layers.read(cx).is_open(&Layer::FindBar);
-        let Some(v) = presence("find-bar-presence", open, Enter::Rise { y: -4.0, scale: 1.0, ms: 150 }, window, cx) else {
+        let Some(v) = presence("find-bar-presence", open, Enter::Instant, window, cx) else {
             return div().into_any_element();
         };
 

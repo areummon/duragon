@@ -550,16 +550,20 @@ pub fn render(
                     k if k.is_local_server() => FieldId::Address(pid.clone()),
                     _ => FieldId::Command(pid.clone()),
                 };
+                let rid = ElementId::from(SharedString::from(format!("add-prov-{pid}")));
+                let (hot, on_hover) = ui::hot(&rid, window, cx);
+                let bg = hot.color("bg", with_alpha(t.c.shelf, 0.0), t.c.shelf, tokens::UI_FAST, window, cx);
                 menu_content = menu_content.child(
                     div()
-                        .id(SharedString::from(format!("add-prov-{pid}")))
+                        .id(rid)
                         .px(r(10.))
                         .py(r(6.))
                         .rounded(r(7.))
                         .text_size(r(13.5))
                         .text_color(t.c.ink)
                         .cursor(crate::cursors::hand())
-                        .hover(|st| st.bg(t.c.shelf))
+                        .bg(bg)
+.on_hover(on_hover)
                         .press_item(
                             t,
                             cx.listener(move |this, _, window, cx| {
@@ -577,16 +581,20 @@ pub fn render(
             }
             menu_content = menu_content.child(ui::menu_separator(cx));
         }
+        let rid = ElementId::from("add-prov-custom");
+        let (hot, on_hover) = ui::hot(&rid, window, cx);
+        let bg = hot.color("bg", with_alpha(t.c.shelf, 0.0), t.c.shelf, tokens::UI_FAST, window, cx);
         menu_content = menu_content.child(
             div()
-                .id("add-prov-custom")
+                .id(rid)
                 .px(r(10.))
                 .py(r(6.))
                 .rounded(r(7.))
                 .text_size(r(13.5))
                 .text_color(t.c.ink)
                 .cursor(crate::cursors::hand())
-                .hover(|st| st.bg(t.c.shelf))
+                .bg(bg)
+.on_hover(on_hover)
                 .press_item(
                     t,
                     cx.listener(|this, _, window, cx| {
@@ -1436,10 +1444,13 @@ fn render_web_search(
             .on_scroll(|_, _, cx| cx.stop_propagation())
             .flex()
             .flex_col();
+        let rid = ElementId::from("search-pick-auto");
+        let (hot, on_hover) = ui::hot(&rid, window, cx);
+        let bg = hot.color("bg", with_alpha(t.c.shelf, 0.0), t.c.shelf, tokens::UI_FAST, window, cx);
         content = content
             .child(
                 div()
-                    .id("search-pick-auto")
+                    .id(rid)
                     .flex()
                     .items_center()
                     .justify_between()
@@ -1449,7 +1460,8 @@ fn render_web_search(
                     .text_size(r(13.5))
                     .text_color(t.c.ink)
                     .cursor(crate::cursors::hand())
-                    .hover(|st| st.bg(t.c.shelf))
+                    .bg(bg)
+.on_hover(on_hover)
                     .press_item(
                         t,
                         cx.listener(|this, _, _, cx| {
@@ -1469,9 +1481,12 @@ fn render_web_search(
             let eng_has_key = status
                 .and_then(|st| st.engines.iter().find(|e| e.engine == eng))
                 .is_some_and(|e| e.has_stored_key || e.has_env_key);
+            let rid = ElementId::from(SharedString::from(format!("search-pick-{}", eng.as_str())));
+            let (hot, on_hover) = ui::hot(&rid, window, cx);
+            let bg = hot.color("bg", with_alpha(t.c.shelf, 0.0), t.c.shelf, tokens::UI_FAST, window, cx);
             content = content.child(
                 div()
-                    .id(SharedString::from(format!("search-pick-{}", eng.as_str())))
+                    .id(rid)
                     .flex()
                     .items_center()
                     .justify_between()
@@ -1481,7 +1496,8 @@ fn render_web_search(
                     .text_size(r(13.5))
                     .text_color(t.c.ink)
                     .cursor(crate::cursors::hand())
-                    .hover(|st| st.bg(t.c.shelf))
+                    .bg(bg)
+.on_hover(on_hover)
                     .press_item(
                         t,
                         cx.listener(move |this, _, window, cx| {
