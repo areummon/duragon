@@ -26,7 +26,7 @@ Your notes stay on your machine in SQLite. Duragon works with the AI tools you a
 - **Inline answers and sketches.** Write `Duragon, …` to get an answer or a hand-drawn diagram right under your line. A side chat is one keystroke away (`Ctrl+J`).
 - **Custom Minds.** Give each note a brief (*Tell Duragon*) and create your own Minds.
 - **Any model, per job.** Choose the model and thinking effort for each task across CLIs, HTTP APIs and local servers. Optional web search (Tavily, Brave, Exa, Firecrawl, Ollama) with an SSRF-safe fetcher.
-- **A real editor.** Rich text, KaTeX math, highlighted code blocks, `[[note links]]` with backlinks, in-note find, revision history, and Markdown import and export.
+- **A real editor.** Rich text, LaTeX math (rendered with RaTeX), highlighted code blocks, `[[note links]]` with backlinks, in-note find, revision history, and Markdown import and export.
 - **Keyboard first.** Every shortcut can be rebound, and an optional Vim mode covers motions, operators, search and `g` chords.
 - **Offline voice.** Local CPU transcription (NVIDIA Parakeet TDT 0.6B v2 or Whisper) and speech (Kokoro or speech-dispatcher).
 - **Private by default.** Local SQLite storage, atomic writes, and *Veil*, which masks emails and API keys before anything leaves your machine.
@@ -115,6 +115,7 @@ nix develop -c cargo test -p duragon-app --features test-support -- --test-threa
 ```
 
 - `cargo test -p duragon-voice --test real_models -- --ignored` downloads the voice models and runs a speak-then-transcribe round trip.
+- `docs/demos/render.sh` rebuilds the README GIFs: the `demos` binary drives the app headless and a script assembles the frames with `gifski`.
 
 ## Contributing
 

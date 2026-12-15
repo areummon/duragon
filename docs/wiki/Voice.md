@@ -30,6 +30,7 @@ Voice models are stored alongside the SQLite database:
 $XDG_DATA_HOME/dev.duragon.app/
 ├── duragon.db
 ├── credentials.json
+├── keymap.json
 └── models/
 ```
 

@@ -7,30 +7,38 @@ Duragon is a native desktop application written in Rust. A GPUI interface sits o
 ```text
 duragon/
 ├── crates/
-│   ├── app/                 # The `duragon` GPUI app: views, state, motion, theme, assets
-│   │   ├── src/views/       # Page, sidebar, margin, thread cards, chat, drawings, dialogs
+│   ├── app/                 # The `duragon` GPUI app
+│   │   ├── src/views/       # Page, sidebar, margin, thread cards, chat, drawings, dialogs, Customize
 │   │   ├── src/state/       # Per-note and app-wide state: session, library, threads, chat,
 │   │   │                    # settings, keymap, voice, layers
-│   │   ├── src/editor/      # Note editor view, widgets, selection toolbar, find bar
+│   │   ├── src/editor/      # Note editor view, math and code rendering, widgets, selection toolbar, find bar
+│   │   ├── src/motion/      # Animation tokens and keyed motion
+│   │   ├── src/effects/     # Reading pencil, ink blots, margin tether
+│   │   ├── src/theme/       # Palette and light/dark roles
+│   │   ├── src/ui/          # Shared controls and the component gallery
+│   │   ├── src/verify/      # Headless harness, parity states, socket driver, demo journeys
 │   │   └── tests/           # Headless UI tests and goldens
-│   ├── editor/              # Pure editor model: documents, commands, Vim, anchors, history
+│   ├── editor/              # Editor model, a Rust port of ProseMirror's: documents, transforms,
+│   │                        # commands, input rules, find, math scanner, Vim, history
 │   ├── core/                # Domain, SQLite DB, AI runners, web search/fetch, export/import
 │   │   ├── src/
 │   │   │   ├── ai/          # runner.rs, http.rs, local.rs, acp.rs, codex.rs, tools.rs,
 │   │   │   │                # search.rs, web_fetch.rs, notes_mcp.rs, tasks.rs, prompts.rs,
 │   │   │   │                # veil.rs, quiet.rs, budget.rs, svg.rs
 │   │   │   ├── db/          # mod.rs (migrations), notes.rs, revisions.rs, threads.rs,
-│   │   │   │                # folders.rs, bundle.rs, misc.rs
+│   │   │   │                # folders and settings in misc.rs, bundle.rs
 │   │   │   ├── export/      # markdown.rs, docx.rs, import.rs, bulk.rs
+│   │   │   ├── voice/       # Client for the voice helper, listening models, Speech Dispatcher
 │   │   │   ├── credentials.rs
 │   │   │   ├── doc.rs
 │   │   │   ├── model.rs
 │   │   │   └── trash.rs
 │   │   └── tests/           # Offline integration tests
 │   └── voice/               # Offline STT (Parakeet/Whisper) & TTS (Kokoro) helper
+├── third_party/             # Vendored GPUI and cosmic-text with the patches the app needs
 ├── packaging/               # Desktop entry and AppStream metadata
 └── docs/
-    ├── demos/               # README demonstration GIFs
+    ├── demos/               # README GIFs and the script that renders them
     └── wiki/                # Documentation wiki
 ```
 
