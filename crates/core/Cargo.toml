@@ -2,6 +2,8 @@
 name = "duragon-core"
 version = "0.3.0"
 edition = "2021"
+rust-version = "1.100"
+publish = false
 
 [lib]
 name = "duragon_core"

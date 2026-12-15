@@ -134,7 +134,7 @@ fn editor_text_point(h: &mut Harness) -> Point<Pixels> {
 }
 
 fn shot(h: &mut Harness, name: &str) {
-    let dir = PathBuf::from(std::env::var("REPLY_MENU_OUT").unwrap_or_else(|_| "/tmp/claude-1000/reply-menu".into()));
+    let dir = PathBuf::from(std::env::var("REPLY_MENU_OUT").unwrap_or_else(|_| std::env::temp_dir().join("duragon-reply-menu").to_string_lossy().into_owned()));
     std::fs::create_dir_all(&dir).ok();
     h.screenshot(&dir.join(format!("{name}.png"))).expect("screenshot");
 }
@@ -179,7 +179,7 @@ fn panel_pixels(answer: &str, name: &str) -> image::RgbaImage {
     let panel = open_menu(&mut h, INLINE);
     h.advance(Duration::from_millis(600));
     shot(&mut h, name);
-    let dir = PathBuf::from(std::env::var("REPLY_MENU_OUT").unwrap_or_else(|_| "/tmp/claude-1000/reply-menu".into()));
+    let dir = PathBuf::from(std::env::var("REPLY_MENU_OUT").unwrap_or_else(|_| std::env::temp_dir().join("duragon-reply-menu").to_string_lossy().into_owned()));
     let img = image::open(dir.join(format!("{name}.png"))).expect("shot").to_rgba8();
     let (x, y) = (f32::from(panel.origin.x) as u32 + 6, f32::from(panel.origin.y) as u32 + 6);
     let (w, hh) = (f32::from(panel.size.width) as u32 - 12, f32::from(panel.size.height) as u32 - 12);

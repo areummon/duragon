@@ -1057,7 +1057,10 @@ mod tests {
 
     #[test]
     fn every_named_state_maps_to_an_existing_baseline_file() {
-        let dir = baseline_dir();
+        let Some(dir) = baseline_dir() else {
+            eprintln!("skipped: {} is not set", crate::verify::parity::BASELINE_ENV);
+            return;
+        };
         assert!(dir.is_dir(), "baseline directory missing: {}", dir.display());
         assert!(!ALL.is_empty(), "states::ALL must not be empty");
         for state in ALL {
@@ -1068,7 +1071,10 @@ mod tests {
 
     #[test]
     fn one_pixel_shifted_baselines_pass_default_threshold() {
-        let dir = baseline_dir();
+        let Some(dir) = baseline_dir() else {
+            eprintln!("skipped: {} is not set", crate::verify::parity::BASELINE_ENV);
+            return;
+        };
         for name in ["app-default-light", "app-default-dark", "header-mind-menu-light", "customize-general-dark"] {
             let path = dir.join(format!("{name}.png"));
             let base = image::open(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display())).to_rgba8();

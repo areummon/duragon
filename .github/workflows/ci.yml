@@ -18,17 +18,16 @@ jobs:
       - name: Install GPUI and audio build dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y libasound2-dev libssl-dev pkg-config libwayland-dev libxkbcommon-x11-dev libxcb1-dev libx11-xcb-dev libvulkan-dev libfontconfig-dev
+          sudo apt-get install -y libasound2-dev libssl-dev pkg-config libwayland-dev libxkbcommon-x11-dev libxcb1-dev libx11-xcb-dev libvulkan-dev mesa-vulkan-drivers libfontconfig-dev
 
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@1.100.1
         with:
           components: clippy
 
       - uses: Swatinem/rust-cache@v2
 
-      - run: cargo clippy --workspace --all-targets -- -D warnings
-      - run: cargo clippy -p duragon-app --all-targets --features test-support -- -D warnings
-      - run: cargo test --workspace
+      - run: cargo clippy --workspace --all-targets --features duragon-app/test-support -- -D warnings
+      - run: cargo test --workspace --features duragon-app/test-support -- --test-threads=1
       - run: cargo build --release -p duragon-app --bin duragon
 
   cross-platform:
@@ -46,14 +45,15 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@1.100.1
         with:
           components: clippy
           targets: ${{ matrix.target }}
 
       - uses: Swatinem/rust-cache@v2
-
-      - run: cargo clippy --workspace --all-targets -- -D warnings
-      - run: cargo test --workspace
+      - run: cargo clippy --workspace --all-targets --features duragon-app/test-support -- -D warnings
+      # Headless UI tests render offscreen: gpui_platform::current_headless_renderer returns Ok(None) on Windows and
+      # a Metal renderer on macOS (no pixel baselines for a VM GPU), so only the render-free crates run here.
+      - run: cargo test -p duragon-core -p duragon-editor -p duragon-voice
       - name: Build release binary
         run: cargo build --release -p duragon-app --bin duragon

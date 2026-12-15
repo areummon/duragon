@@ -52,7 +52,7 @@ fn shot(text: &str, symbols: Vec<Symbol>, width: f32, height: f32, name: &str) -
         .into();
     cx.update_window(window, |_, w, _| w.refresh()).unwrap();
     let img = cx.capture_screenshot(window).expect("screenshot");
-    let dir = PathBuf::from(std::env::var("REPLY_MATH_OUT").unwrap_or_else(|_| "/tmp/claude-1000/reply-math".into()));
+    let dir = PathBuf::from(std::env::var("REPLY_MATH_OUT").unwrap_or_else(|_| std::env::temp_dir().join("duragon-reply-math").to_string_lossy().into_owned()));
     std::fs::create_dir_all(&dir).ok();
     img.save(dir.join(format!("{name}.png"))).ok();
     img
@@ -298,7 +298,7 @@ fn a_symbol_tip_over_display_math_is_drawn_not_clipped_by_the_formula_scroller()
         .expect("window")
         .into();
     cx.update_window(window, |_, w, _| w.refresh()).unwrap();
-    let dir = PathBuf::from(std::env::var("REPLY_MATH_OUT").unwrap_or_else(|_| "/tmp/claude-1000/reply-math".into()));
+    let dir = PathBuf::from(std::env::var("REPLY_MATH_OUT").unwrap_or_else(|_| std::env::temp_dir().join("duragon-reply-math").to_string_lossy().into_owned()));
     std::fs::create_dir_all(&dir).ok();
     let closed = cx.capture_screenshot(window).expect("screenshot");
     closed.save(dir.join("tip-closed.png")).ok();

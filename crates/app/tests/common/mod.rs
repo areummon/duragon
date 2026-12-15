@@ -52,7 +52,7 @@ pub fn rich_blocks() -> Vec<Value> {
 }
 
 pub fn baseline(name: &str) -> RgbaImage {
-    let path = baseline_dir().join(format!("{name}.png"));
+    let path = baseline_dir().expect("DURAGON_BASELINE_DIR is not set").join(format!("{name}.png"));
     image::open(&path).unwrap_or_else(|e| panic!("baseline {}: {e}", path.display())).to_rgba8()
 }
 

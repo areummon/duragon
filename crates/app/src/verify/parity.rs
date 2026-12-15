@@ -16,9 +16,6 @@ use image::{Rgba, RgbaImage};
 /// Environment variable overriding the baseline directory.
 pub const BASELINE_ENV: &str = "DURAGON_BASELINE_DIR";
 
-/// Default baseline directory when neither `--baseline` nor [`BASELINE_ENV`] is set.
-pub const DEFAULT_BASELINE_DIR: &str = "/home/moka/.claude/orchestrate/gpui-migration/baseline";
-
 /// Per-channel difference (of 255) below which two pixels count as equal. Covers gamma and antialiasing noise.
 pub const TOLERANCE: u8 = 12;
 
@@ -56,12 +53,10 @@ impl Rect {
     }
 }
 
-/// Resolves the baseline directory from [`BASELINE_ENV`] or [`DEFAULT_BASELINE_DIR`].
-pub fn baseline_dir() -> PathBuf {
-    match std::env::var_os(BASELINE_ENV) {
-        Some(v) if !v.is_empty() => PathBuf::from(v),
-        _ => PathBuf::from(DEFAULT_BASELINE_DIR),
-    }
+/// The baseline directory named by [`BASELINE_ENV`], or `None` when it is unset or empty. The baselines are not in
+/// the repo, so there is no default.
+pub fn baseline_dir() -> Option<PathBuf> {
+    std::env::var_os(BASELINE_ENV).filter(|v| !v.is_empty()).map(PathBuf::from)
 }
 
 /// Tight bounding box of one contiguous cluster of mismatching pixels.
@@ -468,7 +463,10 @@ mod tests {
     /// `verdicts/p3b-c12634e-repro/` plus global 1px shifts on both baselines.
     #[test]
     fn calibration_seeded_element_regressions_all_fail_and_one_pixel_shifts_pass() {
-        let base_dir = baseline_dir();
+        let Some(base_dir) = baseline_dir() else {
+            eprintln!("skipped: {BASELINE_ENV} is not set");
+            return;
+        };
         let seed_dir = base_dir
             .parent()
             .expect("baseline parent")

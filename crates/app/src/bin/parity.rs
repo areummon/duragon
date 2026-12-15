@@ -7,7 +7,7 @@
 //!   parity --self-test [--out DIR]     checks identical (PASS), 1px shift (PASS), seeded local & bad (FAIL)
 //!   parity --list
 //!
-//! Baseline directory defaults to `$DURAGON_BASELINE_DIR`, or `DEFAULT_BASELINE_DIR` if unset.
+//! Baseline directory is `--baseline` or `$DURAGON_BASELINE_DIR` (no default; state comparison and --calibrate need one).
 //! Missing baselines (`NO BASELINE`) are failures (exit status 1).
 use std::path::{Path, PathBuf};
 
@@ -24,7 +24,7 @@ fn main() {
     let mut compare_pair: Option<(PathBuf, PathBuf)> = None;
     while let Some(a) = args.next() {
         match a.as_str() {
-            "--baseline" => baseline = args.next().map(PathBuf::from).unwrap_or_else(|| fail("--baseline needs a directory")),
+            "--baseline" => baseline = args.next().map(PathBuf::from).map(Some).unwrap_or_else(|| fail("--baseline needs a directory")),
             "--out" => out = args.next().map(PathBuf::from).unwrap_or_else(|| fail("--out needs a directory")),
             "--allow" => allow = args.next().and_then(|v| v.parse().ok()).unwrap_or_else(|| fail("--allow needs a fraction")),
             "--max-region-px" => {
@@ -59,6 +59,7 @@ fn main() {
         render_gallery(&out);
         return;
     }
+    let baseline = baseline.unwrap_or_else(|| fail("no baseline directory: pass --baseline DIR or set DURAGON_BASELINE_DIR"));
     if calibrate {
         calibrate_run(&baseline, &out, allow, max_region_px);
         return;
