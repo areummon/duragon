@@ -3,12 +3,11 @@
 use duragon_editor::menus::{
     filter_note_links, filter_slash_items, InlineMenus, MenuKind, MenuMatch, NoteLinkCandidate, SlashItemId,
 };
-use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 
-use crate::motion::{presence, Enter, VisualExt};
+use crate::motion::{presence, tokens, Enter, VisualExt};
 use crate::state::Models;
-use crate::theme::Theme;
+use crate::theme::{with_alpha, Theme};
 use crate::ui::{icon_with_stroke, r, shadows, Icon, Stroke};
 
 use super::view::NoteEditor;
@@ -166,7 +165,7 @@ pub fn render_inline_menu(
         MenuKind::Slash => SLASH_MENU_WIDTH,
         MenuKind::NoteLink => NOTELINK_MENU_WIDTH,
     };
-    let est_h = (items.len() as f32 * 33.0 + 10.0).min(MENU_MAX_HEIGHT);
+    let est_h = (items.len() as f32 * 32.0 + 10.0).min(MENU_MAX_HEIGHT);
     let below_space = (viewport_height - f32::from(trigger_rect.bottom()) - 20.0).max(0.0);
     let above_space = (f32::from(trigger_rect.top()) - 20.0).max(0.0);
     let flip_up = below_space < est_h && above_space > below_space;
@@ -189,18 +188,22 @@ pub fn render_inline_menu(
         let ed_move = editor.clone();
         let ed_click = editor.clone();
         let choice = item.choice.clone();
+        let row_id = ElementId::from(("inline-menu-item", i));
+        let bg = crate::ui::color((row_id.clone(), "bg"), if is_active { t.c.shelf } else { with_alpha(t.c.shelf, 0.0) }, tokens::UI_FAST, window, cx);
         let row = div()
-            .id(("inline-menu-item", i))
+            .id(row_id)
             .flex()
             .items_center()
-            .gap(px(10.))
-            .h(px(33.))
-            .px(px(10.))
-            .rounded(px(8.))
-            .text_size(px(14.))
-            .line_height(relative(1.35))
+            .gap(r(10.))
+            .w_full()
+            .min_h(r(32.))
+            .px(r(10.))
+            .py(r(6.))
+            .rounded(r(7.))
+            .bg(bg)
+            .text_size(r(14.))
+            .line_height(relative(1.3))
             .text_color(t.c.ink)
-            .when(is_active, |d| d.bg(t.c.riddle_wash))
             .on_mouse_move(move |_, _, cx| {
                 ed_move.update(cx, |e, cx| e.set_inline_menu_index(i, cx));
             })
@@ -238,18 +241,17 @@ pub fn render_inline_menu(
         .w(px(width))
         .max_h(px(max_h))
         .overflow_hidden()
-        .p(px(4.))
+        .p(r(4.))
         .bg(t.c.paper)
-        .border_1()
+        .border(t.size.border_thickness)
         .border_color(t.c.rule)
-        .rounded(px(12.))
+        .rounded(r(10.))
         .shadow(shadows(&t.shadow.lift))
         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
         .on_scroll(|_, _, cx| cx.stop_propagation())
         .child(list);
 
-    // Only the note-link menu rises in (`animate` in `InlineMenuPopup.svelte`); the slash menu appears at once.
-    let enter = if m.kind == MenuKind::NoteLink { Enter::Rise { y: 4.0, scale: 1.0, ms: 140 } } else { Enter::Instant };
+    let enter = Enter::Instant;
     let id = SharedString::from(format!("inline-menu-{:?}-{}", m.kind, m.range.start.get()));
     let visual = presence(id.clone(), true, enter, window, cx)?;
     Some(div().absolute().left(px(x)).top(px(y)).child(popup.visual(id, visual)).into_any_element())

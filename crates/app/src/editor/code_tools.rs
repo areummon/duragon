@@ -6,10 +6,10 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use duragon_editor::Pos;
-use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 
-use crate::theme::Theme;
+use crate::motion::{tokens, transition_visual, Motion, Ease, Visual, VisualExt};
+use crate::theme::{with_alpha, Theme};
 use crate::ui::{icon_with_stroke, r, shadows, Icon, Stroke};
 
 use super::code::LANGUAGES;
@@ -92,6 +92,7 @@ pub fn render_code_tools(
         }))
         .child(lang_label);
 
+    let copy_id_ref = copy_id.clone();
     let copy_btn = div()
         .id(copy_id)
         .w(px(22.))
@@ -107,14 +108,8 @@ pub fn render_code_tools(
             cx.stop_propagation();
             this.copy_code_block(leaf_key, raw_code.clone(), cx);
         }))
-        .child(
-            icon_with_stroke(
-                if is_copied { Icon::Check } else { Icon::Copy },
-                r(13.),
-                Stroke::W18,
-            )
-            .text_color(copy_ink),
-        );
+        .child(copy_icon_layer(copy_id_ref.clone(), "copy", Icon::Copy, !is_copied, copy_ink, window, cx))
+        .child(copy_icon_layer(copy_id_ref, "check", Icon::Check, is_copied, copy_ink, window, cx));
 
     let mut strip = div()
         .id(("code-tools", leaf_key))
@@ -135,25 +130,32 @@ pub fn render_code_tools(
         for (idx, (label, val)) in options.into_iter().enumerate() {
             let selected = val.as_deref() == language.as_deref().filter(|s| !s.is_empty());
             let next_val = val.clone();
+            let opt_id = ElementId::from(("code-lang-opt", leaf_key.wrapping_mul(64).wrapping_add(idx as u64)));
+            let (opt_hot, opt_hover) = crate::ui::hot(&opt_id, window, cx);
+            let opt_bg = opt_hot.color("bg", with_alpha(t.c.shelf, 0.0), t.c.shelf, tokens::UI_FAST, window, cx);
             rows.push(
                 div()
-                    .id(("code-lang-opt", leaf_key.wrapping_mul(64).wrapping_add(idx as u64)))
-                    .h(px(26.))
-                    .px(px(8.))
-                    .rounded(px(6.))
+                    .id(opt_id)
+                    .w_full()
+                    .min_h(r(32.))
+                    .px(r(10.))
+                    .py(r(6.))
+                    .rounded(r(7.))
                     .flex()
                     .items_center()
                     .justify_between()
-                    .text_size(px(12.5))
+                    .text_size(r(14.))
+                    .line_height(relative(1.3))
                     .text_color(t.c.ink)
                     .cursor(crate::cursors::hand())
-                    .when(selected, |d| d.bg(t.c.riddle_wash))
-                    .hover(|s| s.bg(t.c.shelf))
+                    .bg(opt_bg)
+                    .on_hover(opt_hover)
                     .on_mouse_down(MouseButton::Left, cx.listener(move |this, _, _, cx| {
                         cx.stop_propagation();
                         this.set_code_block_language(block_pos, next_val.clone(), cx);
                     }))
                     .child(label)
+                    .children(selected.then(|| icon_with_stroke(Icon::Check, r(15.), Stroke::W15).text_color(t.c.graphite)))
                     .into_any_element(),
             );
         }
@@ -173,13 +175,13 @@ pub fn render_code_tools(
                     .absolute()
                     .top(px(26.))
                     .right_0()
-                    .w(px(150.))
+                    .w(r(170.))
                     .max_h(px(220.))
                     .overflow_hidden()
-                    .p(px(4.))
-                    .rounded(px(10.))
+                    .p(r(4.))
+                    .rounded(r(10.))
                     .bg(t.c.paper)
-                    .border_1()
+                    .border(t.size.border_thickness)
                     .border_color(t.c.rule)
                     .shadow(shadows(&t.shadow.lift))
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
@@ -202,4 +204,27 @@ pub fn schedule_copied_clear(leaf_key: u64, cx: &mut Context<NoteEditor>) {
         });
     })
     .detach();
+}
+
+const COPY_SWAP: Motion = Motion::new(150, Ease::Step);
+
+fn copy_icon_layer(
+    id: ElementId,
+    part: &'static str,
+    ico: Icon,
+    shown: bool,
+    ink: Rgba,
+    window: &mut Window,
+    cx: &mut App,
+) -> AnyElement {
+    let target = if shown { Visual::SHOWN } else { Visual::SHOWN.with_opacity(0.0).with_scale(0.9) };
+    let v = transition_visual((id.clone(), part), target, COPY_SWAP, window, cx);
+    div()
+        .absolute()
+        .inset_0()
+        .flex()
+        .items_center()
+        .justify_center()
+        .child(icon_with_stroke(ico, r(13.), Stroke::W18).text_color(ink).visual((id, part), v))
+        .into_any_element()
 }
