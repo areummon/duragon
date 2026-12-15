@@ -9,7 +9,7 @@ use gpui_kit::*;
 use crate::motion::{presence, Enter, VisualExt};
 use crate::state::{Layer, Modal, Models};
 use crate::theme::{theme, ThemeState};
-use crate::ui::{self, close_button};
+use crate::ui::{self, close_button, r};
 
 use super::thread_card::{ThreadCard, ThreadVariant};
 
@@ -143,28 +143,28 @@ impl Render for ThreadDialog {
                 .id("thread-dialog-card-el")
                 .focus_trap("thread-dialog-trap", &scope)
                 .relative()
-                .w(px(card_w))
-                .max_h(px(card_max_h))
+                .w(r(card_w))
+                .max_h(r(card_max_h))
                 .overflow_y_scroll()
                 .track_scroll(&self.scroll)
                 .on_scroll(|_, _, cx| cx.stop_propagation())
-                .pt(px(30.))
-                .px(px(34.))
-                .pb(px(28.))
-                .rounded(px(14.))
+                .pt(r(30.))
+                .px(r(34.))
+                .pb(r(28.))
+                .rounded(r(14.))
                 .bg(t.c.paper)
                 .shadow(ui::shadows(&t.shadow.lift))
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                .child(div().absolute().top(px(14.)).right(px(14.)).child(close_btn))
+                .child(div().absolute().top(r(14.)).right(r(14.)).child(close_btn))
                 .child(
                     div()
-                        .mb(px(20.))
-                        .pl(px(14.))
-                        .pr(px(36.))
+                        .mb(r(20.))
+                        .pl(r(14.))
+                        .pr(r(36.))
                         .border_l_2()
                         .border_color(t.c.rule)
                         .font_family(t.font.sans)
-                        .text_size(px((f32::from(t.size.note) * 0.85).round()))
+                        .text_size(r((f32::from(t.size.note) * 0.85).round()))
                         .line_height(relative(1.45))
                         .text_color(t.c.faint)
                         .child(thread.quote.clone()),

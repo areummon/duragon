@@ -247,8 +247,9 @@ impl TrashDialog {
         t: &Theme,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) -> Stateful<Div> {
+    ) -> AnyElement {
         let id = test_id.element_id();
+        let btn_id = id.clone();
         let (hovered, on_hover) = ui::hover(&id, window, cx);
         let fg_target = if danger {
             t.c.text(TextColor::Red)
@@ -265,29 +266,29 @@ impl TrashDialog {
         let fg = ui::color((id.clone(), "fg"), fg_target, tokens::UI, window, cx);
         let bg = ui::color((id, "bg"), bg_target, tokens::UI, window, cx);
         let disabled = self.busy;
-        let mut btn = div()
+        let btn = div()
             .test_id(test_id)
             .flex()
             .flex_none()
             .items_center()
             .justify_center()
-            .h(px(30.))
-            .px(px(10.))
-            .rounded(px(8.))
+            .h(r(30.))
+            .px(r(10.))
+            .rounded(r(8.))
             .bg(bg)
-            .text_size(px(13.5))
+            .text_size(r(13.5))
             .line_height(relative(1.0))
             .text_color(fg)
             .on_hover(on_hover)
             .child(label.into());
         if disabled {
-            btn = btn.opacity(0.45);
+            btn.opacity(0.45).into_any_element()
         } else {
-            btn = btn.cursor(crate::cursors::hand()).button_stop(t).on_click(cx.listener(move |this, _, window, cx| {
+            let btn = btn.cursor(crate::cursors::hand()).button_stop(t).on_click(cx.listener(move |this, _, window, cx| {
                 on_click(this, window, cx);
             }));
+            ui::pressable(&btn_id, 0.97, tokens::PRESS, btn, window, cx)
         }
-        btn
     }
 }
 
@@ -349,10 +350,10 @@ impl Render for TrashDialog {
             let close_btn = div()
                 .id(close_id)
                 .absolute()
-                .top(px(16.))
-                .right(px(16.))
-                .size(px(28.))
-                .rounded(px(8.))
+                .top(r(16.))
+                .right(r(16.))
+                .size(r(28.))
+                .rounded(r(8.))
                 .border_1()
                 .border_color(close_border)
                 .bg(close_bg)
@@ -368,13 +369,13 @@ impl Render for TrashDialog {
                 .test_id(TestId::TrashDialog)
                 .focus_trap("trash-trap", &scope)
                 .relative()
-                .w(px(card_w))
-                .max_h(px(max_h))
-                .pt(px(26.))
-                .rounded(px(14.))
+                .w(r(card_w))
+                .max_h(r(max_h))
+                .pt(r(26.))
+                .rounded(r(14.))
                 .bg(t.c.paper)
                 .shadow(ui::shadows(&t.shadow.lift))
-                .text_size(px(14.))
+                .text_size(r(14.))
                 .line_height(relative(1.4))
                 .text_color(t.c.ink)
                 .flex()
@@ -383,18 +384,18 @@ impl Render for TrashDialog {
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .child(
                     div()
-                        .px(px(32.))
-                        .text_size(px(19.))
+                        .px(r(32.))
+                        .text_size(r(19.))
                         .line_height(relative(1.3))
                         .font_weight(FontWeight::MEDIUM)
                         .child("Trash"),
                 )
                 .child(
                     div()
-                        .mt(px(4.))
-                        .px(px(32.))
-                        .pb(px(18.))
-                        .text_size(px(13.5))
+                        .mt(r(4.))
+                        .px(r(32.))
+                        .pb(r(18.))
+                        .text_size(r(13.5))
                         .line_height(relative(1.45))
                         .text_color(t.c.faint)
                         .child("Deleted notes stay here until you restore them or delete them for good."),
@@ -403,9 +404,9 @@ impl Render for TrashDialog {
             if self.loaded && self.notes.is_empty() {
                 card = card.child(
                     div()
-                        .pt(px(14.))
-                        .px(px(32.))
-                        .pb(px(30.))
+                        .pt(r(14.))
+                        .px(r(32.))
+                        .pb(r(30.))
                         .text_color(t.c.graphite)
                         .child("The trash is empty."),
                 );
@@ -417,7 +418,7 @@ impl Render for TrashDialog {
                     .overflow_y_scroll()
                     .track_scroll(&self.scroll)
                     .on_scroll(|_, _, cx| cx.stop_propagation())
-                    .px(px(22.))
+                    .px(r(22.))
                     .flex()
                     .flex_col();
 
@@ -437,19 +438,20 @@ impl Render for TrashDialog {
                         format_trash_when(note.deleted_at, now, offset)
                     };
 
+                    let (swap_key, swap_v) = crate::motion::on_switch(&format!("trash-row-{}", note.id), &asking_this.to_string(), Enter::Veil { ms: 150 }, window, cx);
                     let mut row = div()
                         .flex()
                         .items_center()
-                        .gap(px(4.))
-                        .py(px(10.))
-                        .pl(px(10.))
+                        .gap(r(4.))
+                        .py(r(10.))
+                        .pl(r(10.))
                         .border_t_1()
                         .border_color(t.c.rule)
                         .child(
                             div()
                                 .flex_1()
                                 .min_w_0()
-                                .mr(px(10.))
+                                .mr(r(10.))
                                 .flex()
                                 .flex_col()
                                 .child(
@@ -457,24 +459,26 @@ impl Render for TrashDialog {
                                         .overflow_hidden()
                                         .whitespace_nowrap()
                                         .text_ellipsis()
-                                        .text_size(px(14.5))
+                                        .text_size(r(14.5))
                                         .line_height(relative(1.35))
                                         .text_color(t.c.ink)
                                         .child(title),
                                 )
                                 .child(
                                     div()
-                                        .mt(px(1.))
-                                        .text_size(px(13.))
+                                        .mt(r(1.))
+                                        .text_size(r(13.))
                                         .line_height(relative(1.35))
                                         .text_color(t.c.faint)
-                                        .child(subtitle),
+                                        .child(subtitle)
+                                        .visual(SharedString::from(format!("{swap_key}-sub")), swap_v)
                                 ),
                         );
 
                     let nid = note.id;
+                    let mut actions = div().flex().items_center().gap(r(4.));
                     if asking_this {
-                        row = row
+                        actions = actions
                             .child(self.render_quiet_btn(
                                 TestId::TrashConfirmDelete(id_str.clone()),
                                 "Delete",
@@ -496,7 +500,7 @@ impl Render for TrashDialog {
                                 cx,
                             ));
                     } else {
-                        row = row
+                        actions = actions
                             .child(self.render_quiet_btn(
                                 TestId::TrashRestore(id_str.clone()),
                                 "Restore",
@@ -518,6 +522,7 @@ impl Render for TrashDialog {
                                 cx,
                             ));
                     }
+                    row = row.child(actions.visual(swap_key, swap_v));
 
                     let fold_v = crate::motion::transition_visual(
                         SharedString::from(format!("trash-row-{}", note.id)),
@@ -540,11 +545,11 @@ impl Render for TrashDialog {
                 };
                 card = card.child(
                     div()
-                        .py(px(12.))
-                        .px(px(32.))
+                        .py(r(12.))
+                        .px(r(32.))
                         .border_t_1()
                         .border_color(t.c.rule)
-                        .text_size(px(13.))
+                        .text_size(r(13.))
                         .line_height(relative(1.45))
                         .text_color(t.c.faint)
                         .child(msg),
@@ -552,14 +557,15 @@ impl Render for TrashDialog {
             }
 
             if !self.notes.is_empty() {
+                let (foot_key, foot_v) = crate::motion::on_switch("trash-foot", &matches!(self.asking, Some(TrashAsk::All(_))).to_string(), Enter::Veil { ms: 150 }, window, cx);
                 let mut foot = div()
                     .flex()
                     .items_center()
-                    .gap(px(4.))
-                    .pt(px(10.))
-                    .pr(px(22.))
-                    .pb(px(12.))
-                    .pl(px(32.))
+                    .gap(r(4.))
+                    .pt(r(10.))
+                    .pr(r(22.))
+                    .pb(r(12.))
+                    .pl(r(32.))
                     .border_t_1()
                     .border_color(t.c.rule);
 
@@ -571,7 +577,7 @@ impl Render for TrashDialog {
                     };
                     let keep_label = if ids.len() == 1 { "Keep it" } else { "Keep them" };
                     foot = foot
-                        .child(div().flex_1().text_size(px(13.5)).text_color(t.c.graphite).child(prompt))
+                        .child(div().flex_1().text_size(r(13.5)).text_color(t.c.graphite).child(prompt))
                         .child(self.render_quiet_btn(
                             TestId::TrashConfirmDelete("all".into()),
                             "Delete",
@@ -607,7 +613,7 @@ impl Render for TrashDialog {
                         ));
                 }
 
-                card = card.child(foot);
+                card = card.child(foot.visual(foot_key, foot_v));
             }
 
             card = card.child(close_btn);

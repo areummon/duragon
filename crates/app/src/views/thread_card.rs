@@ -184,11 +184,11 @@ pub fn render_thread_menu(props: ThreadMenuProps<'_>, t: &Theme, window: &mut Wi
     let max_h = (f32::from(window.viewport_size().height) - 48.0).clamp(120.0, 360.0);
     let mut list = keys
         .wrap(div().id(menu_id.clone()))
-        .min_w(px(148.))
-        .max_h(px(max_h))
+        .min_w(r(148.))
+        .max_h(r(max_h))
         .overflow_hidden()
-        .p(px(4.))
-        .rounded(px(8.))
+        .p(r(4.))
+        .rounded(r(8.))
         .bg(t.c.paper)
         .border(t.size.border_thickness)
         .border_color(t.c.rule)
@@ -196,7 +196,7 @@ pub fn render_thread_menu(props: ThreadMenuProps<'_>, t: &Theme, window: &mut Wi
         .flex()
         .flex_col()
         .font_family(t.font.sans)
-        .text_size(px(13.))
+        .text_size(r(13.))
         .line_height(relative(1.3))
         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
         .on_scroll(|_, _, cx| cx.stop_propagation());
@@ -224,19 +224,25 @@ pub fn render_thread_menu(props: ThreadMenuProps<'_>, t: &Theme, window: &mut Wi
         let on_leave_c = on_leave.clone();
         let last_mind_c = last_mind.clone();
 
+        let row_id = ElementId::Name(item_id);
+        let (hovered, on_hover) = ui::hover(&row_id, window, cx);
+        let row_bg = ui::color((row_id.clone(), "bg"), if hovered { t.c.shelf } else { crate::theme::with_alpha(t.c.shelf, 0.0) }, tokens::UI_FAST, window, cx);
+        let row_fg = ui::color((row_id.clone(), "fg"), if hovered { t.c.ink } else { t.c.graphite }, tokens::UI_FAST, window, cx);
+
         list = list.child(
             div()
-                .id(item_id)
+                .id(row_id)
                 .flex()
                 .items_center()
-                .min_h(px(32.))
-                .px(px(10.))
-                .py(px(6.))
-                .rounded(px(7.))
+                .min_h(r(32.))
+                .px(r(10.))
+                .py(r(6.))
+                .rounded(r(7.))
                 .whitespace_nowrap()
-                .text_color(t.c.graphite)
+                .bg(row_bg)
+                .text_color(row_fg)
                 .cursor(crate::cursors::hand())
-                .hover(|s| s.bg(t.c.shelf).text_color(t.c.ink))
+                .on_hover(on_hover)
                 .press_item(t, move |_, window, cx| {
                     cx.stop_propagation();
                     on_close_c(window, cx);
