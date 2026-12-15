@@ -1,5 +1,7 @@
 //! Thread card, inline thread body, marks-mode card, dialog thread body, and `ThreadMenu`
 //! (`Thread.svelte`, `ThreadMenu.svelte`, `Sources.svelte`, spec 4.6 & 4.17).
+use std::collections::HashMap;
+use std::rc::Rc;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -17,7 +19,7 @@ use crate::theme::{theme, Theme, ThemeState};
 use crate::ui::text_field::{EnterKey, TextField, TextFieldEvent};
 use crate::ui::{self, icon_with_stroke, r, Icon, Stroke};
 use crate::views::drawing::{render_drawing_card, DrawingSize, OnLarger};
-use crate::views::ink_text::{ask_about_symbol, render_ink_text, InkTextProps, OnAskSymbol};
+use crate::views::ink_text::{ask_about_symbol, parse_reply, render_ink_blocks, Block, InkTextProps, OnAskSymbol};
 use crate::views::thread_motion::{self, clip_wipe, ThreadMotion};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -166,6 +168,9 @@ pub const THREAD_MENU: ui::Rising = ui::Rising { origin: ui::Origin::TopRight, y
 /// Renders the `ThreadMenu` popover (`ThreadMenu.svelte`, spec 4.6).
 pub fn render_thread_menu(props: ThreadMenuProps<'_>, t: &Theme, window: &mut Window, cx: &mut App) -> Option<AnyElement> {
     let ThreadMenuProps { menu_id, open, thread, actions, threads, on_close, on_leave } = props;
+    if !ui::rising_live(menu_id.clone(), open, window, cx) {
+        return None;
+    }
     let keys = {
         let close = on_close.clone();
         ui::menu_keys(&menu_id.clone().into(), open, std::rc::Rc::new(move |w, cx| close(w, cx)), window, cx)
@@ -308,6 +313,8 @@ pub struct ThreadCard {
     seen: Option<usize>,
     overflows: bool,
     motion: ThreadMotion,
+    /// Parsed blocks per message id, keyed by the text they were parsed from.
+    parsed: HashMap<String, (String, Rc<Vec<Block>>)>,
 }
 
 impl ThreadCard {
@@ -344,7 +351,19 @@ impl ThreadCard {
             seen: None,
             overflows: false,
             motion: ThreadMotion::default(),
+            parsed: HashMap::new(),
         }
+    }
+
+    fn blocks_for(&mut self, id: &str, text: &str) -> Rc<Vec<Block>> {
+        if let Some((cached_text, blocks)) = self.parsed.get(id) {
+            if cached_text == text {
+                return blocks.clone();
+            }
+        }
+        let blocks = Rc::new(parse_reply(text));
+        self.parsed.insert(id.to_string(), (text.to_string(), blocks.clone()));
+        blocks
     }
 
     pub fn focus_handle(&self, cx: &App) -> FocusHandle {
@@ -431,7 +450,7 @@ impl ThreadCard {
 
 
     fn render_message(
-        &self,
+        &mut self,
         m: &Message,
         idx: usize,
         metrics: (f32, f32),
@@ -447,10 +466,11 @@ impl ThreadCard {
         } else {
             16.0
         };
+        let blocks = self.blocks_for(&m.id, &m.text);
 
         if m.author == Author::You {
             let is_margin = matches!(self.variant, ThreadVariant::Margin(_));
-            let ink = render_ink_text(
+            let ink = render_ink_blocks(
                 InkTextProps {
                     id: SharedString::from(format!("thread-ink-{}-{}", self.thread_id, m.id)).into(),
                     text: &m.text,
@@ -464,6 +484,7 @@ impl ThreadCard {
                     symbols: &[],
                     on_ask: None,
                 },
+                &blocks,
                 window,
                 cx,
             );
@@ -490,7 +511,7 @@ impl ThreadCard {
         }));
 
         let msg_font = if matches!(self.variant, ThreadVariant::Margin(_)) { t.font.serif } else { t.font.voice };
-        let ink_el = render_ink_text(
+        let ink_el = render_ink_blocks(
             InkTextProps {
                 id: SharedString::from(format!("thread-ink-{}-{}", self.thread_id, m.id)).into(),
                 text: &m.text,
@@ -504,6 +525,7 @@ impl ThreadCard {
                 symbols: &m.symbols,
                 on_ask,
             },
+            &blocks,
             window,
             cx,
         );
@@ -655,6 +677,9 @@ impl Render for ThreadCard {
             (thread, unfolded, waiting, fresh, first_elapsed_ms, drawn_fresh)
         };
         let is_open = matches!(self.variant, ThreadVariant::Dialog | ThreadVariant::Inline | ThreadVariant::Card) || unfolded;
+        if !self.parsed.is_empty() {
+            self.parsed.retain(|id, _| thread.messages.iter().any(|m| m.id == *id));
+        }
         let first = thread.messages.first().cloned();
         let replies = thread.messages.len().saturating_sub(1);
         let drawn = thread.messages.iter().find(|m| m.drawing != DrawingState::None).cloned();
@@ -827,7 +852,8 @@ impl Render for ThreadCard {
                     threads_open.update(cx, |th, cx| th.open_thread_in(Some(tid_open.clone()), window, cx));
                 });
             if let Some(m) = first {
-                btn = btn.child(render_ink_text(
+                let blocks = self.blocks_for(&m.id, &m.text);
+                btn = btn.child(render_ink_blocks(
                     InkTextProps {
                         id: SharedString::from(format!("thread-collapsed-ink-{}", m.id)).into(),
                         text: &m.text,
@@ -841,6 +867,7 @@ impl Render for ThreadCard {
                         symbols: &[],
                         on_ask: None,
                     },
+                    &blocks,
                     window,
                     cx,
                 ));

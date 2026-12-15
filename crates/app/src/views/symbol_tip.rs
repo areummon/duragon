@@ -49,13 +49,17 @@ impl TipFade {
 }
 
 
+/// Consecutive symbol visits within this window belong to the same render frame; real monotonic clocks advance a few
+/// microseconds between symbols during one draw.
+const SAME_FRAME_GAP: Duration = Duration::from_millis(2);
+
 /// Who the tip belongs to, and how visible it is.
 #[derive(Default)]
 pub struct SymbolTip {
     owner: Option<ElementId>,
     fade: Option<TipFade>,
-    last_frame: Option<Instant>,
-    owner_seen: Option<Instant>,
+    last_visit: Option<Instant>,
+    owner_seen_this_frame: bool,
 }
 
 impl Global for SymbolTip {}
@@ -64,11 +68,17 @@ impl SymbolTip {
     /// A symbol reports each frame whether it wants the tip. Returns the tip's opacity when this symbol is the one
     /// drawing it, and `None` when another symbol is or the tip is gone.
     pub fn visit(&mut self, id: &ElementId, shown: bool, now: Instant) -> Option<(f32, bool)> {
-        if self.last_frame.is_some_and(|t| t != now) && self.owner.is_some() && self.owner_seen != self.last_frame {
-            self.owner = None;
-            self.fade = Some(TipFade::new(now));
+        let new_frame = self
+            .last_visit
+            .is_some_and(|prev| now.saturating_duration_since(prev) >= SAME_FRAME_GAP);
+        if new_frame {
+            if self.owner.is_some() && !self.owner_seen_this_frame {
+                self.owner = None;
+                self.fade = Some(TipFade::new(now));
+            }
+            self.owner_seen_this_frame = false;
         }
-        self.last_frame = Some(now);
+        self.last_visit = Some(now);
         let fade = self.fade.get_or_insert_with(|| TipFade::new(now));
         if shown {
             self.owner = Some(id.clone());
@@ -76,7 +86,7 @@ impl SymbolTip {
         if self.owner.as_ref() != Some(id) {
             return None;
         }
-        self.owner_seen = Some(now);
+        self.owner_seen_this_frame = true;
         fade.aim(shown, now);
         let opacity = fade.opacity(now);
         let running = !fade.settled(now);
@@ -160,5 +170,34 @@ mod tests {
         let half = tip.visit(&b, true, ms(t0, 375)).unwrap().0;
         assert!((half - tokens::UI.ease.sample(0.5)).abs() < 1e-4, "{half}");
         assert_eq!(tip.visit(&b, true, ms(t0, 450)), Some((1.0, false)));
+    }
+
+    #[test]
+    fn visiting_multiple_symbols_with_monotonic_timestamps_in_one_frame_does_not_reset_fade() {
+        let (mut tip, t0, a, b, c) = (SymbolTip::default(), Instant::now(), id("a"), id("b"), id("c"));
+        let us = |base: Instant, n: u64| base + Duration::from_micros(n);
+
+        // Frame 0: `c` is hovered as the 3rd symbol visited with strictly increasing timestamps.
+        assert!(tip.visit(&a, false, t0).is_none());
+        assert!(tip.visit(&b, false, us(t0, 5)).is_none());
+        assert_eq!(tip.visit(&c, true, us(t0, 10)), Some((0.0, true)));
+
+        // Frame 1 (75ms later): visiting `a` and `b` at distinct microsecond offsets must not reset `c`'s fade.
+        let t1 = ms(t0, 75);
+        assert!(tip.visit(&a, false, t1).is_none());
+        assert!(tip.visit(&b, false, us(t1, 5)).is_none());
+        let half = tip.visit(&c, true, us(t1, 10)).unwrap().0;
+        assert!((half - tokens::UI.ease.sample(0.5)).abs() < 1e-3, "expected ~halfway fade, got {half}");
+
+        // Frame 2 (150ms later): reaches full opacity and stays settled across subsequent frames.
+        let t2 = ms(t0, 150);
+        assert!(tip.visit(&a, false, t2).is_none());
+        assert!(tip.visit(&b, false, us(t2, 5)).is_none());
+        assert_eq!(tip.visit(&c, true, us(t2, 10)), Some((1.0, false)));
+
+        let t3 = ms(t0, 166);
+        assert!(tip.visit(&a, false, t3).is_none());
+        assert!(tip.visit(&b, false, us(t3, 5)).is_none());
+        assert_eq!(tip.visit(&c, true, us(t3, 10)), Some((1.0, false)));
     }
 }

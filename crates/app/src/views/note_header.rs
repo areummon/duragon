@@ -193,12 +193,16 @@ impl NoteHeaderRow {
 
     fn render_mind_popover(
         &self,
-        riddlers: &[Riddler],
         current_id: &str,
         t: &Theme,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
+        let open = self.open_menu == Some(HeaderMenu::Mind);
+        if !ui::rising_live("header-mind-popover", open, window, cx) {
+            return None;
+        }
+        let riddlers = Models::get(cx).library.read(cx).minds.clone();
         let builtins: Vec<&Riddler> = riddlers.iter().filter(|r| r.builtin).collect();
         let custom: Vec<&Riddler> = riddlers.iter().filter(|r| !r.builtin).collect();
         let vh = f32::from(window.viewport_size().height);
@@ -318,11 +322,15 @@ impl NoteHeaderRow {
                 .child(manage_btn),
         );
 
-        let pop = ui::popover("header-mind-popover", self.open_menu == Some(HeaderMenu::Mind), ui::Origin::TopLeft, content, self.tab_close(cx), window, cx)?;
+        let pop = ui::popover("header-mind-popover", open, ui::Origin::TopLeft, content, self.tab_close(cx), window, cx)?;
         Some(deferred(div().absolute().left_0().top(px(36.)).child(pop)).with_priority(30).into_any_element())
     }
 
     fn render_mode_popover(&self, current: ReadingMode, t: &Theme, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let open = self.open_menu == Some(HeaderMenu::Mode);
+        if !ui::rising_live("header-mode-popover", open, window, cx) {
+            return None;
+        }
         let modes = [
             (
                 ReadingMode::Thinks,
@@ -394,11 +402,15 @@ impl NoteHeaderRow {
             content = content.child(row);
         }
 
-        let pop = ui::popover("header-mode-popover", self.open_menu == Some(HeaderMenu::Mode), ui::Origin::TopLeft, content, self.tab_close(cx), window, cx)?;
+        let pop = ui::popover("header-mode-popover", open, ui::Origin::TopLeft, content, self.tab_close(cx), window, cx)?;
         Some(deferred(div().absolute().left_0().top(px(36.)).child(pop)).with_priority(30).into_any_element())
     }
 
     fn render_export_popover(&self, t: &Theme, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let open = self.open_menu == Some(HeaderMenu::Export);
+        if !ui::rising_live("header-export-popover", open, window, cx) {
+            return None;
+        }
         let entries = [
             ("header-export-md", "Markdown", ExportFormat::Markdown),
             ("header-export-docx", "Word", ExportFormat::Docx),
@@ -445,9 +457,7 @@ impl NoteHeaderRow {
             );
         }
 
-        let enter = crate::motion::Enter::Rise { y: -4.0, scale: 0.97, ms: 180 };
-        let keys = ui::menu_keys(&"header-export-menu".into(), self.open_menu == Some(HeaderMenu::Export), self.tab_close(cx), window, cx);
-        let v = crate::motion::presence("header-export-presence", self.open_menu == Some(HeaderMenu::Export), enter, window, cx)?;
+        let keys = ui::menu_keys(&"header-export-menu".into(), open, self.tab_close(cx), window, cx);
         let card = keys
             .wrap(div().id("header-export-card"))
             .bg(t.c.paper)
@@ -465,7 +475,7 @@ impl NoteHeaderRow {
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .on_scroll(|_, _, cx| cx.stop_propagation())
             .child(content);
-        let pop = crate::motion::VisualExt::visual_with_origin(card, "header-export-visual", v, point(1.0, 0.0));
+        let pop = ui::rising("header-export-popover", open, ui::Rising::popover(ui::Origin::TopRight), card, window, cx)?;
         Some(deferred(div().absolute().right_0().top(px(36.)).child(pop)).with_priority(30).into_any_element())
     }
 }
@@ -476,11 +486,16 @@ impl Render for NoteHeaderRow {
         let Some(scope) = models.session.read(cx).scope().cloned() else {
             return div().into_any_element();
         };
-        let note = scope.note.read(cx).note.clone();
-        let riddlers = models.library.read(cx).minds.clone();
-        let mind_name = riddlers
+        let (riddler_id, brief_empty, mode, voice_on, web_on) = {
+            let n = &scope.note.read(cx).note;
+            (n.riddler_id.clone(), n.brief.trim().is_empty(), n.mode, n.voice_on, n.web_on)
+        };
+        let mind_name = models
+            .library
+            .read(cx)
+            .minds
             .iter()
-            .find(|r| r.id == note.riddler_id)
+            .find(|r| r.id == riddler_id)
             .map(|r| r.name.clone())
             .unwrap_or_else(|| "Duragon".to_string());
         let scrolled = models.layout.read(cx).scrolled;
@@ -507,12 +522,12 @@ impl Render for NoteHeaderRow {
             cx,
         );
         let mut mind_slot = div().relative().child(mind_btn);
-        if let Some(pop) = self.render_mind_popover(&riddlers, &note.riddler_id, &t, window, cx) {
+        if let Some(pop) = self.render_mind_popover(&riddler_id, &t, window, cx) {
             mind_slot = mind_slot.child(pop);
         }
 
         // 2. Tell <mind> (hidden when brief is present)
-        let tell_el = if note.brief.trim().is_empty() {
+        let tell_el = if brief_empty {
             Some(self.render_item_button(
                 ItemBtnSpec { test_id: TestId::HeaderTell, expanded: tell_open, icon_only: false, gap_px: 6.0 },
                 vec![
@@ -541,7 +556,7 @@ impl Render for NoteHeaderRow {
         };
 
         // 3. Reading mode picker slot
-        let (mode_icon, mode_label) = match note.mode {
+        let (mode_icon, mode_label) = match mode {
             ReadingMode::Thinks => (
                 icon_with_stroke(Icon::Lightbulb, r(15.), Stroke::W15).text_color(t.c.bulb),
                 "Thinks with you",
@@ -567,12 +582,11 @@ impl Render for NoteHeaderRow {
             cx,
         );
         let mut mode_slot = div().relative().child(mode_btn);
-        if let Some(pop) = self.render_mode_popover(note.mode, &t, window, cx) {
+        if let Some(pop) = self.render_mode_popover(mode, &t, window, cx) {
             mode_slot = mode_slot.child(pop);
         }
 
         // 4. Voice switch
-        let voice_on = note.voice_on;
         let voice_btn = self.render_item_button(
             ItemBtnSpec { test_id: TestId::HeaderVoice, expanded: false, icon_only: false, gap_px: 5.0 },
             vec![
@@ -590,7 +604,6 @@ impl Render for NoteHeaderRow {
         );
 
         // 5. Web switch
-        let web_on = note.web_on;
         let web_btn = self.render_item_button(
             ItemBtnSpec { test_id: TestId::HeaderWeb, expanded: false, icon_only: false, gap_px: 5.0 },
             vec![

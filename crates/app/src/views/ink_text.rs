@@ -5,8 +5,10 @@
 //! Fresh messages animate word by word (19ms stagger, 640ms `Ease::Ink`, sepia-to-riddle color
 //! shift), respecting `reduced_motion`. Formula symbols explained by the model get dotted underlines,
 //! hover tooltips, and click-to-ask handlers.
+use std::collections::{HashMap, VecDeque};
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::ops::Range;
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock, Mutex};
 
 use crate::ui::KeyStop;
 use duragon_core::model::Symbol;
@@ -489,11 +491,86 @@ pub fn mark_symbols_with_color(tex: &str, symbols: &[Symbol]) -> (String, Vec<us
     (out, occ_to_sym)
 }
 
+const SYMBOL_LOCATE_CACHE: usize = 128;
+
+struct SymbolLocateEntry {
+    tex: String,
+    display: bool,
+    font_size_bits: u32,
+    symbols: Vec<(String, String)>,
+    located: Vec<LocatedSymbol>,
+}
+
+impl SymbolLocateEntry {
+    fn matches(&self, tex: &str, display: bool, font_size_bits: u32, symbols: &[Symbol]) -> bool {
+        self.display == display
+            && self.font_size_bits == font_size_bits
+            && self.tex == tex
+            && self.symbols.len() == symbols.len()
+            && self.symbols.iter().zip(symbols).all(|((t, m), s)| t == &s.tex && m == &s.meaning)
+    }
+}
+
+#[derive(Default)]
+struct SymbolLocateCache {
+    map: HashMap<u64, SymbolLocateEntry>,
+    order: VecDeque<u64>,
+}
+
 /// Locates explained `symbols` inside a formula rendered at `font_size`, returning their bounding boxes.
 pub fn locate_symbols_in_tex(tex: &str, display: bool, font_size: f32, symbols: &[Symbol]) -> Vec<LocatedSymbol> {
     if symbols.is_empty() {
         return Vec::new();
     }
+    static CACHE: LazyLock<Mutex<SymbolLocateCache>> = LazyLock::new(Default::default);
+    let font_size_bits = font_size.to_bits();
+    let key = {
+        let mut h = DefaultHasher::new();
+        tex.hash(&mut h);
+        display.hash(&mut h);
+        font_size_bits.hash(&mut h);
+        symbols.len().hash(&mut h);
+        for s in symbols {
+            s.tex.hash(&mut h);
+            s.meaning.hash(&mut h);
+        }
+        h.finish()
+    };
+    {
+        let cache = CACHE.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(entry) = cache.map.get(&key) {
+            if entry.matches(tex, display, font_size_bits, symbols) {
+                return entry.located.clone();
+            }
+        }
+    }
+
+    let located = locate_symbols_in_tex_uncached(tex, display, font_size, symbols);
+
+    let mut cache = CACHE.lock().unwrap_or_else(|e| e.into_inner());
+    let fresh_key = !cache.map.contains_key(&key);
+    if fresh_key {
+        while cache.order.len() >= SYMBOL_LOCATE_CACHE {
+            if let Some(old) = cache.order.pop_front() {
+                cache.map.remove(&old);
+            }
+        }
+        cache.order.push_back(key);
+    }
+    cache.map.insert(
+        key,
+        SymbolLocateEntry {
+            tex: tex.to_string(),
+            display,
+            font_size_bits,
+            symbols: symbols.iter().map(|s| (s.tex.clone(), s.meaning.clone())).collect(),
+            located: located.clone(),
+        },
+    );
+    located
+}
+
+fn locate_symbols_in_tex_uncached(tex: &str, display: bool, font_size: f32, symbols: &[Symbol]) -> Vec<LocatedSymbol> {
     let (marked, occ_to_sym) = mark_symbols_with_color(tex, symbols);
     if occ_to_sym.is_empty() {
         return Vec::new();

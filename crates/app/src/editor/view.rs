@@ -24,7 +24,7 @@ use gpui_kit::base::{Scrollbar, ScrollbarMode};
 use gpui_kit::*;
 
 use super::bindings;
-use super::caret::CaretOverlay;
+use super::caret::{CaretOverlay, PlaceholderEntry, PlaceholderOverlay, PlaceholderPaint};
 use super::element::{EditorElement, LeafInfo};
 use super::geometry::FrameGeometry;
 use super::layout::{estimate, gap, Ctx, ITEM_GAP, LINE_HEIGHT};
@@ -374,6 +374,19 @@ impl NoteEditor {
         self.riddle.anchors.range(thread_id)
     }
 
+    fn cached_block_height(&self, block: &Node, width: f32, size: f32) -> f32 {
+        if let Some(&h) = self.heights.get(&block.key()) {
+            return h;
+        }
+        let key = (width.to_bits(), size.to_bits());
+        if let Some((k, e)) = self.estimates.get(&block.key()) {
+            if *k == key {
+                return *e;
+            }
+        }
+        estimate(block, width, size)
+    }
+
     /// Top-of-block `(BlockKey, y)` in editor-local pixels for the top-level block containing `pos`,
     /// using measured heights where available and estimates elsewhere (matching `NoteEditor::layout`).
     pub fn block_top_for_pos(&self, pos: Pos, width: f32, size: f32) -> Option<(BlockKey, f32)> {
@@ -395,7 +408,7 @@ impl NoteEditor {
             if pos.get() <= end {
                 return Some((block.key(), y));
             }
-            let h = self.heights.get(&block.key()).copied().unwrap_or_else(|| estimate(block, width, size));
+            let h = self.cached_block_height(block, width, size);
             y += h;
             prev = Some(c);
             cur = end;
@@ -421,7 +434,7 @@ impl NoteEditor {
                 _ => 0.0,
             };
             let end = cur + block.size();
-            let h = self.heights.get(&block.key()).copied().unwrap_or_else(|| estimate(block, width, size));
+            let h = self.cached_block_height(block, width, size);
             if pos.get() <= end {
                 let local = pos.get().saturating_sub(cur + 1);
                 let intra = super::layout::estimate_pos_offset(block, local, width, size).min((h - size).max(0.0));
@@ -1455,6 +1468,7 @@ struct Draw<'a, 'b> {
     code_scrolls: &'a mut HashMap<u64, ScrollHandle>,
     code_tools: &'a super::code_tools::CodeToolsState,
     placeholder: Option<(String, f32)>,
+    placeholder_overlay: Option<&'a PlaceholderOverlay>,
     t: &'a Theme,
     window: &'a mut Window,
     cx: &'a mut Context<'b, NoteEditor>,
@@ -1467,6 +1481,37 @@ impl Draw<'_, '_> {
     }
 
     fn placeholder_overlay(&mut self, leaf_key: u64, text: String, opacity: f32) -> AnyElement {
+        if let Some(overlay) = self.placeholder_overlay {
+            overlay.slot.0.borrow_mut().entries.push(PlaceholderEntry {
+                leaf_key,
+                text: SharedString::from(text),
+                opacity,
+                faint: self.t.c.faint,
+                paint: None,
+            });
+            let slot = overlay.slot.clone();
+            return canvas(
+                move |bounds, window, _| {
+                    let paint = PlaceholderPaint {
+                        bounds,
+                        mask: window.content_mask(),
+                        text_style: window.text_style(),
+                        line_height: window.line_height(),
+                        rem_size: window.rem_size(),
+                        element_opacity: window.element_opacity(),
+                    };
+                    let mut state = slot.0.borrow_mut();
+                    if let Some(entry) = state.entries.iter_mut().find(|e| e.leaf_key == leaf_key) {
+                        entry.paint = Some(paint);
+                    }
+                },
+                |_, _, _, _| {},
+            )
+            .absolute()
+            .top_0()
+            .left_0()
+            .into_any_element();
+        }
         let fade = crate::views::thread_motion::placeholder_in(SharedString::from(format!("placeholder-{leaf_key}")), self.window, self.cx);
         let color = Hsla::from(self.t.c.faint).opacity(opacity * fade);
         div()
@@ -1892,6 +1937,10 @@ impl Render for NoteEditor {
 
         self.rendered = blocks.iter().map(Node::key).collect();
         self.math_atoms_frame.clear();
+        let placeholder_overlay = cx.try_global::<PlaceholderOverlay>().cloned();
+        if let Some(ref overlay) = placeholder_overlay {
+            overlay.clear();
+        }
         let mut leaf_infos = Vec::new();
         let mut items: Vec<AnyElement> = Vec::with_capacity(blocks.len());
         for (k, (b, p)) in blocks.iter().zip(&projected).enumerate() {
@@ -1923,6 +1972,7 @@ impl Render for NoteEditor {
                 code_scrolls: &mut self.code_scrolls,
                 code_tools: &self.code_tools,
                 placeholder,
+                placeholder_overlay: placeholder_overlay.as_ref(),
                 t: &t,
                 window,
                 cx,
@@ -1937,9 +1987,15 @@ impl Render for NoteEditor {
         }
         // Entries for blocks that left the document are dropped once they could outnumber the live ones, rather than
         // walking the whole document on every edit.
-        if self.projection.len() + self.code_scrolls.len() > 2 * self.state.doc.children().len() + 64 {
+        let limit = 2 * self.state.doc.children().len() + 64;
+        if self.projection.len() + self.code_scrolls.len() > limit
+            || self.heights.len() > limit
+            || self.estimates.len() > limit
+        {
             let live: std::collections::HashSet<BlockKey> = self.state.doc.children().iter().map(Node::key).collect();
             self.projection.retain(|k| live.contains(&k));
+            self.heights.retain(|k, _| live.contains(k));
+            self.estimates.retain(|k, _| live.contains(k));
             let mut code_keys = Vec::new();
             collect_code_keys(&self.state.doc, &mut code_keys);
             let live_code: std::collections::HashSet<u64> = code_keys.into_iter().collect();

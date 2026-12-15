@@ -4,7 +4,7 @@
 //! highlight.js, which the Tauri app runs, names a language by its own name or an alias (`js`, `py`) and falls back to
 //! auto-detection for an unlabeled or unknown-language block. Here a label resolves through `LANGUAGES`, and `detect` stands in
 //! for `highlightAuto` on the rest. bat has no grammar for vbnet or wasm: 35 of the 37.
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::ops::Range;
 use std::sync::{LazyLock, Mutex};
@@ -185,8 +185,53 @@ fn names_a_language(label: Option<&str>) -> bool {
     LANGUAGES.iter().any(|(name, aliases, _)| *name == label || aliases.contains(&label.as_str()))
 }
 
+const HIGHLIGHT_CACHE: usize = 128;
+const HIGHLIGHT_CACHE_MAX_BYTES: usize = 32_768;
+
+type HighlightSpan = (Range<usize>, Role);
+
+#[derive(Default)]
+struct HighlightCache {
+    map: HashMap<(u64, usize), Vec<HighlightSpan>>,
+    order: VecDeque<(u64, usize)>,
+}
+
 /// The coloured spans of `code`: ordered, non-overlapping, with plain stretches left out.
 pub fn highlight(label: Option<&str>, code: &str) -> Vec<(Range<usize>, Role)> {
+    if code.is_empty() {
+        return Vec::new();
+    }
+    if code.len() > HIGHLIGHT_CACHE_MAX_BYTES {
+        return highlight_uncached(label, code);
+    }
+    static CACHE: LazyLock<Mutex<HighlightCache>> = LazyLock::new(Default::default);
+    let key = {
+        let mut h = DefaultHasher::new();
+        label.hash(&mut h);
+        code.hash(&mut h);
+        (h.finish(), code.len())
+    };
+    {
+        let cache = CACHE.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(spans) = cache.map.get(&key) {
+            return spans.clone();
+        }
+    }
+    let out = highlight_uncached(label, code);
+    let mut cache = CACHE.lock().unwrap_or_else(|e| e.into_inner());
+    if !cache.map.contains_key(&key) {
+        while cache.order.len() >= HIGHLIGHT_CACHE {
+            if let Some(old) = cache.order.pop_front() {
+                cache.map.remove(&old);
+            }
+        }
+        cache.order.push_back(key);
+        cache.map.insert(key, out.clone());
+    }
+    out
+}
+
+fn highlight_uncached(label: Option<&str>, code: &str) -> Vec<(Range<usize>, Role)> {
     let Some(syntax) = label.and_then(syntax_for).or_else(|| (!names_a_language(label)).then(|| detect(code)).flatten()) else {
         return Vec::new();
     };

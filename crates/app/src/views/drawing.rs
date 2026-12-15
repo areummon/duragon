@@ -99,6 +99,7 @@ pub struct RenderedDrawing {
     /// Step captions extracted from `<g data-step data-caption="...">`.
     pub captions: Vec<String>,
     /// Raw RGBA bytes (2x scale) for testing theme pixel changes.
+    #[cfg(any(test, feature = "test-support"))]
     pub rgba: Arc<[u8]>,
 }
 
@@ -501,6 +502,7 @@ fn isolate_step_layer(preprocessed_svg: &str, target_step: Option<usize>) -> Str
 
 struct RasterizedTree {
     image: Arc<RenderImage>,
+    #[cfg(any(test, feature = "test-support"))]
     rgba: Arc<[u8]>,
     width: f32,
     height: f32,
@@ -517,17 +519,17 @@ fn rasterize_svg_tree(active_svg: &str, opts: &resvg::usvg::Options<'static>) ->
     let mut pm = resvg::tiny_skia::Pixmap::new(pw, ph).ok_or_else(|| "pixmap allocation failed".to_string())?;
     resvg::render(&tree, resvg::tiny_skia::Transform::from_scale(RASTER_SCALE, RASTER_SCALE), &mut pm.as_mut());
 
-    // Convert premultiplied tiny_skia RGBA to unpremultiplied BGRA for GPUI RenderImage,
-    // and keep unpremultiplied RGBA copy for test inspection.
+    // Convert premultiplied tiny_skia RGBA to unpremultiplied BGRA for GPUI RenderImage.
     let src = pm.data();
     let mut bgra = vec![0u8; src.len()];
+    #[cfg(any(test, feature = "test-support"))]
     let mut rgba = vec![0u8; src.len()];
-    for ((s, d_bgra), d_rgba) in src
+    for (i, (s, d_bgra)) in src
         .as_chunks::<4>()
         .0
         .iter()
         .zip(bgra.as_chunks_mut::<4>().0.iter_mut())
-        .zip(rgba.as_chunks_mut::<4>().0.iter_mut())
+        .enumerate()
     {
         let a = s[3];
         if a == 0 {
@@ -541,15 +543,27 @@ fn rasterize_svg_tree(active_svg: &str, opts: &resvg::usvg::Options<'static>) ->
         d_bgra[1] = ug;
         d_bgra[2] = ur;
         d_bgra[3] = a;
-        d_rgba[0] = ur;
-        d_rgba[1] = ug;
-        d_rgba[2] = ub;
-        d_rgba[3] = a;
+        #[cfg(any(test, feature = "test-support"))]
+        {
+            let base = i * 4;
+            rgba[base] = ur;
+            rgba[base + 1] = ug;
+            rgba[base + 2] = ub;
+            rgba[base + 3] = a;
+        }
+        #[cfg(not(any(test, feature = "test-support")))]
+        let _ = i;
     }
 
     let img = image::RgbaImage::from_raw(pw, ph, bgra).ok_or_else(|| "image buffer mismatch".to_string())?;
     let render_img = Arc::new(RenderImage::new(smallvec![image::Frame::new(img)]));
-    Ok(RasterizedTree { image: render_img, rgba: Arc::from(rgba), width: logical_w, height: logical_h })
+    Ok(RasterizedTree {
+        image: render_img,
+        #[cfg(any(test, feature = "test-support"))]
+        rgba: Arc::from(rgba),
+        width: logical_w,
+        height: logical_h,
+    })
 }
 
 /// Renders an AI SVG drawing into cached per-step layers (`base` + `steps[0..N]`) sharing a single
@@ -631,7 +645,14 @@ fn rasterize_drawing(svg: &str, t: &Theme, shown_steps: Option<usize>) -> Result
     }
 
     let r = rasterize_svg_tree(&active_svg, &opts)?;
-    Ok(Arc::new(RenderedDrawing { image: r.image, width: r.width, height: r.height, captions, rgba: r.rgba }))
+    Ok(Arc::new(RenderedDrawing {
+        image: r.image,
+        width: r.width,
+        height: r.height,
+        captions,
+        #[cfg(any(test, feature = "test-support"))]
+        rgba: r.rgba,
+    }))
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -849,10 +870,11 @@ pub fn render_drawing_card(
             } else if let Some((step, ms)) = wake {
                 if state.read(cx).waking_for != Some(step) {
                     state.update(cx, |s, _| s.waking_for = Some(step));
+                    let view = window.current_view();
                     window
                         .spawn(cx, async move |cx| {
                             cx.background_executor().timer(Duration::from_millis(ms.ceil() as u64)).await;
-                            let _ = cx.update(|window, _| window.refresh());
+                            let _ = cx.update(|_, cx| cx.notify(view));
                         })
                         .detach();
                 }
@@ -985,6 +1007,7 @@ pub fn render_drawing_card(
                 let st_prev = state.clone();
                 let st_next = state.clone();
                 let st_replay = state.clone();
+                let view = window.current_view();
 
                 let controls = div()
                     .flex()
@@ -1002,8 +1025,9 @@ pub fn render_drawing_card(
                         prev_disabled,
                         window,
                         cx,
-                        move |_, window, cx| {
+                        move |_, _, cx| {
                             let now = cx.background_executor().now();
+                            let mut changed = false;
                             st_prev.update(cx, |s, cx| {
                                 let prev = s.shown;
                                 s.stop_autoplay(now);
@@ -1012,10 +1036,13 @@ pub fn render_drawing_card(
                                     if let Some(slot) = s.transitions.get_mut(s.shown) {
                                         *slot = Some(StepTransition::Hide(now));
                                     }
-                                    window.refresh();
+                                    changed = true;
                                 }
                                 cx.notify();
                             });
+                            if changed {
+                                cx.notify(view);
+                            }
                         },
                     ))
                     .child(
@@ -1031,8 +1058,9 @@ pub fn render_drawing_card(
                         next_disabled,
                         window,
                         cx,
-                        move |_, window, cx| {
+                        move |_, _, cx| {
                             let now = cx.background_executor().now();
+                            let mut changed = false;
                             st_next.update(cx, |s, cx| {
                                 let prev = s.shown;
                                 s.stop_autoplay(now);
@@ -1041,10 +1069,13 @@ pub fn render_drawing_card(
                                     if let Some(slot) = s.transitions.get_mut(prev) {
                                         *slot = Some(StepTransition::Reveal(now));
                                     }
-                                    window.refresh();
+                                    changed = true;
                                 }
                                 cx.notify();
                             });
+                            if changed {
+                                cx.notify(view);
+                            }
                         },
                     ))
                     .child(step_button(
@@ -1054,7 +1085,7 @@ pub fn render_drawing_card(
                         false,
                         window,
                         cx,
-                        move |_, window, cx| {
+                        move |_, _, cx| {
                             let now = cx.background_executor().now();
                             st_replay.update(cx, |s, cx| {
                                 s.transitions.fill(None);
@@ -1062,9 +1093,9 @@ pub fn render_drawing_card(
                                 s.playing = true;
                                 s.started_at = now;
                                 s.waking_for = None;
-                                window.refresh();
                                 cx.notify();
                             });
+                            cx.notify(view);
                         },
                     ));
 

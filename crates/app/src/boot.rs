@@ -1,5 +1,7 @@
 //! Wires the app together: the kit, fonts, theme, the core's services, the event pump, the models,
 //! and the app keymap interceptor.
+use std::time::Duration;
+
 use gpui_kit::{
     px, size, AnyWindowHandle, App, AppContext, Bounds, Context, Entity, Pixels, Render, Size, TitlebarOptions, Window,
     WindowBackgroundAppearance, WindowBounds, WindowOptions,
@@ -47,6 +49,9 @@ pub fn window_options(cx: &App, window_size: Size<Pixels>) -> WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(Bounds::centered(None, window_size, cx))),
         // gpui has no window background colour: the root view paints `paper` on its first frame.
         window_background: WindowBackgroundAppearance::Opaque,
+        // Keep 60 FPS under low-power mode or transient inactivity; Duragon idles at ~0 ticks when no animations run.
+        inactive_frame_interval: Some(Duration::from_micros(16_667)),
+        low_power_frame_interval: Some(Duration::from_micros(16_667)),
         ..Default::default()
     }
 }

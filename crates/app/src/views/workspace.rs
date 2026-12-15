@@ -4,19 +4,18 @@
 //! modals (Palette, Trash, History, Customize, MindDialog), page-width drag cursor cover,
 //! Toast, and the G1 exact theme cross-fade overlay in spec 4 Z-order.
 use std::sync::Arc;
-use std::time::{Duration, Instant};
 
 use gpui_kit::*;
 
 use duragon_editor::vim::{Pending, VimMode};
 
-use crate::editor::caret::CaretLayer;
+use crate::editor::caret::{CaretLayer, PlaceholderLayer, PlaceholderOverlay};
 use crate::editor::find_bar::{ActiveFindBar, FindBar};
 use crate::editor::menus::render_inline_menu;
 use crate::editor::toolbar::{ActiveToolbar, SelectionToolbar};
 use crate::motion::{self, tokens};
 use crate::state::{Layer, LayersEvent, Models, VoiceMode};
-use crate::theme::{theme, ThemeState, SWITCH_MS};
+use crate::theme::{theme, ThemeState};
 use crate::ui;
 use crate::verify::test_id::{TestId, TestIdExt};
 
@@ -37,7 +36,6 @@ use super::trash::TrashDialog;
 struct ThemeCrossFade {
     snapshot: Arc<RenderImage>,
     generation: u64,
-    started_at: Instant,
 }
 
 impl Global for ThemeCrossFade {}
@@ -50,7 +48,7 @@ fn start_theme_cross_fade(window: &mut Window, cx: &mut App) {
     }
     if let Ok(snapshot) = window.snapshot_frame() {
         let generation = cx.global::<ThemeState>().generation();
-        cx.set_global(ThemeCrossFade { snapshot, generation, started_at: cx.background_executor().now() });
+        cx.set_global(ThemeCrossFade { snapshot, generation });
     }
 }
 
@@ -81,6 +79,8 @@ pub struct Workspace {
     toast_trail: Vec<ToastSnap>,
     /// The listening pill is its own view so mic levels do not redraw the workspace.
     listening_pill: Entity<ListeningPillView>,
+    /// Draws empty-block placeholders above the page so their fade-in does not repaint the note.
+    placeholders: Entity<PlaceholderLayer>,
     /// Draws the note caret above the page, so a blink redraws only the caret.
     caret: Entity<CaretLayer>,
     /// Number of times `Workspace::render` has run (used by idle-frame tests).
@@ -145,6 +145,7 @@ impl Workspace {
             mind_dialog: cx.new(|cx| MindDialog::new(window, cx)),
             toast_trail: Vec::new(),
             listening_pill: cx.new(ListeningPillView::new),
+            placeholders: PlaceholderLayer::install(cx),
             caret: CaretLayer::install(cx),
             render_count: 0,
             owed: None,
@@ -307,6 +308,9 @@ impl Render for Workspace {
         let active_editor = session.scope().and_then(|s| s.editor.clone());
         let active_editor_id = active_editor.as_ref().map(Entity::entity_id);
         if self.observed_editor.as_ref().map(|(id, _)| *id) != active_editor_id {
+            if let Some(overlay) = cx.try_global::<PlaceholderOverlay>() {
+                overlay.clear();
+            }
             // Find belongs to one note: `Editor.svelte` resets it whenever a note mounts or tears down.
             if models.layers.read(cx).is_open(&Layer::FindBar) {
                 let layers = models.layers.clone();
@@ -397,6 +401,7 @@ impl Render for Workspace {
             )
             // 1. Page stage (z auto)
             .child(self.page.clone().cached_flow(StyleRefinement::default().size_full()))
+            .child(self.placeholders.clone())
             .child(self.caret.clone());
 
         // 2. Vim mode pill (z 5, hidden while an overlay is open).
@@ -489,22 +494,17 @@ impl Render for Workspace {
         }
 
         // 9. Theme cross-fade: the old frame over everything, deferred popovers included.
-        let fade = cx
-            .try_global::<ThemeCrossFade>()
-            .map(|f| (f.snapshot.clone(), f.generation, cx.background_executor().now().saturating_duration_since(f.started_at)));
-        match fade {
-            Some((snapshot, generation, elapsed)) if elapsed < Duration::from_millis(SWITCH_MS) => {
-                let old = motion::frames(tokens::THEME.ease, [(0.0, 1.0f32), (1.0, 0.0)]);
-                let id = SharedString::from(format!("theme-cross-fade-{generation}"));
-                let opacity = motion::keyframes(id, &old, tokens::THEME, false, motion::Reduced::Same, window, cx);
+        if let Some((snapshot, generation)) = cx.try_global::<ThemeCrossFade>().map(|f| (f.snapshot.clone(), f.generation)) {
+            let old = motion::frames(tokens::THEME.ease, [(0.0, 1.0f32), (1.0, 0.0)]);
+            let id = SharedString::from(format!("theme-cross-fade-{generation}"));
+            let opacity = motion::keyframes(id, &old, tokens::THEME, false, motion::Reduced::Same, window, cx);
+            if opacity <= 0.001 {
+                let fade = cx.remove_global::<ThemeCrossFade>();
+                let _ = window.drop_image(fade.snapshot);
+            } else {
                 let overlay = div().id("theme-cross-fade-overlay").absolute().inset_0().opacity(opacity).child(img(ImageSource::Render(snapshot)).size_full());
                 root = root.child(deferred(overlay).with_priority(usize::MAX));
             }
-            Some(_) => {
-                let fade = cx.remove_global::<ThemeCrossFade>();
-                let _ = window.drop_image(fade.snapshot);
-            }
-            None => {}
         }
 
         root.into_any_element()

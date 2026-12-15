@@ -81,15 +81,6 @@ impl TellCard {
         cx.notify();
     }
 
-    fn saved_brief(&self, cx: &App) -> String {
-        Models::get(cx)
-            .session
-            .read(cx)
-            .scope()
-            .map(|s| s.note.read(cx).note.brief.clone())
-            .unwrap_or_default()
-    }
-
     pub fn cancel(&self, window: &mut Window, cx: &mut Context<Self>) {
         Models::cloned(cx).layers.update(cx, |l, cx| {
             l.close(|layer| matches!(layer, Layer::TellCard), window, cx);
@@ -118,29 +109,28 @@ impl TellCard {
 impl Render for TellCard {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let models = Models::get(cx).clone();
-        let open = models.layers.read(cx).is_open(&Layer::TellCard);
-        if !ui::unfolding_live(UNFOLD_ID, open, window, cx) {
-            return div().into_any_element();
-        }
         let Some(scope) = models.session.read(cx).scope().cloned() else {
             return div().into_any_element();
         };
-        let note = scope.note.read(cx).note.clone();
+        let (brief, riddler_id) = {
+            let n = &scope.note.read(cx).note;
+            (n.brief.clone(), n.riddler_id.clone())
+        };
         if self.note_id.as_deref() != Some(scope.id.as_str()) {
             self.note_id = Some(scope.id.clone());
-            self.brief.update(cx, |f, cx| f.set_text(&note.brief, cx));
+            self.brief.update(cx, |f, cx| f.set_text(&brief, cx));
         }
         let mind_name = models
             .library
             .read(cx)
             .minds
             .iter()
-            .find(|r| r.id == note.riddler_id)
+            .find(|r| r.id == riddler_id)
             .map(|r| r.name.clone())
             .unwrap_or_else(|| "Duragon".to_string());
 
         let t = theme(cx);
-        let changed = self.draft(cx).trim() != self.saved_brief(cx);
+        let changed = self.draft(cx).trim() != brief;
 
         let cancel_id = TestId::TellCancel.element_id();
         let (cancel_hov, on_cancel_hov) = ui::hover(&cancel_id, window, cx);
@@ -242,7 +232,7 @@ impl Render for TellCard {
                     .child(save_btn),
             );
 
-        ui::unfolding(UNFOLD_ID, open, 260, div().py(px(12.)).w_full().child(card), window, cx).unwrap_or_else(|| div().into_any_element())
+        div().py(px(12.)).w_full().child(card).into_any_element()
     }
 }
 

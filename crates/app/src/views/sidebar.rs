@@ -672,10 +672,21 @@ impl Sidebar {
         row.into_any_element()
     }
 
-    fn render_folder_tree(&self, folder: &Folder, folders: &[Folder], notes: &[NoteMeta], t: &Theme, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+    fn render_folder_tree(
+        &self,
+        folder: &Folder,
+        folders_by_parent: &HashMap<String, Vec<Folder>>,
+        notes_by_folder: &HashMap<String, Vec<NoteMeta>>,
+        t: &Theme,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let dragging = self.drag.is_some();
         let lifted = self.drag.as_ref().is_some_and(|d| d.item.kind == DragKind::Folder && d.item.id == folder.id);
-        let is_drop = self.drag.as_ref().is_some_and(|d| d.over.as_ref() == Some(&Some(folder.id.clone())));
+        let is_drop = self
+            .drag
+            .as_ref()
+            .is_some_and(|d| d.over.as_ref().and_then(|o| o.as_deref()) == Some(folder.id.as_str()));
         let is_collapsed = self.collapsed.contains(&folder.id);
         let menu_open = self.folder_menu.as_ref().is_some_and(|m| m.id == folder.id);
         let is_editing = self.editing.as_ref().is_some_and(|e| e.id.as_deref() == Some(folder.id.as_str()));
@@ -842,8 +853,8 @@ impl Sidebar {
         }
 
         let mut container = div().flex().flex_col().gap(px(2.)).child(row);
-        let child_folders: Vec<&Folder> = folders.iter().filter(|c| c.parent_id.as_deref() == Some(folder.id.as_str())).collect();
-        let child_notes: Vec<&NoteMeta> = notes.iter().filter(|n| n.folder_id.as_deref() == Some(folder.id.as_str())).collect();
+        let child_folders = folders_by_parent.get(&folder.id).map(Vec::as_slice).unwrap_or(&[]);
+        let child_notes = notes_by_folder.get(&folder.id).map(Vec::as_slice).unwrap_or(&[]);
         if !child_folders.is_empty() || !child_notes.is_empty() {
             let unfold_v = crate::motion::presence_local(
                 SharedString::from(format!("folder-unfold-{}", folder.id)),
@@ -855,7 +866,7 @@ impl Sidebar {
             if let Some(v) = unfold_v {
                 let mut children_div = div().pl(px(14.)).flex().flex_col().gap(px(2.));
                 for cf in child_folders {
-                    children_div = children_div.child(self.render_folder_tree(cf, folders, notes, t, window, cx));
+                    children_div = children_div.child(self.render_folder_tree(cf, folders_by_parent, notes_by_folder, t, window, cx));
                 }
                 for cn in child_notes {
                     children_div = children_div.child(self.render_note_row(cn, t, window, cx));
@@ -1161,6 +1172,9 @@ impl Sidebar {
     }
 
     fn render_settings_menu(&self, t: &Theme, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if !ui::rising_live("sidebar-settings-menu", self.settings_open, window, cx) {
+            return None;
+        }
         let km = Models::get(cx).keymap.read(cx);
         let k_copy = km.label_for(AppAction::CopyNote);
         let k_export = km.label_for(AppAction::ExportNote);
@@ -1283,9 +1297,6 @@ impl Render for Sidebar {
         let sidebar_w = 288.0f32.min(vw * 0.78);
         let sidebar_open = models.layers.read(cx).sidebar_open();
 
-        // Clear per-frame folder hitboxes before prepaint fills them again.
-        self.boxes.borrow_mut().folders.clear();
-
         let drawer_target = if sidebar_open { Visual::SHOWN } else { Visual::HIDDEN.with_offset(-24.0, 0.0) };
         let drawer_v = transition_visual("sidebar-drawer", drawer_target, tokens::DRAWER, window, cx);
 
@@ -1317,20 +1328,37 @@ impl Render for Sidebar {
 
         // Drawer panel (only mounted while visible, matching CSS `visibility: hidden` after 380ms).
         if drawer_v.opacity > 0.001 {
-            let lib = models.library.read(cx);
-            let notes = lib.notes.clone();
-            let folders = lib.folders.clone();
-            let total_notes = notes.len();
+            let (total_notes, shown_notes, root_folders, folders_by_parent, notes_by_folder) = {
+                let lib = models.library.read(cx);
+                let total_notes = lib.notes.len();
+                let mut shown_notes = Vec::with_capacity(if self.show_all { lib.notes.len() } else { 10 });
+                let mut notes_by_folder: HashMap<String, Vec<NoteMeta>> = HashMap::new();
+                for n in &lib.notes {
+                    match &n.folder_id {
+                        None => {
+                            if self.show_all || shown_notes.len() < 10 {
+                                shown_notes.push(n.clone());
+                            }
+                        }
+                        Some(fid) => {
+                            notes_by_folder.entry(fid.clone()).or_default().push(n.clone());
+                        }
+                    }
+                }
+                let mut root_folders = Vec::new();
+                let mut folders_by_parent: HashMap<String, Vec<Folder>> = HashMap::new();
+                for f in &lib.folders {
+                    match &f.parent_id {
+                        None => root_folders.push(f.clone()),
+                        Some(pid) => {
+                            folders_by_parent.entry(pid.clone()).or_default().push(f.clone());
+                        }
+                    }
+                }
+                (total_notes, shown_notes, root_folders, folders_by_parent, notes_by_folder)
+            };
             let find_kbd = SharedString::from(models.keymap.read(cx).label_for(AppAction::FindNote));
             let count_str = SharedString::from(total_notes.to_string());
-
-            let root_notes: Vec<&NoteMeta> = notes.iter().filter(|n| n.folder_id.is_none()).collect();
-            let shown_notes: &[&NoteMeta] = if self.show_all {
-                &root_notes
-            } else {
-                &root_notes[..root_notes.len().min(10)]
-            };
-            let root_folders: Vec<&Folder> = folders.iter().filter(|f| f.parent_id.is_none()).collect();
             let drop_root = self.drag.as_ref().is_some_and(|d| d.over == Some(None));
             let boxes_list = self.boxes.clone();
 
@@ -1392,12 +1420,12 @@ impl Render for Sidebar {
             if drop_root {
                 list_el = list_el.rounded(px(8.)).border_1().border_color(t.c.riddle_line);
             }
-            for n in shown_notes {
+            for n in &shown_notes {
                 list_el = list_el.child(self.render_note_row(n, &t, window, cx));
             }
             list_el = list_el.child(div().h(px(14.)).flex_none());
             for f in &root_folders {
-                list_el = list_el.child(self.render_folder_tree(f, &folders, &notes, &t, window, cx));
+                list_el = list_el.child(self.render_folder_tree(f, &folders_by_parent, &notes_by_folder, &t, window, cx));
             }
 
             if let Some(ref edit) = self.editing {
@@ -1517,6 +1545,14 @@ impl Render for Sidebar {
         }
         if let Some(pop) = self.render_settings_menu(&t, window, cx) {
             layer = layer.child(pop);
+        }
+
+        // Clear per-frame hitboxes after menus read the previous frame's bounds and before prepaint refills them.
+        {
+            let mut boxes = self.boxes.borrow_mut();
+            boxes.folders.clear();
+            boxes.note_more.clear();
+            boxes.folder_more.clear();
         }
 
         // Floating drag ghost (+14, +10 from pointer).

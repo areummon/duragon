@@ -45,6 +45,7 @@ pub struct Page {
     page_col_origin: Rc<Cell<Option<Point<Pixels>>>>,
     last_note_id: Option<String>,
     observed_chat: Option<(EntityId, Subscription)>,
+    last_margin_bottom: f32,
 }
 
 impl Page {
@@ -61,9 +62,14 @@ impl Page {
         let editor_bounds = Rc::new(Cell::new(None));
         let page_col_origin = Rc::new(Cell::new(None));
         let margin = cx.new(|cx| MarginLayer::new(page_col_origin.clone(), editor_bounds.clone(), cx));
-        cx.observe(&header, |_, _, cx| cx.notify()).detach();
-        cx.observe(&tell_card, |_, _, cx| cx.notify()).detach();
-        cx.observe(&margin, |_, _, cx| cx.notify()).detach();
+        cx.observe(&margin, |this, margin, cx| {
+            let next = margin.read(cx).margin_bottom();
+            if (next - this.last_margin_bottom).abs() > 0.5 {
+                this.last_margin_bottom = next;
+                cx.notify();
+            }
+        })
+        .detach();
         Self {
             scroll: ScrollHandle::new(),
             smooth: SmoothScroll::default(),
@@ -75,6 +81,7 @@ impl Page {
             page_col_origin,
             last_note_id: None,
             observed_chat: None,
+            last_margin_bottom: 0.0,
         }
     }
 
@@ -234,10 +241,8 @@ impl Page {
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
         let models = Models::get(cx).clone();
-        let backlinks = models.session.read(cx).backlinks.clone();
         let tell_open = models.layers.read(cx).is_open(&Layer::TellCard);
-        let note = scope.note.read(cx).note.clone();
-        let has_brief = !note.brief.trim().is_empty();
+        let has_brief = !scope.note.read(cx).note.brief.trim().is_empty();
         let has_meta = tell_open || has_brief;
         let title_gap = if has_meta { 4.0 } else { 12.0 };
 
@@ -250,18 +255,25 @@ impl Page {
             slot = slot.child(ui::cached(&self.header));
         }
 
-        if ui::unfolding_live(tell_card::UNFOLD_ID, tell_open, window, cx) {
-            slot = slot.child(ui::cached(&self.tell_card));
+        if let Some(el) = ui::unfolding_live(tell_card::UNFOLD_ID, tell_open, window, cx)
+            .then(|| ui::unfolding(tell_card::UNFOLD_ID, tell_open, 260, ui::cached(&self.tell_card), window, cx))
+            .flatten()
+        {
+            slot = slot.child(el);
         } else if has_brief {
+            let (brief, riddler_id) = {
+                let n = &scope.note.read(cx).note;
+                (n.brief.clone(), n.riddler_id.clone())
+            };
             let mind_name = models
                 .library
                 .read(cx)
                 .minds
                 .iter()
-                .find(|r| r.id == note.riddler_id)
+                .find(|r| r.id == riddler_id)
                 .map(|r| r.name.clone())
                 .unwrap_or_else(|| "Duragon".to_string());
-            slot = slot.child(render_brief_bar(&mind_name, &note.brief, t, window, cx));
+            slot = slot.child(render_brief_bar(&mind_name, &brief, t, window, cx));
         }
 
         slot = slot.child(div().h(px(title_gap)).flex_none());
@@ -290,7 +302,8 @@ impl Page {
         }
         slot = slot.child(editor_body);
 
-        if !backlinks.is_empty() {
+        if !models.session.read(cx).backlinks.is_empty() {
+            let backlinks = models.session.read(cx).backlinks.clone();
             let mut footer = div()
                 .flex()
                 .flex_wrap()
@@ -463,6 +476,7 @@ impl Render for Page {
         }
 
         let margin_bottom = self.margin.read(cx).margin_bottom();
+        self.last_margin_bottom = margin_bottom;
         let page_col_origin_out = self.page_col_origin.clone();
         let mut page_col = div()
             .relative()
