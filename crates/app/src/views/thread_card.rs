@@ -199,6 +199,13 @@ pub fn render_thread_menu(props: ThreadMenuProps<'_>, t: &Theme, window: &mut Wi
         .text_size(r(13.))
         .line_height(relative(1.3))
         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        .on_mouse_down_out({
+            let close = on_close.clone();
+            move |_, window, cx| {
+                let close = close.clone();
+                window.defer(cx, move |window, cx| close(window, cx));
+            }
+        })
         .on_scroll(|_, _, cx| cx.stop_propagation());
 
     #[cfg(any(test, feature = "test-support"))]
@@ -306,7 +313,7 @@ pub fn render_thread_menu(props: ThreadMenuProps<'_>, t: &Theme, window: &mut Wi
         );
     }
 
-    ui::rising(menu_id, open, THREAD_MENU, list, window, cx)
+    ui::rising(menu_id, open, THREAD_MENU, list, window, cx).map(|menu| deferred(menu).with_priority(30).into_any_element())
 }
 
 /// Interactive thread view for all four variants (`margin`, `inline`, `card`, `dialog`).
