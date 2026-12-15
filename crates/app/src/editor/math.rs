@@ -60,6 +60,14 @@ pub struct RenderedMath {
     pub symbol_boxes: Vec<SymbolBox>,
 }
 
+impl RenderedMath {
+    /// Image pixels per layout unit. `ratex-svg` sizes the SVG in `pt`, which rasterizes 4/3 larger than the
+    /// `ascent`, `depth` and `symbol_boxes` units they are measured in.
+    pub fn px_per_unit(&self) -> f32 {
+        self.height / (self.ascent + self.depth).max(1.0)
+    }
+}
+
 /// Output of SVG-only math rendering (`render_math_svg`).
 #[derive(Clone, Debug)]
 pub struct MathSvg {
@@ -91,7 +99,7 @@ pub fn render_math_svg(tex: &str, display: bool, font_size: f32) -> Result<MathS
         let ascent = (dl.height as f32) * font_size + SVG_PADDING;
         let depth = (dl.depth as f32) * font_size + SVG_PADDING;
         let height = (ascent + depth).max(1.0);
-        let symbol_boxes = locate_symbol_boxes(&dl.items, dl.height as f32, font_size, SVG_PADDING);
+        let symbol_boxes = locate_symbol_boxes(&dl.items, font_size, SVG_PADDING);
         Ok(MathSvg { svg, width: width.max(1.0), height, ascent, depth, symbol_boxes })
     }));
     match result {
@@ -100,7 +108,7 @@ pub fn render_math_svg(tex: &str, display: bool, font_size: f32) -> Result<MathS
     }
 }
 
-fn locate_symbol_boxes(items: &[DisplayItem], dl_height_em: f32, font_size: f32, padding: f32) -> Vec<SymbolBox> {
+fn locate_symbol_boxes(items: &[DisplayItem], font_size: f32, padding: f32) -> Vec<SymbolBox> {
     let mut boxes: BTreeMap<String, (f64, f64, f64, f64)> = BTreeMap::new();
     for it in items {
         let (x, y, w, c) = match it {
@@ -123,9 +131,9 @@ fn locate_symbol_boxes(items: &[DisplayItem], dl_height_em: f32, font_size: f32,
         .into_iter()
         .map(|(color, (x0, y0, x1, y1))| {
             let px0 = (x0 as f32) * font_size + padding;
-            let py0 = (dl_height_em + y0 as f32) * font_size + padding;
+            let py0 = (y0 as f32) * font_size + padding;
             let px1 = (x1 as f32) * font_size + padding;
-            let py1 = (dl_height_em + y1 as f32) * font_size + padding;
+            let py1 = (y1 as f32) * font_size + padding;
             SymbolBox {
                 color,
                 x: px0.max(0.0),
