@@ -22,7 +22,7 @@ const RASTER_SCALE: f32 = 2.0;
 /// Maximum cached rendered formulas before eviction.
 const MAX_CACHE_ENTRIES: usize = 512;
 
-/// Heap the cached rasters and SVGs may hold before the oldest are evicted.
+/// Heap the cached rasters and SVGs may hold before the least recently used are evicted.
 const MAX_CACHE_BYTES: usize = 32 << 20;
 
 /// Default SVG padding in logical pixels.
@@ -230,6 +230,10 @@ impl MathCache {
             ink_rgba: rgba_key(ink),
         };
         if let Some(hit) = self.entries.get(&key) {
+            if let Some(at) = self.order.iter().position(|k| k == &key) {
+                self.order.remove(at);
+                self.order.push_back(key);
+            }
             return hit.clone();
         }
         let res = render_math_svg(tex, display, font_size).and_then(|svg_out| {
