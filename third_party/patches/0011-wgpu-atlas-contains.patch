@@ -1,0 +1,15 @@
+diff -ruN a/gpui-pre-wgpu/src/wgpu_atlas.rs b/gpui-pre-wgpu/src/wgpu_atlas.rs
+--- a/gpui-pre-wgpu/src/wgpu_atlas.rs	2026-12-15 07:29:09.928275310 -0600
++++ b/gpui-pre-wgpu/src/wgpu_atlas.rs	2026-12-15 07:29:09.930676987 -0600
+@@ -123,6 +123,11 @@
+     fn remove(&self, key: &AtlasKey) {
+         self.0.lock().remove(key);
+     }
++
++    #[cfg(feature = "test-support")]
++    fn contains(&self, key: &AtlasKey) -> bool {
++        self.0.lock().contains(key)
++    }
+ }
+ 
+ impl AtlasBackend for WgpuAtlasTextures {

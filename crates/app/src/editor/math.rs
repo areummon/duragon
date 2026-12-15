@@ -248,6 +248,10 @@ impl MathCache {
                 symbol_boxes: svg_out.symbol_boxes,
             }))
         });
+        #[cfg(feature = "test-support")]
+        if let (Ok(m), Some(log)) = (&res, TRACKED_IMAGES.lock().unwrap_or_else(|e| e.into_inner()).as_mut()) {
+            log.push(m.image.clone());
+        }
         let size = res.as_ref().map_or(0, |m| m.heap_bytes());
         while !self.order.is_empty() && (self.entries.len() >= MAX_CACHE_ENTRIES || self.bytes + size > MAX_CACHE_BYTES) {
             if let Some(old) = self.order.pop_front().and_then(|k| self.entries.remove(&k)) {
@@ -262,6 +266,27 @@ impl MathCache {
 }
 
 static GLOBAL_MATH_CACHE: LazyLock<Mutex<MathCache>> = LazyLock::new(|| Mutex::new(MathCache::default()));
+
+/// Every image the process-wide cache rasterized since `track_images`, so a test can ask the sprite atlas about each.
+#[cfg(feature = "test-support")]
+static TRACKED_IMAGES: Mutex<Option<Vec<Arc<RenderImage>>>> = Mutex::new(None);
+
+#[cfg(feature = "test-support")]
+pub fn track_images() {
+    *TRACKED_IMAGES.lock().unwrap_or_else(|e| e.into_inner()) = Some(Vec::new());
+}
+
+#[cfg(feature = "test-support")]
+pub fn tracked_images() -> Vec<Arc<RenderImage>> {
+    TRACKED_IMAGES.lock().unwrap_or_else(|e| e.into_inner()).clone().unwrap_or_default()
+}
+
+/// The images the process-wide cache still holds.
+#[cfg(feature = "test-support")]
+pub fn cached_images() -> Vec<Arc<RenderImage>> {
+    let guard = GLOBAL_MATH_CACHE.lock().unwrap_or_else(|e| e.into_inner());
+    guard.entries.values().filter_map(|r| r.as_ref().ok().map(|m| m.image.clone())).collect()
+}
 
 /// Heap held by the process-wide cache.
 #[cfg(feature = "test-support")]

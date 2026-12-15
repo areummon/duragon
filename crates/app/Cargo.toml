@@ -28,7 +28,7 @@ path = "src/bin/gallery.rs"
 # The debug-only socket driver (`DURAGON_DRIVER=<socket>`), spoken by `duragon-drive`.
 driver = []
 # The headless harness: real fonts, the wgpu headless renderer and a test clock.
-test-support = ["dep:tempfile", "dep:gpui-pre", "dep:gpui-pre-platform", "dep:gpui-pre-wgpu", "gpui-pre/test-support", "gpui-pre-platform/test-support"]
+test-support = ["dep:tempfile", "dep:gpui-pre", "dep:gpui-pre-platform", "dep:gpui-pre-wgpu", "gpui-pre/test-support", "gpui-pre-platform/test-support", "gpui-pre-wgpu/test-support"]
 
 [dependencies]
 anyhow = "1"

@@ -1,6 +1,7 @@
 //! Documents and image helpers the editor view tests share.
 //! Image comparison lives in `duragon_app::verify::parity` (one comparison tool across the repo).
 #![allow(dead_code)]
+pub mod replies;
 use duragon_app::verify::parity::baseline_dir;
 use duragon_editor::{parse_doc, Node};
 use image::RgbaImage;
