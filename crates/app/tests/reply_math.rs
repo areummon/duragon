@@ -285,7 +285,7 @@ fn a_symbol_tip_clears_the_formula_it_explains() {
 }
 
 #[test]
-fn shot_with_the_tip_open_over_the_adam_formulas() {
+fn a_symbol_tip_over_display_math_is_drawn_not_clipped_by_the_formula_scroller() {
     let text = format!("I'll start with the moving averages, then give the update rule. With gradient $g_t$ at step $t$:\n{ADAM}\nHere $m_t$ is a running average of the gradient and more words follow here.");
     let symbols: Vec<Symbol> = ["m_t", "\\hat m_t", "\\theta_t", "\\epsilon", "\\beta_1", "v_t", "g_t", "t"]
         .iter()
@@ -300,12 +300,9 @@ fn shot_with_the_tip_open_over_the_adam_formulas() {
     cx.update_window(window, |_, w, _| w.refresh()).unwrap();
     let dir = PathBuf::from(std::env::var("REPLY_MATH_OUT").unwrap_or_else(|_| "/tmp/claude-1000/reply-math".into()));
     std::fs::create_dir_all(&dir).ok();
-    cx.capture_screenshot(window).expect("screenshot").save(dir.join("tip-closed.png")).ok();
-    let theta = duragon_app::verify::bounds::matching("ink-symbol:reply-math-math-2")
-        .into_iter()
-        .max_by(|a, b| f32::from(a.1.origin.x).total_cmp(&f32::from(b.1.origin.x)).reverse())
-        .map(|(_, b)| b);
-    let at = duragon_app::verify::bounds::matching("ink-symbol:reply-math-math-2:3").first().map(|(_, b)| b.center()).or(theta.map(|b| b.center())).expect("a symbol");
+    let closed = cx.capture_screenshot(window).expect("screenshot");
+    closed.save(dir.join("tip-closed.png")).ok();
+    let at = duragon_app::verify::bounds::matching("ink-symbol:reply-math-math-2:3").first().map(|(_, b)| b.center()).expect("a symbol in the second formula");
     cx.update_window(window, |_, w, cx| {
         w.dispatch_event(
             gpui::PlatformInput::MouseMove(gpui::MouseMoveEvent { position: at, modifiers: gpui::Modifiers::none(), pressed_button: None }),
@@ -313,33 +310,41 @@ fn shot_with_the_tip_open_over_the_adam_formulas() {
         );
     })
     .unwrap();
-    let mut last = None;
+    let mut open = None;
     for _ in 0..16 {
         cx.advance_clock(Duration::from_millis(100));
         cx.run_until_parked();
         cx.update_window(window, |_, w, _| w.refresh()).unwrap();
-        last = Some(cx.capture_screenshot(window).expect("frame"));
+        open = Some(cx.capture_screenshot(window).expect("frame"));
     }
-    let mut frame = last.expect("a frame");
-    let scale = frame.width() as f32 / 700.0;
-    let outline = |frame: &mut image::RgbaImage, b: gpui::Bounds<gpui::Pixels>, rgb: [u8; 3]| {
+    let mut open = open.expect("a frame");
+    open.save(dir.join("tip-open.png")).ok();
+
+    let scale = open.width() as f32 / 700.0;
+    let tip = duragon_app::verify::bounds::painted("symbol-tip").expect("the tip is laid out");
+    let (x0, x1) = ((f32::from(tip.left()) * scale) as u32, (f32::from(tip.right()) * scale) as u32);
+    let (y0, y1) = ((f32::from(tip.top()) * scale) as u32, (f32::from(tip.bottom()) * scale) as u32);
+    let changed = (y0..y1).flat_map(|y| (x0..x1).map(move |x| (x, y))).filter(|&(x, y)| {
+        let (a, b) = (closed.get_pixel(x, y), open.get_pixel(x, y));
+        (0..3).any(|i| (a[i] as i16 - b[i] as i16).abs() > 60)
+    });
+    assert!(changed.count() > 200, "the tip is laid out at {tip:?} but nothing of it is drawn there");
+
+    let mut outline = |b: gpui::Bounds<gpui::Pixels>, rgb: [u8; 3]| {
         let (x0, y0) = ((f32::from(b.left()) * scale) as u32, (f32::from(b.top()) * scale) as u32);
-        let (x1, y1) = (((f32::from(b.right()) * scale) as u32).min(frame.width() - 1), ((f32::from(b.bottom()) * scale) as u32).min(frame.height() - 1));
+        let (x1, y1) = (((f32::from(b.right()) * scale) as u32).min(open.width() - 1), ((f32::from(b.bottom()) * scale) as u32).min(open.height() - 1));
         for x in x0..=x1 {
-            frame.put_pixel(x, y0, image::Rgba([rgb[0], rgb[1], rgb[2], 255]));
-            frame.put_pixel(x, y1, image::Rgba([rgb[0], rgb[1], rgb[2], 255]));
+            open.put_pixel(x, y0, image::Rgba([rgb[0], rgb[1], rgb[2], 255]));
+            open.put_pixel(x, y1, image::Rgba([rgb[0], rgb[1], rgb[2], 255]));
         }
         for y in y0..=y1 {
-            frame.put_pixel(x0, y, image::Rgba([rgb[0], rgb[1], rgb[2], 255]));
-            frame.put_pixel(x1, y, image::Rgba([rgb[0], rgb[1], rgb[2], 255]));
+            open.put_pixel(x0, y, image::Rgba([rgb[0], rgb[1], rgb[2], 255]));
+            open.put_pixel(x1, y, image::Rgba([rgb[0], rgb[1], rgb[2], 255]));
         }
     };
     for (_, b) in duragon_app::verify::bounds::matching("ink-math:reply-math-math") {
-        outline(&mut frame, b, [0, 160, 0]);
+        outline(b, [0, 160, 0]);
     }
-    if let Some(tip) = duragon_app::verify::bounds::painted("symbol-tip") {
-        outline(&mut frame, tip, [220, 0, 0]);
-    }
-    frame.save(dir.join("tip-open-outlined.png")).ok();
-    frame.save(dir.join("tip-open.png")).ok();
+    outline(tip, [220, 0, 0]);
+    open.save(dir.join("tip-open-outlined.png")).ok();
 }
