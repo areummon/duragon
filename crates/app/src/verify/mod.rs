@@ -8,6 +8,8 @@ pub mod driver;
 #[cfg(any(test, feature = "test-support"))]
 pub mod harness;
 #[cfg(any(test, feature = "test-support"))]
+pub mod demos;
+#[cfg(any(test, feature = "test-support"))]
 pub mod parity;
 #[cfg(any(test, feature = "test-support"))]
 pub mod probe;

@@ -21,6 +21,11 @@ path = "src/bin/parity.rs"
 required-features = ["test-support"]
 
 [[bin]]
+name = "demos"
+path = "src/bin/demos.rs"
+required-features = ["test-support"]
+
+[[bin]]
 name = "gallery"
 path = "src/bin/gallery.rs"
 
