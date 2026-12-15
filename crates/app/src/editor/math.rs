@@ -207,6 +207,8 @@ pub struct MathCache {
     entries: HashMap<CacheKey, Result<Arc<RenderedMath>, String>>,
     order: std::collections::VecDeque<CacheKey>,
     bytes: usize,
+    /// Images evicted but not yet removed from the sprite atlas, which only a window can do.
+    evicted: Vec<Arc<RenderImage>>,
 }
 
 impl RenderedMath {
@@ -256,6 +258,9 @@ impl MathCache {
         while !self.order.is_empty() && (self.entries.len() >= MAX_CACHE_ENTRIES || self.bytes + size > MAX_CACHE_BYTES) {
             if let Some(old) = self.order.pop_front().and_then(|k| self.entries.remove(&k)) {
                 self.bytes -= old.as_ref().map_or(0, |m| m.heap_bytes());
+                if let Ok(m) = old {
+                    self.evicted.push(m.image.clone());
+                }
             }
         }
         self.bytes += size;
@@ -292,6 +297,14 @@ pub fn cached_images() -> Vec<Arc<RenderImage>> {
 #[cfg(feature = "test-support")]
 pub fn cache_bytes() -> usize {
     GLOBAL_MATH_CACHE.lock().unwrap_or_else(|e| e.into_inner()).bytes()
+}
+
+/// Removes the images the cache evicted from `window`'s sprite atlas, which keeps a tile per image until told to drop it.
+pub fn release_evicted_images(window: &mut Window) {
+    let evicted = std::mem::take(&mut GLOBAL_MATH_CACHE.lock().unwrap_or_else(|e| e.into_inner()).evicted);
+    for image in evicted {
+        let _ = window.drop_image(image);
+    }
 }
 
 /// Renders `tex` through the process-wide `MathCache`.

@@ -1065,6 +1065,7 @@ fn render_math_element(
     cx: &mut App,
 ) -> AnyElement {
     let id: ElementId = id.into();
+    crate::editor::math::release_evicted_images(window);
     let Ok(rendered) = render_math(tex, display, font_size, ink) else {
         return div()
             .font_family(t.font.mono)
