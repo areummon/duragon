@@ -2,7 +2,7 @@
 
 ## Rich-Text Editor
 
-Duragon's editor (`src/lib/editor/`) is built on TipTap / ProseMirror with a calm, paper-like typography:
+Duragon's editor (`crates/editor`) follows the ProseMirror document model with a calm, paper-like typography:
 
 - **Slash commands (`/`)**: Type `/` at the start of a line to insert headings, bullet/numbered lists, quotes, code blocks, math blocks, or dividers.
 - **Math (KaTeX)**: Write inline `$...$` or display `$$...$$` LaTeX math with live preview. When *Explain symbols in formulas* is enabled, hover or click symbols in AI replies to see what they mean.

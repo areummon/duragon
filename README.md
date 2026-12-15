@@ -7,7 +7,6 @@
 [![Release](https://img.shields.io/github/v/release/areummon/duragon?style=flat-square)](https://github.com/areummon/duragon/releases/latest)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue?style=flat-square)](LICENSE)
 [![Platform: Linux | Windows | macOS](https://img.shields.io/badge/platform-Linux%20%7C%20Windows%20%7C%20macOS-lightgrey?style=flat-square)](#installation)
-[![Built with Tauri](https://img.shields.io/badge/built%20with-Tauri%202-24C8DB?style=flat-square)](https://tauri.app)
 
 [Installation](#installation) · [Features](#features) · [Documentation](docs/wiki/Home.md) · [Building from source](#building-from-source) · [Contributing](#contributing)
 
@@ -41,23 +40,15 @@ Your notes stay on your machine in SQLite. Duragon works with the AI tools you a
 
 ## Installation
 
-Download a package from the [latest release](https://github.com/areummon/duragon/releases/latest).
+Download an archive from the [latest release](https://github.com/areummon/duragon/releases/latest). Each holds the `duragon` app and the `duragon-voice` helper.
 
-### Linux (x86_64)
-
-| Format | Install |
+| Platform | Archive |
 | :--- | :--- |
-| AppImage | `chmod +x Duragon_*.AppImage && ./Duragon_*.AppImage` |
-| Flatpak | `flatpak install --user Duragon-*.flatpak && flatpak run dev.duragon.app` |
-| Debian and Ubuntu | `sudo apt install ./Duragon_*.deb` |
+| Linux (x86_64) | `duragon-<tag>-x86_64-unknown-linux-gnu.tar.gz` |
+| Windows (x64) | `duragon-<tag>-x86_64-pc-windows-msvc.zip` |
+| macOS (Apple Silicon) | `duragon-<tag>-aarch64-apple-darwin.tar.gz` |
 
-### Windows (x64)
-
-Download the `.exe` installer and run it. Because the Windows installer is unsigned, Microsoft Defender SmartScreen shows a warning. Select **More info**, then select **Run anyway**.
-
-### macOS (Apple Silicon)
-
-Download the `.dmg` file, open it, and drag **Duragon** to **Applications**. Because the macOS app is unsigned, Gatekeeper blocks the first launch. Run `xattr -cr /Applications/Duragon.app` in Terminal, or open **System Settings**, select **Privacy & Security**, and select **Open Anyway**.
+Unpack it and run `duragon`. The builds are unsigned, so Windows SmartScreen and macOS Gatekeeper warn on the first launch. On macOS, run `xattr -cr` on the unpacked files, or select **Open Anyway** in **System Settings**, **Privacy & Security**.
 
 ### AI backends and data
 
@@ -88,50 +79,46 @@ The [wiki](docs/wiki/Home.md) covers each part of the app in depth:
 
 ## Building from source
 
-**Stack:** Tauri 2 and Rust (`duragon-core`, `duragon-voice`), Svelte 5 with TipTap, SQLite.
+**Stack:** Rust, with a native [GPUI](https://www.gpui.rs) interface and SQLite storage.
 
-The only prerequisite is [Nix](https://nixos.org/download) with flakes enabled. The dev shell provides Rust, `cargo-tauri`, Node, WebKitGTK and the audio libraries.
+The only prerequisite is [Nix](https://nixos.org/download) with flakes enabled. The dev shell provides Rust, the audio libraries and the Wayland, X11 and Vulkan libraries GPUI needs.
 
 ```sh
 git clone https://github.com/areummon/duragon.git
 cd duragon
-nix develop -c npm install
 
-# Run the app in development mode
-nix develop -c cargo tauri dev
+# Build and run the app
+nix develop -c cargo run -p duragon-app --bin duragon
 
 # Build a release binary
-nix develop -c cargo tauri build --no-bundle
+nix develop -c cargo build --release -p duragon-app --bin duragon
 ./target/release/duragon
 ```
 
 ### Project layout
 
 ```
-crates/core      Rust core: storage, AI providers, prompts, Minds
+crates/app       The GPUI app: views, state, motion, theme
+crates/core      Storage, AI providers, prompts, Minds
+crates/editor    The note editor model: documents, commands, Vim
 crates/voice     Offline speech-to-text and text-to-speech
-src-tauri        Tauri shell and IPC commands
-src              Svelte 5 frontend
-scripts          Voice build and end-to-end test drivers
-packaging        Flatpak manifest and desktop metadata
+packaging        Desktop entry and AppStream metadata
 docs             Wiki and demo media
 ```
 
 ### Tests and checks
 
 ```sh
-npm run dev                                 # frontend only, in a browser, against an in-memory mock backend
-npm run check                               # svelte-check
-nix develop -c cargo test --workspace       # Rust unit and integration tests (offline)
+nix develop -c cargo test --workspace       # unit and integration tests (offline)
 nix develop -c cargo clippy --workspace --all-targets -- -D warnings
+nix develop -c cargo test -p duragon-app --features test-support -- --test-threads=1   # headless UI tests
 ```
 
-- `scripts/e2e/` drives the real desktop window through `tauri-driver` with real CLI calls. See [`scripts/e2e/README.md`](scripts/e2e/README.md).
 - `cargo test -p duragon-voice --test real_models -- --ignored` downloads the voice models and runs a speak-then-transcribe round trip.
 
 ## Contributing
 
-Bug reports, ideas and pull requests are welcome. For anything larger than a small fix, please [open an issue](https://github.com/areummon/duragon/issues) first so we can agree on the approach. Before you open a pull request, make sure `npm run check`, `cargo test --workspace` and `cargo clippy` pass.
+Bug reports, ideas and pull requests are welcome. For anything larger than a small fix, please [open an issue](https://github.com/areummon/duragon/issues) first so we can agree on the approach. Before you open a pull request, make sure `cargo test --workspace` and `cargo clippy` pass.
 
 ## Acknowledgments
 
