@@ -8,7 +8,10 @@ docs/screenshots/
 .agents/*
 !.agents/skills/
 .agents/skills/*
-!.agents/skills/verify/
-.claude/
+!.agents/skills/verify
+.claude/*
+!.claude/skills/
+.claude/skills/*
+!.claude/skills/verify/
 docs/reference-riddled.md
 docs/architecture.md
