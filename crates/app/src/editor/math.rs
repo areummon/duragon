@@ -259,6 +259,12 @@ impl MathCache {
 
 static GLOBAL_MATH_CACHE: LazyLock<Mutex<MathCache>> = LazyLock::new(|| Mutex::new(MathCache::default()));
 
+/// Heap held by the process-wide cache.
+#[cfg(feature = "test-support")]
+pub fn cache_bytes() -> usize {
+    GLOBAL_MATH_CACHE.lock().unwrap_or_else(|e| e.into_inner()).bytes()
+}
+
 /// Renders `tex` through the process-wide `MathCache`.
 pub fn render_math(tex: &str, display: bool, font_size: f32, ink: Rgba) -> Result<Arc<RenderedMath>, String> {
     let mut guard = GLOBAL_MATH_CACHE.lock().unwrap_or_else(|e| e.into_inner());
@@ -405,6 +411,18 @@ mod tests {
             cache.get_or_render(&tex, true, 19.36, ink).expect("formula");
         }
         assert!(cache.bytes() <= MAX_CACHE_BYTES, "cache holds {} bytes, budget {MAX_CACHE_BYTES}", cache.bytes());
+    }
+
+    #[test]
+    fn a_formula_in_use_survives_while_many_others_pass_through() {
+        let mut cache = MathCache::default();
+        let ink = rgb(0x1d1c1a);
+        let shown = cache.get_or_render("E = mc^2", false, 19.36, ink).expect("formula");
+        for k in 0..(MAX_CACHE_ENTRIES * 2) {
+            cache.get_or_render(&format!("x_{{{k}}}"), false, 19.36, ink).expect("formula");
+            let again = cache.get_or_render("E = mc^2", false, 19.36, ink).expect("formula");
+            assert!(Arc::ptr_eq(&shown, &again), "the formula on screen was evicted and re-rendered after {k} others");
+        }
     }
 
     #[test]

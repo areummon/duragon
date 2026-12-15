@@ -5,6 +5,8 @@ use std::alloc::{GlobalAlloc, Layout, System};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
+use duragon_app::editor::math;
+use duragon_app::views::ink_text;
 use duragon_app::state::{Layer, Modal, Models};
 use duragon_app::verify::harness::{launch_with, Fixture, Harness, Root};
 use duragon_core::db::NewMessage;
@@ -44,7 +46,13 @@ fn rss_kb() -> usize {
 }
 
 fn mark(label: &str) {
-    println!("MEM {label:<34} heap {:>8.1} MB   rss {:>8.1} MB", LIVE.load(Ordering::Relaxed) as f64 / 1e6, rss_kb() as f64 / 1e3);
+    println!(
+        "MEM {label:<34} heap {:>8.1} MB   math cache {:>6.1} MB   locate cache {:>6.3} MB   rss {:>8.1} MB",
+        LIVE.load(Ordering::Relaxed) as f64 / 1e6,
+        math::cache_bytes() as f64 / 1e6,
+        ink_text::symbol_locate_cache_bytes() as f64 / 1e6,
+        rss_kb() as f64 / 1e3
+    );
 }
 
 fn quote(i: usize) -> String {

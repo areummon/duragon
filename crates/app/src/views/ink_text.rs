@@ -517,12 +517,28 @@ struct SymbolLocateCache {
     order: VecDeque<u64>,
 }
 
+static LOCATE_CACHE: LazyLock<Mutex<SymbolLocateCache>> = LazyLock::new(Default::default);
+
+/// Heap held by the symbol-locate cache, approximated from its strings and boxes.
+#[cfg(feature = "test-support")]
+pub fn symbol_locate_cache_bytes() -> usize {
+    let cache = LOCATE_CACHE.lock().unwrap_or_else(|e| e.into_inner());
+    cache
+        .map
+        .values()
+        .map(|e| {
+            e.tex.len()
+                + e.symbols.iter().map(|(t, m)| t.len() + m.len()).sum::<usize>()
+                + e.located.iter().map(|l| std::mem::size_of::<LocatedSymbol>() + l.tex.len() + l.meaning.len()).sum::<usize>()
+        })
+        .sum()
+}
+
 /// Locates explained `symbols` inside a formula rendered at `font_size`, returning their bounding boxes.
 pub fn locate_symbols_in_tex(tex: &str, display: bool, font_size: f32, symbols: &[Symbol]) -> Vec<LocatedSymbol> {
     if symbols.is_empty() {
         return Vec::new();
     }
-    static CACHE: LazyLock<Mutex<SymbolLocateCache>> = LazyLock::new(Default::default);
     let font_size_bits = font_size.to_bits();
     let key = {
         let mut h = DefaultHasher::new();
@@ -537,7 +553,7 @@ pub fn locate_symbols_in_tex(tex: &str, display: bool, font_size: f32, symbols: 
         h.finish()
     };
     {
-        let cache = CACHE.lock().unwrap_or_else(|e| e.into_inner());
+        let cache = LOCATE_CACHE.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(entry) = cache.map.get(&key) {
             if entry.matches(tex, display, font_size_bits, symbols) {
                 return entry.located.clone();
@@ -547,7 +563,7 @@ pub fn locate_symbols_in_tex(tex: &str, display: bool, font_size: f32, symbols: 
 
     let located = locate_symbols_in_tex_uncached(tex, display, font_size, symbols);
 
-    let mut cache = CACHE.lock().unwrap_or_else(|e| e.into_inner());
+    let mut cache = LOCATE_CACHE.lock().unwrap_or_else(|e| e.into_inner());
     let fresh_key = !cache.map.contains_key(&key);
     if fresh_key {
         while cache.order.len() >= SYMBOL_LOCATE_CACHE {
