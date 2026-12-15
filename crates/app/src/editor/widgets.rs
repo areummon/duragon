@@ -331,6 +331,10 @@ impl Render for InlineAnswerView {
                         )
                         .child(icon_with_stroke(Icon::Ellipsis, r(16.), Stroke::W16).text_color(opts_fg)),
                 );
+                #[cfg(any(test, feature = "test-support"))]
+                {
+                    opts = opts.child(crate::verify::bounds::mark(format!("reply-menu-button:{}", self.thread_id)));
+                }
                 if ui::rising_live(SharedString::from(format!("inline-answer-menu-{}", self.thread_id)), self.menu_open, window, cx) {
                     let weak = cx.entity().downgrade();
                     let on_close: OnMenuClose = Arc::new(move |_, cx| {

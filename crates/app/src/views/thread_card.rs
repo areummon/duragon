@@ -201,6 +201,11 @@ pub fn render_thread_menu(props: ThreadMenuProps<'_>, t: &Theme, window: &mut Wi
         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
         .on_scroll(|_, _, cx| cx.stop_propagation());
 
+    #[cfg(any(test, feature = "test-support"))]
+    {
+        list = list.relative().child(crate::verify::bounds::mark(format!("reply-menu-panel:{menu_id}")));
+    }
+
     for &action in actions {
         let label: &'static str = match action {
             ThreadAction::Full => "Open full screen",
@@ -1296,6 +1301,10 @@ impl Render for ThreadCard {
                 .child(icon_with_stroke(Icon::Ellipsis, r(16.), Stroke::W16).text_color(more_color)),
         );
 
+        #[cfg(any(test, feature = "test-support"))]
+        {
+            more_wrap = more_wrap.child(crate::verify::bounds::mark(format!("reply-menu-button:{}", self.thread_id)));
+        }
         if ui::rising_live(SharedString::from(format!("thread-menu-{}", self.thread_id)), self.menu_open, window, cx) {
             let card_weak = cx.entity().downgrade();
             let on_close: OnMenuClose = Arc::new(move |_, cx| {
