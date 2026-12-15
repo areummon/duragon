@@ -205,6 +205,7 @@ fn rgba_key(c: Rgba) -> [u8; 4] {
 #[derive(Default)]
 pub struct MathCache {
     entries: HashMap<CacheKey, Result<Arc<RenderedMath>, String>>,
+    order: std::collections::VecDeque<CacheKey>,
     bytes: usize,
 }
 
@@ -231,10 +232,6 @@ impl MathCache {
         if let Some(hit) = self.entries.get(&key) {
             return hit.clone();
         }
-        if self.entries.len() >= MAX_CACHE_ENTRIES {
-            self.entries.clear();
-            self.bytes = 0;
-        }
         let res = render_math_svg(tex, display, font_size).and_then(|svg_out| {
             let (image, width, height) = rasterize_svg(&svg_out.svg, ink)?;
             Ok(Arc::new(RenderedMath {
@@ -247,9 +244,14 @@ impl MathCache {
                 symbol_boxes: svg_out.symbol_boxes,
             }))
         });
-        if let Ok(m) = &res {
-            self.bytes += m.heap_bytes();
+        let size = res.as_ref().map_or(0, |m| m.heap_bytes());
+        while !self.order.is_empty() && (self.entries.len() >= MAX_CACHE_ENTRIES || self.bytes + size > MAX_CACHE_BYTES) {
+            if let Some(old) = self.order.pop_front().and_then(|k| self.entries.remove(&k)) {
+                self.bytes -= old.as_ref().map_or(0, |m| m.heap_bytes());
+            }
         }
+        self.bytes += size;
+        self.order.push_back(key.clone());
         self.entries.insert(key, res.clone());
         res
     }
