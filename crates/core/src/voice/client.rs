@@ -499,9 +499,35 @@ impl VoiceClient {
     }
 }
 
-#[cfg(test)]
+/// What the helper's `{event, payload}` line says, if it is one the core knows. Anything else is logged, so a drift
+/// between the helper and the core shows.
+fn helper_event(name: &str, payload: &Value) -> Option<VoiceEvent> {
+    let event = parse_helper_event(name, payload);
+    if event.is_none() {
+        eprintln!("duragon: dropped voice helper event {name}: unknown event or unreadable payload {payload}");
+    }
+    event
+}
+
+fn parse_helper_event(name: &str, payload: &Value) -> Option<VoiceEvent> {
+    Some(match name {
+        "voice:status" => VoiceEvent::Status(serde_json::from_value(payload.clone()).ok()?),
+        "voice:level" => VoiceEvent::Level(payload.as_f64()? as f32),
+        "voice:transcript" => VoiceEvent::Transcript {
+            text: payload.get("text")?.as_str()?.to_string(),
+            is_final: payload.get("final").and_then(Value::as_bool).unwrap_or(false),
+        },
+        "voice:speaking" => VoiceEvent::Speaking {
+            message_id: payload.get("messageId").and_then(Value::as_str).map(str::to_string),
+            playing: payload.get("playing").and_then(Value::as_bool).unwrap_or(false),
+        },
+        _ => return None,
+    })
+}
+
+#[cfg(all(test, unix))]
 struct Silent;
-#[cfg(test)]
+#[cfg(all(test, unix))]
 impl Events for Silent {
     fn emit(&self, _: CoreEvent) {}
 }
@@ -731,30 +757,4 @@ done
 
         let _ = std::fs::remove_dir_all(&dir);
     }
-}
-
-/// What the helper's `{event, payload}` line says, if it is one the core knows. Anything else is logged, so a drift
-/// between the helper and the core shows.
-fn helper_event(name: &str, payload: &Value) -> Option<VoiceEvent> {
-    let event = parse_helper_event(name, payload);
-    if event.is_none() {
-        eprintln!("duragon: dropped voice helper event {name}: unknown event or unreadable payload {payload}");
-    }
-    event
-}
-
-fn parse_helper_event(name: &str, payload: &Value) -> Option<VoiceEvent> {
-    Some(match name {
-        "voice:status" => VoiceEvent::Status(serde_json::from_value(payload.clone()).ok()?),
-        "voice:level" => VoiceEvent::Level(payload.as_f64()? as f32),
-        "voice:transcript" => VoiceEvent::Transcript {
-            text: payload.get("text")?.as_str()?.to_string(),
-            is_final: payload.get("final").and_then(Value::as_bool).unwrap_or(false),
-        },
-        "voice:speaking" => VoiceEvent::Speaking {
-            message_id: payload.get("messageId").and_then(Value::as_str).map(str::to_string),
-            playing: payload.get("playing").and_then(Value::as_bool).unwrap_or(false),
-        },
-        _ => return None,
-    })
 }
