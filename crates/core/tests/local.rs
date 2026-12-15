@@ -225,7 +225,7 @@ async fn a_refusal_is_shown_as_the_server_said_it() {
     }
 }
 
-async fn asked(kind: ProviderKind, context: u64, web: bool) -> (Vec<Got>, Vec<(String, Value)>) {
+async fn asked(kind: ProviderKind, context: u64, web: bool) -> (Vec<Got>, Vec<duragon_core::events::CoreEvent>) {
     let list = json!({
         "models": [{"name": "small", "details": {"context_length": context}}],
         "data": [{"id": "small", "max_model_len": context}],
@@ -256,8 +256,14 @@ async fn a_long_note_is_cut_to_what_the_model_can_read() {
         let messages = chats[0].body["messages"].as_array().unwrap();
         let characters: usize = messages.iter().map(|m| m["content"].as_str().unwrap().chars().count()).sum();
         assert!((20_000..16384 * 3).contains(&characters), "{characters}");
-        let (_, thread) = events.iter().find(|(name, _)| name == "ai:thread").unwrap();
-        assert_eq!(thread["messages"][0]["trimmed"], true, "{thread}");
+        let thread = events
+            .iter()
+            .find_map(|e| match e {
+                duragon_core::events::CoreEvent::Thread(t) => Some(t),
+                _ => None,
+            })
+            .unwrap();
+        assert!(thread.messages[0].trimmed, "{thread:?}");
     }
 }
 
@@ -266,8 +272,14 @@ async fn a_model_that_can_read_too_little_says_so() {
     for kind in BOTH {
         let (chats, events) = asked(kind, 1024, false).await;
         assert!(chats.is_empty());
-        let (_, error) = events.iter().find(|(name, _)| name == "ai:error").unwrap();
-        assert!(error["message"].as_str().unwrap().contains("reads 1024 tokens"), "{error}");
+        let error = events
+            .iter()
+            .find_map(|e| match e {
+                duragon_core::events::CoreEvent::AiError { message, .. } => Some(message.as_str()),
+                _ => None,
+            })
+            .unwrap();
+        assert!(error.contains("reads 1024 tokens"), "{error}");
     }
 }
 
@@ -302,5 +314,5 @@ async fn a_read_cancelled_while_the_server_lists_its_models_is_never_sent() {
     duragon_core::ai::cancel(&id, AiTask::Read);
     reading.await.unwrap();
     assert!(server.chats().is_empty(), "the note was sent");
-    assert_eq!(cap.names(), ["ai:thinking"]);
+    assert_eq!(cap.kinds(), ["thinking"]);
 }

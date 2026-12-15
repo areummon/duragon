@@ -3,7 +3,7 @@ mod common;
 use common::{fake_claude, Capture};
 #[cfg(unix)]
 use duragon_core::ai::Ai;
-use duragon_core::credentials::{delete_provider_key, save_settings, set_provider_key, CredentialsStore};
+use duragon_core::credentials::{delete_provider_key, plan_save, set_provider_key, CredentialsStore};
 use duragon_core::db::Db;
 use duragon_core::model::{ProviderConfig, ProviderKind, Settings};
 use serde_json::{json, Value};
@@ -56,7 +56,7 @@ fn settings_with(ids: &[&str]) -> Settings {
 
 impl App {
     fn save(&self, settings: &Settings) -> anyhow::Result<()> {
-        save_settings(&self.db, &self.store, settings, |_| true)
+        plan_save(&self.db, settings.clone())?.commit(&self.db, &self.store, true).map_err(Into::into)
     }
 
     fn set(&self, id: &str, key: &str) -> anyhow::Result<String> {
@@ -232,7 +232,7 @@ fn a_damaged_file_is_named_on_the_providers_that_need_a_key() {
 }
 
 #[cfg(unix)]
-async fn asked_with(app: &App, settings: Settings) -> Vec<(String, Value)> {
+async fn asked_with(app: &App, settings: Settings) -> Vec<duragon_core::events::CoreEvent> {
     app.save(&settings).unwrap();
     std::fs::write(&app.file, DAMAGED[3]).unwrap();
     let note = app.db.create_note(Some("Plants")).unwrap();
@@ -248,7 +248,7 @@ async fn asked_with(app: &App, settings: Settings) -> Vec<(String, Value)> {
 #[tokio::test]
 async fn a_damaged_file_never_blocks_a_provider_that_needs_no_key() {
     let events = asked_with(&app(), Settings { learn_about_you: false, ..Settings::default() }).await;
-    assert!(events.iter().any(|(name, _)| name == "ai:thread"), "{events:?}");
+    assert!(events.iter().any(|e| matches!(e, duragon_core::events::CoreEvent::Thread(_))), "{events:?}");
 }
 
 #[cfg(unix)]
@@ -267,8 +267,13 @@ async fn a_call_that_needs_a_key_says_the_file_is_damaged_and_sends_nothing() {
     let events = tokio::time::timeout(Duration::from_secs(20), asked_with(&app, settings)).await;
     assert!(server.accept().is_err(), "the environment's key was sent");
     let events = events.unwrap();
-    let (_, error) = events.iter().find(|(name, _)| name == "ai:error").expect("an error the writer sees");
-    let message = error["message"].as_str().unwrap();
+    let message = events
+        .iter()
+        .find_map(|e| match e {
+            duragon_core::events::CoreEvent::AiError { message, .. } => Some(message.as_str()),
+            _ => None,
+        })
+        .expect("an error the writer sees");
     assert!(message.contains("credentials.json"), "{message}");
     assert!(!message.contains("secret"), "{message}");
 }

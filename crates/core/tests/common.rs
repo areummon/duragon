@@ -1,5 +1,5 @@
 #![allow(dead_code)]
-use duragon_core::ai::Events;
+use duragon_core::events::{CoreEvent, Events};
 use duragon_core::db::Db;
 use duragon_core::model::DeleteMode;
 use duragon_core::trash::{SystemTrash, Trash};
@@ -78,20 +78,33 @@ pub fn fixture(name: &str) -> PathBuf {
 }
 
 #[derive(Default)]
-pub struct Capture(pub Mutex<Vec<(String, Value)>>);
+pub struct Capture(pub Mutex<Vec<CoreEvent>>);
 
 impl Events for Capture {
-    fn emit(&self, name: &str, payload: Value) {
-        self.0.lock().unwrap().push((name.to_string(), payload));
+    fn emit(&self, event: CoreEvent) {
+        self.0.lock().unwrap().push(event);
     }
 }
 
 impl Capture {
-    pub fn names(&self) -> Vec<String> {
-        self.0.lock().unwrap().iter().map(|(n, _)| n.clone()).collect()
+    pub fn kinds(&self) -> Vec<&'static str> {
+        self.0.lock().unwrap().iter().map(event_kind).collect()
     }
-    pub fn all(&self) -> Vec<(String, Value)> {
+    pub fn all(&self) -> Vec<CoreEvent> {
         self.0.lock().unwrap().clone()
+    }
+}
+
+pub fn event_kind(event: &CoreEvent) -> &'static str {
+    match event {
+        CoreEvent::Thinking { .. } => "thinking",
+        CoreEvent::Thread(_) => "thread",
+        CoreEvent::Message(_) => "message",
+        CoreEvent::Quiet { .. } => "quiet",
+        CoreEvent::AiError { .. } => "error",
+        CoreEvent::AboutUpdated(_) => "about_updated",
+        CoreEvent::ChatSummary { .. } => "chat_summary",
+        CoreEvent::Voice(_) => "voice",
     }
 }
 

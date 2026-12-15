@@ -19,4 +19,4 @@ mod veil;
 pub mod web_fetch;
 
 pub use runner::{cancel, run_ai, run_claude, AiError, AiRequest, CancelKey, ClaudeRequest, WebAccess};
-pub use tasks::{Ai, Events};
+pub use tasks::Ai;
