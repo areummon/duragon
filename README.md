@@ -52,7 +52,7 @@ Download an archive from the [latest release](https://github.com/areummon/durago
 
 Unpack it and run `duragon`.
 
-For the AppImage, run `chmod +x Duragon-<tag>-x86_64.AppImage`, then run it. For the Flatpak, run `flatpak install --user Duragon-<tag>-x86_64.flatpak`, then `flatpak run dev.duragon.app`. The Flatpak sandbox cannot see CLIs on the host `PATH`, so use an HTTP API or Ollama there, and its data lives under `~/.var/app/dev.duragon.app/data/dev.duragon.app/`. The builds are unsigned, so Windows SmartScreen and macOS Gatekeeper warn on the first launch. On macOS, run `xattr -cr` on the unpacked files, or select **Open Anyway** in **System Settings**, **Privacy & Security**.
+For the AppImage, run `chmod +x Duragon-<tag>-x86_64.AppImage`, then run it. For the Flatpak, run `flatpak install --user Duragon-<tag>-x86_64.flatpak`, then `flatpak run dev.duragon.app`. The Flatpak runs the `claude`, `codex` and `agy` CLIs, and a custom ACP command, on the host through `flatpak-spawn --host`, so they must be installed on the host and signed in there. This needs the `org.freedesktop.Flatpak` bus name, which the manifest grants and which Flatseal can revoke. Its data lives under `~/.var/app/dev.duragon.app/data/dev.duragon.app/`. The builds are unsigned, so Windows SmartScreen and macOS Gatekeeper warn on the first launch. On macOS, run `xattr -cr` on the unpacked files, or select **Open Anyway** in **System Settings**, **Privacy & Security**.
 
 ### AI backends and data
 

@@ -221,9 +221,7 @@ fn args(req: &ClaudeRequest, thinking: ThinkingLevel) -> Vec<String> {
 async fn spawn(bin: &Path, cwd: &Path, req: &ClaudeRequest, thinking: ThinkingLevel) -> Result<tokio::process::Child, AiError> {
     let mut attempts = 0;
     loop {
-        let spawned = cli_command(bin, ProviderKind::ClaudeCli)
-            .current_dir(cwd)
-            .args(args(req, thinking))
+        let spawned = cli_command(bin, ProviderKind::ClaudeCli, cwd, args(req, thinking))
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())

@@ -53,9 +53,7 @@ pub async fn run_acp(req: &AiRequest) -> Result<Value, AiError> {
         deny_other_tools(cwd.path(), grants).map_err(|e| AiError::Failed(format!("could not limit {command}'s tools: {e}")))?;
     }
 
-    let mut child = cli_command(command, req.provider.kind)
-        .args(&args)
-        .current_dir(cwd.path())
+    let mut child = cli_command(command, req.provider.kind, cwd.path(), &args)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())

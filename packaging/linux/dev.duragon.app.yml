@@ -12,6 +12,7 @@ finish-args:
   - --socket=pulseaudio
   - --device=dri
   - --filesystem=xdg-documents
+  - --talk-name=org.freedesktop.Flatpak
 modules:
   - name: duragon
     buildsystem: simple

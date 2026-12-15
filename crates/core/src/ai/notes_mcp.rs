@@ -102,11 +102,16 @@ impl McpLaunch {
         env_key(var).map(|val| (var, val))
     }
 
+    fn command(&self) -> (std::ffi::OsString, Vec<String>) {
+        crate::host::mcp_command(crate::host::Sandbox::current(), &self.server.exe, self.args())
+    }
+
     /// Inline `--mcp-config` JSON for Claude CLI.
     pub fn claude_mcp_config(&self) -> String {
+        let (command, args) = self.command();
         let mut server = json!({
-            "command": self.server.exe,
-            "args": self.args(),
+            "command": command.to_string_lossy(),
+            "args": args,
         });
         if let Some((var, val)) = self.web_env() {
             server["env"] = json!({ var: val });
@@ -116,6 +121,7 @@ impl McpLaunch {
 
     /// Server descriptor entry for ACP `session/new` `mcpServers`.
     pub fn acp_server_entry(&self) -> Value {
+        let (command, args) = self.command();
         let env: Vec<Value> = self
             .web_env()
             .into_iter()
@@ -123,8 +129,8 @@ impl McpLaunch {
             .collect();
         json!({
             "name": SERVER_NAME,
-            "command": self.server.exe.to_string_lossy(),
-            "args": self.args(),
+            "command": command.to_string_lossy(),
+            "args": args,
             "env": env
         })
     }

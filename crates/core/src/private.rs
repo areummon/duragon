@@ -29,6 +29,15 @@ pub(crate) fn file(path: &Path) {
 /// where any account can put some. Elsewhere each account has its own.
 fn work_root() -> io::Result<PathBuf> {
     let folder = |key| env::var_os(key).map(PathBuf::from).filter(|p| p.is_absolute() && p.is_dir());
+    // The agent runs on the host, where the sandbox's runtime folder is not.
+    if let Some(shared) = crate::host::shared_root(
+        crate::host::Sandbox::current(),
+        env::var_os("XDG_CACHE_HOME").as_deref(),
+        env::var_os("HOME").as_deref(),
+    ) {
+        dir(&shared)?;
+        return Ok(shared);
+    }
     if !cfg!(target_os = "linux") {
         return Ok(env::temp_dir());
     }

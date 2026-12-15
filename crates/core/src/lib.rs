@@ -5,6 +5,7 @@ pub mod db;
 pub mod doc;
 pub mod events;
 pub mod export;
+pub mod host;
 pub mod model;
 mod private;
 pub mod process;

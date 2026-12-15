@@ -67,9 +67,7 @@ pub async fn run_codex(req: &AiRequest) -> Result<Value, AiError> {
     args.extend(["-c".into(), format!("web_search={}", if req.web.is_builtin() { "live" } else { "disabled" })]);
     args.push("-".into());
 
-    let mut child = cli_command(command, req.provider.kind)
-        .args(&args)
-        .current_dir(cwd.path())
+    let mut child = cli_command(command, req.provider.kind, cwd.path(), &args)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
