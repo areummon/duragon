@@ -1249,17 +1249,19 @@ fn render_math_element(
                     .size_full(),
                 );
             }
+            // Deferred, so the formula's own scroller does not clip a tip that sits outside it.
             // The holder is wide enough for the tip's widest wrap and the tip shrinks to its text inside it; a symbol
             // too near the right edge hangs the tip leftward from its right side instead.
             let tip_max = f32::from(r(SYMBOL_TIP_MAX_WIDTH).to_pixels(window.rem_size()));
             let hang_left = f32::from(anchor.read(cx).origin.x) + tip_max > f32::from(window.viewport_size().width) - 8.0;
             let holder = div().absolute().w(px(tip_max)).flex();
             let holder = if hang_left { holder.right_0().justify_end() } else { holder.left_0() };
-            hit = hit.child(if room_above {
+            let placed = if room_above {
                 holder.bottom(px(sym.y + sym.height + 6.0)).child(tip)
             } else {
                 holder.top(px(rendered.height - sym.y + 6.0)).child(tip)
-            });
+            };
+            hit = hit.child(deferred(placed));
         }
         box_el = box_el.child(hit);
     }
