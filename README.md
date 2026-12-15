@@ -47,8 +47,12 @@ Download an archive from the [latest release](https://github.com/areummon/durago
 | Linux (x86_64) | `duragon-<tag>-x86_64-unknown-linux-gnu.tar.gz` |
 | Windows (x64) | `duragon-<tag>-x86_64-pc-windows-msvc.zip` |
 | macOS (Apple Silicon) | `duragon-<tag>-aarch64-apple-darwin.tar.gz` |
+| Linux (x86_64) | `Duragon-<tag>-x86_64.AppImage` |
+| Linux (x86_64) | `Duragon-<tag>-x86_64.flatpak` |
 
-Unpack it and run `duragon`. The builds are unsigned, so Windows SmartScreen and macOS Gatekeeper warn on the first launch. On macOS, run `xattr -cr` on the unpacked files, or select **Open Anyway** in **System Settings**, **Privacy & Security**.
+Unpack it and run `duragon`.
+
+For the AppImage, run `chmod +x Duragon-<tag>-x86_64.AppImage`, then run it. For the Flatpak, run `flatpak install --user Duragon-<tag>-x86_64.flatpak`, then `flatpak run dev.duragon.app`. The Flatpak sandbox cannot see CLIs on the host `PATH`, so use an HTTP API or Ollama there, and its data lives under `~/.var/app/dev.duragon.app/data/dev.duragon.app/`. The builds are unsigned, so Windows SmartScreen and macOS Gatekeeper warn on the first launch. On macOS, run `xattr -cr` on the unpacked files, or select **Open Anyway** in **System Settings**, **Privacy & Security**.
 
 ### AI backends and data
 
