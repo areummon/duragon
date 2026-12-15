@@ -1,7 +1,7 @@
 //! G2: gpui lays text out the way WebKitGTK does for Duragon's text.
 //!
-//! `text_parity/webkit.json` holds what WebKitGTK 2.54 measured on the same paragraphs: 16px Instrument Sans at
-//! -0.004em in a 690px column, line-height 1.8, and a 13.5px code block at line-height 1.6. `text_parity/README.md`
+//! `text_parity/webkit.json` holds what WebKitGTK 2.54 measured on the same paragraphs: 16px Alegreya (the bundled `alegreya-400-normal.ttf`) at
+//! -0.004em in a 690px column, `white-space: pre-wrap`, line-height 1.8, and a 13.5px code block at line-height 1.6. `text_parity/README.md`
 //! says how to regenerate it. These tests lay out the same paragraphs through gpui's own `StyledText` and compare.
 //! `gpui_wraps_equal_webkit_on_the_corpus` prints the per-paragraph table (run with `--nocapture`).
 use std::cell::RefCell;

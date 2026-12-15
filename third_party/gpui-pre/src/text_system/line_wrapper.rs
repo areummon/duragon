@@ -545,7 +545,8 @@ impl LineWrapper {
     /// This follows WebKit, so wrapped text matches what the Tauri app drew. Between two
     /// printable ASCII characters WebKit does not use UAX #14: it looks the pair up in a table
     /// (see [`ascii_break_after`]). It breaks after `-` and not after `/`. Everything else,
-    /// including spaces, CJK and emoji, keeps the UAX #14 result from ICU.
+    /// including CJK and emoji, keeps the UAX #14 result from ICU. A space followed by a printable ASCII
+    /// character always breaks, even before `.`, `,` and `)` where UAX #14 forbids it.
     pub(crate) fn break_indices(text: &str) -> impl Iterator<Item = usize> {
         let mut uax14 = icu_segmenter::LineSegmenter::new_for_non_complex_scripts(Default::default())
             .segment_str(text)
@@ -566,6 +567,7 @@ impl LineWrapper {
                 while uax14.next_if(|break_ix| *break_ix < ix).is_some() {}
                 let uax14_break = uax14.next_if_eq(&ix).is_some();
                 let is_break = match (last, next) {
+                    (Some(' '), Some(next)) if is_ascii_graphic(next) => true,
                     (Some(last), Some(next)) if is_ascii_graphic(last) && is_ascii_graphic(next) => {
                         ascii_break_after(before_last, last, next)
                     }
@@ -1178,6 +1180,9 @@ mod tests {
         for (text, fitting_prefix, expected_index) in [
             ("aaa required!", "aaa required", 4),
             ("aaa foo/bar", "aaa foo", 4),
+            ("aaa foo .md", "aaa foo ", 8),
+            ("aaa foo ,x", "aaa foo ", 8),
+            ("aaa foo )x", "aaa foo ", 8),
             ("aaa foo-bar", "aaa foo-", 8),
             ("aaa sand-1000", "aaa sand-", 9),
             ("aaa (hello)", "aaa (hello", 4),

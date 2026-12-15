@@ -1,27 +1,23 @@
-// Builds measure.html from ../corpus.json, with the app's own CSS and fonts. Run it with run.js (see README.md).
+// Builds measure.html from ../corpus.json with the app's bundled fonts. Run it with run.js (see README.md).
 // It records, per paragraph, WebKit's wrap points and line tops with the body's -0.004em letter-spacing, and the
 // line tops of a code block (13.5px at 1.6, 21.6px lines).
-import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { readFileSync, writeFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 const here = dirname(fileURLToPath(import.meta.url));
 const repo = resolve(here, '../../../../..');
 const corpus = JSON.parse(readFileSync(resolve(here, '../corpus.json'), 'utf8'));
-// A git worktree has no node_modules of its own, so look in this checkout and then in every parent directory.
-const findModules = () => {
-  for (let dir = repo; dir !== dirname(dir); dir = dirname(dir)) {
-    if (existsSync(resolve(dir, 'node_modules/@fontsource-variable/instrument-sans/index.css'))) return resolve(dir, 'node_modules');
-  }
-  throw new Error('node_modules/@fontsource-variable/instrument-sans not found; set NODE_MODULES');
-};
-const nm = process.env.NODE_MODULES ?? findModules();
-const css = (f) => `<link rel="stylesheet" href="file://${f}">`;
+const fonts = resolve(repo, 'crates/app/assets/fonts/static');
+const face = (family, file) => `@font-face{font-family:"${family}";src:url("file://${fonts}/${file}.ttf")}`;
 const code = Array.from({ length: 37 }, (_, i) => `    for (int i${i} = 0; i${i} < n; i${i}++) { sum += seq[i${i}]; }`).join('\n');
 const html = `<!doctype html><html><head><meta charset="utf-8">
-${css(`${nm}/@fontsource-variable/instrument-sans/index.css`)}${css(`${repo}/src/styles/tokens.css`)}${css(`${repo}/src/styles/base.css`)}${css(`${repo}/src/styles/editor.css`)}
-<style>.ProseMirror{width:690px} .ProseMirror p{margin:0}</style></head><body>
+<style>${face('Alegreya', 'alegreya-400-normal')}${face('Courier Prime', 'courier-prime-400-normal')}
+body{margin:0;font-family:Alegreya;font-size:16px;line-height:1.8;letter-spacing:-0.004em}
+code{font:inherit}
+pre{margin:0;padding:0;font-family:"Courier Prime";font-size:13.5px;line-height:1.6;letter-spacing:0}
+.ProseMirror{width:690px;white-space:pre-wrap} .ProseMirror p{margin:0}</style></head><body>
 <div class="ProseMirror" id="a"></div>
-<div class="ProseMirror"><div class="code-block"><pre id="pre"><code id="code"></code></pre></div></div>
+<div class="ProseMirror"><div><pre id="pre"><code id="code"></code></pre></div></div>
 <script>
 const paras = ${JSON.stringify(corpus)};
 const code = ${JSON.stringify(code)};
@@ -34,7 +30,7 @@ function lines(p) {
   }
   return { breaks, tops: tops.map((t) => t - base), height: p.getBoundingClientRect().height };
 }
-document.fonts.load('16px "Instrument Sans Variable"').then(() => document.fonts.ready).then(() => {
+Promise.all([document.fonts.load('16px Alegreya'), document.fonts.load('13.5px "Courier Prime"')]).then(() => document.fonts.ready).then(() => {
   const res = { paragraphs: [] };
   for (const e of paras) {
     const p = document.createElement('p'); p.textContent = e.t; document.getElementById('a').append(p);
