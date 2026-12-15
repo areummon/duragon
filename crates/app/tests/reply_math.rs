@@ -1,0 +1,143 @@
+//! AI-reply math: inline math sits on the text baseline at body size, display math never clips its start, and a
+//! symbol tip sizes to its text.
+#![cfg(feature = "test-support")]
+
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::time::Duration;
+
+use duragon_app::theme::{self, ThemeInputs};
+use duragon_app::verify::harness::bare;
+use duragon_app::views::ink_text::{render_ink_text, InkTextProps};
+use duragon_core::model::{Appearance, Symbol};
+use gpui::{AppContext as _, div, px, size, AnyWindowHandle, Context, IntoElement, ParentElement, Render, Styled, TestAppContext, Window};
+
+const FONT: f32 = 17.0;
+const PAD: f32 = 16.0;
+
+struct Reply {
+    text: String,
+    symbols: Vec<Symbol>,
+}
+
+impl Render for Reply {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let t = theme::theme(cx);
+        div().size_full().bg(t.c.paper).p(px(PAD)).child(render_ink_text(
+            InkTextProps {
+                id: "reply-math".into(),
+                text: &self.text,
+                font_family: t.font.voice,
+                font_size: FONT,
+                line_height: 1.5,
+                para_gap: 12.0,
+                color: t.c.riddle,
+                elapsed_ms: None,
+                copyable: false,
+                symbols: &self.symbols,
+                on_ask: Some(Arc::new(|_, _, _| {})),
+            },
+            window,
+            cx,
+        ))
+    }
+}
+
+fn shot(text: &str, width: f32, height: f32, name: &str) -> image::RgbaImage {
+    let mut cx = bare();
+    let text = text.to_string();
+    let window: AnyWindowHandle = cx
+        .open_window(size(px(width), px(height)), move |_, cx| cx.new(|_| Reply { text, symbols: Vec::new() }))
+        .expect("window")
+        .into();
+    cx.update_window(window, |_, w, _| w.refresh()).unwrap();
+    let img = cx.capture_screenshot(window).expect("screenshot");
+    let dir = PathBuf::from(std::env::var("REPLY_MATH_OUT").unwrap_or_else(|_| "/tmp/claude-1000/reply-math".into()));
+    std::fs::create_dir_all(&dir).ok();
+    img.save(dir.join(format!("{name}.png"))).ok();
+    img
+}
+
+fn is_ink(img: &image::RgbaImage, x: u32, y: u32) -> bool {
+    let bg = img.get_pixel(0, 0);
+    let p = img.get_pixel(x, y);
+    (0..3).any(|i| (p[i] as i16 - bg[i] as i16).abs() > 40)
+}
+
+/// Ink column runs (start, end exclusive) inside rows `y0..y1`, with gaps of at least `gap` columns splitting runs.
+fn runs(img: &image::RgbaImage, y0: u32, y1: u32, gap: u32) -> Vec<(u32, u32)> {
+    let mut out: Vec<(u32, u32)> = Vec::new();
+    for x in 0..img.width() {
+        if (y0..y1.min(img.height())).any(|y| is_ink(img, x, y)) {
+            match out.last_mut() {
+                Some(last) if x - last.1 < gap => last.1 = x + 1,
+                _ => out.push((x, x + 1)),
+            }
+        }
+    }
+    out
+}
+
+fn bottom(img: &image::RgbaImage, x0: u32, x1: u32, y0: u32, y1: u32) -> u32 {
+    (y0..y1).rev().find(|&y| (x0..x1).any(|x| is_ink(img, x, y))).expect("ink")
+}
+
+fn top(img: &image::RgbaImage, x0: u32, x1: u32, y0: u32, y1: u32) -> u32 {
+    (y0..y1).find(|&y| (x0..x1).any(|x| is_ink(img, x, y))).expect("ink")
+}
+
+/// Device pixels per logical pixel in captured images.
+fn scale(img: &image::RgbaImage, width: f32) -> f32 {
+    img.width() as f32 / width
+}
+
+#[test]
+fn inline_math_sits_on_the_text_baseline_at_body_size() {
+    let w = 420.0;
+    let img = shot("For $n$ samples with targets $y$ and more words here", w, 80.0, "inline");
+    let s = scale(&img, w);
+    let rows = (0, img.height());
+    let r = runs(&img, rows.0, rows.1, (4.0 * s) as u32);
+    let (for_run, n_run) = (r[0], r[1]);
+    let base_text = bottom(&img, for_run.0, for_run.0 + (14.0 * s) as u32, rows.0, rows.1);
+    let base_math = bottom(&img, n_run.0, n_run.1, rows.0, rows.1);
+    let delta = (base_math as f32 - base_text as f32) / s;
+    assert!(delta.abs() <= 1.0, "math baseline is {delta}px off the text baseline");
+
+    let f_top = top(&img, for_run.0, for_run.0 + (7.0 * s) as u32, rows.0, rows.1);
+    let cap = (base_text - f_top) as f32 / s;
+    let n_top = top(&img, n_run.0, n_run.1, rows.0, rows.1);
+    let n_h = (base_math - n_top) as f32 / s;
+    assert!(n_h <= cap * 0.85, "math n is {n_h}px tall against a {cap}px capital: not matched to body size");
+}
+
+const ADAM: &str = "$$m_t = \\beta_1 m_{t-1} + (1-\\beta_1) g_t, \\quad v_t = \\beta_2 v_{t-1} + (1-\\beta_2) g_t^2$$ $$\\hat m_t = \\frac{m_t}{1-\\beta_1^t}, \\quad \\hat v_t = \\frac{v_t}{1-\\beta_2^t}, \\quad \\theta_t = \\theta_{t-1} - \\alpha \\frac{\\hat m_t}{\\sqrt{\\hat v_t}+\\epsilon}$$";
+
+#[test]
+fn display_math_wider_than_the_reply_never_loses_its_start() {
+    let w = 430.0;
+    let img = shot(ADAM, w, 220.0, "display");
+    let s = scale(&img, w);
+    let first = runs(&img, 0, img.height(), 1000).first().copied().expect("ink");
+    assert!(first.0 as f32 / s >= PAD - 1.0, "display math starts at x={}px, left of the reply column", first.0 as f32 / s);
+}
+
+#[test]
+fn a_symbol_tip_sizes_to_its_text() {
+    let mut cx = TestAppContext::single();
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        theme::install(cx, ThemeInputs { appearance: Appearance::Light, ..Default::default() });
+    });
+    let (_, vcx) = cx.add_window_view(|_, _| Reply {
+        text: "Here $m_t$ is a running average.".into(),
+        symbols: vec![Symbol { tex: "m_t".into(), meaning: "running average of the gradient".into() }],
+    });
+    vcx.run_until_parked();
+    vcx.update(|w, cx| w.focus_next(cx));
+    vcx.run_until_parked();
+    vcx.executor().advance_clock(Duration::from_millis(400));
+    vcx.run_until_parked();
+    let tip = vcx.debug_bounds("symbol-tip").expect("focus shows the tip");
+    assert!(f32::from(tip.size.width) > 120.0, "tip is {}px wide", f32::from(tip.size.width));
+}
