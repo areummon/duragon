@@ -1,4 +1,4 @@
-//! Debounced-save backend queue (design 3.3, spec 7.3, `src/lib/state/saves.ts`).
+//! Debounced-save backend queue.
 //!
 //! Outlives `NoteScope` so switching notes or deleting a note never drops an in-flight write.
 //! One save in flight per note; last write wins; failures toast once per streak and retry after 3000ms.

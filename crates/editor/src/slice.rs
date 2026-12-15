@@ -1,4 +1,4 @@
-//! `Slice` and the replace algorithm of prosemirror-model (`replace.ts`): the one way a range of a doc is swapped for
+//! `Slice` and the replace algorithm of prosemirror-model: the one way a range of a doc is swapped for
 //! other content, shared by every step.
 use crate::node::{Fragment, Node};
 use crate::pos::{Pos, ResolvedPos};

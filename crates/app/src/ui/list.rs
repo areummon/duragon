@@ -17,7 +17,7 @@ pub struct CommandRow {
     pub icon: CommandIcon,
 }
 
-/// The command palette list (spec 4.15, `CommandPalette.svelte`, `palette-open`):
+/// The command palette list:
 /// 52px input with 18px horizontal padding, 16px font, no search icon, placeholder
 /// `"Find a note, or name a new one"` in `faint`; list padding 4 under a 1px `rule` top border;
 /// 36px rows with 12px horizontal padding, gap 10, FileText/Plus 15px `faint`, active row `riddle-wash`.

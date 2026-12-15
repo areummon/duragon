@@ -75,7 +75,7 @@ pub fn textblocks(doc: &Node) -> Vec<Block> {
     out
 }
 
-/// One string per top-level block: its textblocks joined by `\n`, as the frontend's `blockTexts` (`plain.ts`).
+/// One string per top-level block: its textblocks joined by `\n`, as the frontend's `blockTexts`.
 pub fn block_texts(doc: &Node) -> Vec<String> {
     doc.children()
         .iter()

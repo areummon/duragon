@@ -1,4 +1,4 @@
-//! Keyboard page (`KeyboardPage.svelte`, spec 4.21 & 8.1).
+//! Keyboard page.
 //!
 //! Vim keybindings switch + 2-column reference card, and rebindable app shortcuts from `APP_ACTIONS`
 //! with live chord capture, conflict detection, reset per-row, and reset all.

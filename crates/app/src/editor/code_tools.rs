@@ -1,4 +1,4 @@
-//! Code block tools strip (`src/lib/editor/codeblock.ts`, `editor.css:79-103`, spec 7.6):
+//! Code block tools strip:
 //! Language selector popover (Auto + all 37 `COMMON_LANGUAGES` + custom alias) and Copy code
 //! button with brief `"Copied"` checkmark feedback (1200ms).
 use std::collections::HashSet;

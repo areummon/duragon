@@ -1,5 +1,5 @@
 //! `RevealBox`: the unfold of spec 2.4. The child is laid out at its natural height and clipped to `reveal` of it, so
-//! the blocks below it are pushed along as it grows (Svelte's `height: h * t`).
+//! the blocks below it are pushed along as it grows (`height: h * t`).
 use gpui_kit::*;
 
 #[derive(Clone, Copy, Default)]

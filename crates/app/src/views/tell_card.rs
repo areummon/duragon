@@ -1,4 +1,4 @@
-//! Tell card & saved brief bar (`src/lib/components/TellCard.svelte`, `Page.svelte:170`, spec 4.9).
+//! Tell card & saved brief bar.
 //!
 //! Unfolds under `NoteHeaderRow` when `Layer::TellCard` is open. `Mod+Enter` saves the trimmed
 //! brief via `Session::update_meta` and closes; `Escape` cancels via `Layers`.
@@ -13,7 +13,7 @@ use crate::ui::text_field::{EnterKey, TextField, TextFieldEvent};
 use crate::ui::{self, icon_with_stroke, r, Icon, Stroke};
 use crate::verify::test_id::{TestId, TestIdExt};
 
-/// `TellCard.svelte:30`: the card unfolds in 260ms and folds away again.
+/// The card unfolds in 260ms and folds away again.
 pub const UNFOLD_ID: &str = "tell-card-fold";
 
 pub struct TellCard {

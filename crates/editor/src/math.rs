@@ -1,4 +1,4 @@
-//! Pandoc-style LaTeX math scanner for editor textblocks (`src/lib/rich.ts:92-159`, `src/lib/editor/math.ts`, spec 7.7).
+//! Pandoc-style LaTeX math scanner for editor textblocks.
 //!
 //! Scans `$…$` and `\(…\)` (inline) as well as `$$…$$` and `\[…\]` (display).
 //! Inline `$` opens only before a non-space and closes only after a non-space and before a non-digit,
@@ -71,7 +71,7 @@ fn closing(text: &str, close: &str, from: usize, stop_at_newline: bool) -> Optio
     None
 }
 
-/// Scans a plain UTF-8 string for pandoc-style math spans (`src/lib/rich.ts:115-159`).
+/// Scans a plain UTF-8 string for pandoc-style math spans.
 pub fn find_math(text: &str) -> Vec<RawMathRange> {
     let mut out = Vec::new();
     let bytes = text.as_bytes();

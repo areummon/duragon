@@ -1,4 +1,4 @@
-//! Seeded ink blot (spec 3.2, exact port of `src/lib/ui/blot.ts`).
+//! Seeded ink blot (spec 3.2).
 //!
 //! 30 quadratic Bézier segments around a circle of radius 7.5 in a `-13..13` box,
 //! with radius jitter driven by FNV-1a + mulberry32.
@@ -49,7 +49,7 @@ pub fn blot_points(seed: &str) -> [(f32, f32); SEGMENTS] {
     })
 }
 
-/// SVG `d` attribute string matching `blotPath(seed)` in `src/lib/ui/blot.ts`.
+/// SVG `d` attribute string of the blot for `seed`.
 pub fn blot_path(seed: &str) -> String {
     let pts = blot_points(seed);
     let mid = |a: (f32, f32), b: (f32, f32)| ((a.0 + b.0) * 0.5, (a.1 + b.1) * 0.5);

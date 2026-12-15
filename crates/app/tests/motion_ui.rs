@@ -20,7 +20,7 @@ fn frame_after(h: &mut Harness, ms: u64) -> RgbaImage {
     h.cx.capture_screenshot(h.window).expect("frame")
 }
 
-/// `Toast.svelte:8-9` `{#key seq}`: a replaced toast leaves (200ms) while the new one rises in.
+/// A replaced toast leaves (200ms) while the new one rises in.
 #[test]
 fn a_replaced_toast_stays_until_its_exit_ends() {
     let mut h = app();

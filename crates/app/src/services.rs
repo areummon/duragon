@@ -21,7 +21,7 @@ use crate::dirs::DataDirs;
 /// `claude` CLI or race background tokio AI tasks with `HeadlessAppContext` teardown.
 pub const DISABLED_AI_BIN: &str = "/dev/null/duragon-ai-disabled";
 
-/// Fire-and-forget AI work (`design.md` §3.3). Results arrive as `CoreEvent`s.
+/// Fire-and-forget AI work. Results arrive as `CoreEvent`s.
 #[derive(Clone, Debug)]
 pub enum AiJob {
     Read { note_id: String, target: String, nth: usize },

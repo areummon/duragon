@@ -1,5 +1,4 @@
-//! Pure Vim mode state machine (design 3.2, spec 7.10, `src/lib/editor/vim.svelte.ts`,
-//! `src/lib/editor/vim-motions.ts`).
+//! Pure Vim mode state machine.
 //!
 //! No GPUI dependency. Vertical visual-line motions (`j`/`k`) go through [`VisualLines`], which
 //! `FrameGeometry` implements in `duragon-app` and tests can stub with fixed-width geometry.
@@ -135,7 +134,7 @@ impl<'a> VimEnv<'a> {
     }
 }
 
-/// App-level intents triggered by Duragon Vim bindings (`spec 7.10`).
+/// App-level intents triggered by Duragon Vim bindings.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub enum AppIntent {
     OpenFind,
@@ -172,7 +171,7 @@ enum Operator {
 }
 
 thread_local! {
-    /// One register for every note, like `yankRegister` in `vim.svelte.ts`.
+    /// One register for every note.
     static REGISTER: RefCell<Option<Yank>> = const { RefCell::new(None) };
 }
 
@@ -867,7 +866,7 @@ fn text_between_for_yank(doc: &Node, from: Pos, to: Pos) -> String {
     out
 }
 
-// ----- Helpers: UTF-8 safe textblock scanning & motions (`vim-motions.ts`) -----
+// ----- Helpers: UTF-8 safe textblock scanning & motions -----
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum CharClass {

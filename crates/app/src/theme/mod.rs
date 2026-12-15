@@ -1,7 +1,7 @@
-//! The theme as typed data every view reads: the palette (spec 1.2), the roles (1.3) and the colours derived from
+//! The theme as typed data every view reads: the palette, the roles (1.3) and the colours derived from
 //! them (1.4), light and dark. `Theme::resolve` is pure. `theme(cx)` is the one accessor.
 //!
-//! A light/dark switch is master's `showTheme` (settings.svelte.ts): the first frame that paints the new theme snaps
+//! A light/dark switch : the first frame that paints the new theme snaps
 //! transitions (`data-switching`), and the window cross-fades from a picture of the old frame (`views::workspace`).
 mod color;
 pub mod kit;
@@ -19,7 +19,7 @@ use palette::*;
 
 use crate::fonts;
 
-/// Syntax highlight roles (spec 1.3). Comments, quotes and deletions use `faint`, italic.
+/// Syntax highlight roles. Comments, quotes and deletions use `faint`, italic.
 #[derive(Clone, PartialEq, Debug)]
 pub struct Syntax {
     pub keyword: Rgba,
@@ -363,7 +363,7 @@ pub fn sync_reduced_motion(cx: &mut App) -> bool {
     }
 }
 
-/// Whether a theme switch is repainting. Motion snaps while it is (spec 1.1).
+/// Whether a theme switch is repainting. Motion snaps while it is.
 pub fn switching(cx: &App) -> bool {
     cx.try_global::<ThemeState>().is_some_and(|s| s.current.switching)
 }

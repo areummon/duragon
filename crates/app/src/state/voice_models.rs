@@ -1,4 +1,4 @@
-//! Installing and removing Duragon's voice models, and the local whisper.cpp setup (`VoicePage.svelte`).
+//! Installing and removing Duragon's voice models, and the local whisper.cpp setup.
 use std::path::PathBuf;
 
 use duragon_core::consent::{plain, Asks};

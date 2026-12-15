@@ -62,7 +62,7 @@ fn is_empty_line(v: &Value) -> bool {
     v.get("type").and_then(Value::as_str) == Some("paragraph") && v.get("content").and_then(Value::as_array).is_none_or(|c| c.is_empty())
 }
 
-/// `normalizeDoc` of `plain.ts` on raw JSON: a title first and an empty line last.
+/// `normalizeDoc` on raw JSON: a title first and an empty line last.
 fn normalized(doc: &Value, title: &str) -> Value {
     let mut content = doc.get("content").and_then(Value::as_array).cloned().unwrap_or_default();
     if content.first().and_then(|n| n.get("type")).and_then(Value::as_str) != Some("title") {
@@ -75,7 +75,7 @@ fn normalized(doc: &Value, title: &str) -> Value {
     json!({"type": "doc", "content": content})
 }
 
-/// An independent port of `blockTexts` (`plain.ts`), straight over JSON.
+/// An independent port of `blockTexts`, straight over JSON.
 fn raw_block_texts(doc: &Value) -> Vec<String> {
     fn inline(n: &Value) -> String {
         match n.get("type").and_then(Value::as_str) {
@@ -190,11 +190,11 @@ pub fn check_db(db: &duragon_core::db::Db) -> anyhow::Result<Report> {
     Ok(Report { results })
 }
 
-/// Where the editor's per-block text first differs from the `plain.ts` port, if it does.
+/// Where the editor's per-block text first differs from the port, if it does.
 pub fn compare_block_texts(mine: &[String], theirs: &[String]) -> Option<String> {
     if mine == theirs {
         return None;
     }
     let i = mine.iter().zip(theirs).position(|(a, b)| a != b).unwrap_or(mine.len().min(theirs.len()));
-    Some(format!("block_texts differ at {i}: editor {:?}, plain.ts port {:?}", mine.get(i), theirs.get(i)))
+    Some(format!("block_texts differ at {i}: editor {:?}, port {:?}", mine.get(i), theirs.get(i)))
 }

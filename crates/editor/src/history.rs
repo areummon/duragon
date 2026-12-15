@@ -1,4 +1,4 @@
-//! Undo history: a port of prosemirror-history (`history.ts`) as Tiptap's UndoRedo configures it (depth 100,
+//! Undo history: a port of prosemirror-history as Tiptap's UndoRedo configures it (depth 100,
 //! `newGroupDelay` 500, no `historyPreserveItems`). Items hold the inverse of each step and its forward map; an event
 //! starts at the item that carries a selection bookmark. Grouping, adjacency, `addToHistory: false` edits and the
 //! rebasing of stored steps over them follow the source exactly.

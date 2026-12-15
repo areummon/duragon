@@ -1,4 +1,4 @@
-//! A Svelte transition on a `{#key}` block is local: it plays when the key changes, and not when the block comes into
+//! A transition on a keyed block is local: it plays when the key changes, and not when the block comes into
 //! being with its parent (a menu opening, a dialog mounting). A switch always starts from the beginning, since the old
 //! block is destroyed at once and a new one made.
 use gpui_kit::*;

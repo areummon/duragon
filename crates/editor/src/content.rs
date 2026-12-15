@@ -239,7 +239,7 @@ mod tests {
             "hardBreak" => Kind::HardBreak,
             "noteLink" => Kind::NoteLink,
             "text" => Kind::Text,
-            other => panic!("create.ts has a node type `{other}` that the Rust schema lacks; port it, then regenerate oracle/schema.json"),
+            other => panic!("the oracle schema has a node type `{other}` that the Rust schema lacks; port it, then regenerate oracle/schema.json"),
         }
     }
 
@@ -269,12 +269,12 @@ mod tests {
         let ours = ["doc", "title", "paragraph", "heading", "blockquote", "bulletList", "orderedList", "listItem", "codeBlock", "horizontalRule", "hardBreak", "noteLink", "text"];
         for n in &names {
             if !ours.contains(n) {
-                problems.push(format!("create.ts has node `{n}`, which the Rust schema lacks"));
+                problems.push(format!("the oracle schema has node `{n}`, which the Rust schema lacks"));
             }
         }
         for n in ours {
             if !names.contains(&n) {
-                problems.push(format!("the Rust schema has node `{n}`, which create.ts lacks"));
+                problems.push(format!("the Rust schema has node `{n}`, which the oracle schema lacks"));
             }
         }
         for n in nodes {
@@ -285,7 +285,7 @@ mod tests {
             let k = kind_of(name);
             let (want, got) = (n["content"].as_str().unwrap(), expression(k));
             if !(want == got || k.is_leaf() && want.is_empty() && got.is_empty()) {
-                problems.push(format!("{name}: content expression is `{want}` in create.ts, `{got}` here"));
+                problems.push(format!("{name}: content expression is `{want}` in the oracle schema, `{got}` here"));
             }
             // ProseMirror gives a node without inline content an empty mark set; nothing consults it there.
             if k.is_textblock() {
@@ -293,7 +293,7 @@ mod tests {
                 let all = ["bold", "code", "italic", "strike", "underline", "textColor"];
                 let ours_allowed: &[&str] = if k.default_type().is_some_and(|t| t.allows_marks()) { &all } else { &[] };
                 if allowed != ours_allowed {
-                    problems.push(format!("{name}: allowed marks are {allowed:?} in create.ts, {ours_allowed:?} here"));
+                    problems.push(format!("{name}: allowed marks are {allowed:?} in the oracle schema, {ours_allowed:?} here"));
                 }
             }
             let dfa = n["dfa"].as_array().unwrap();
@@ -312,7 +312,7 @@ mod tests {
                 let mine = m.edges();
                 let (tk, mk): (Vec<Kind>, Vec<Kind>) = (theirs.iter().map(|e| e.0).collect(), mine.iter().map(|e| e.0).collect());
                 if tk != mk {
-                    problems.push(format!("{name} state {s}: edges are {tk:?} in create.ts, {mk:?} here"));
+                    problems.push(format!("{name} state {s}: edges are {tk:?} in the oracle schema, {mk:?} here"));
                 }
                 for (kind, next) in mine {
                     if let Some((_, t)) = theirs.iter().find(|e| e.0 == kind) {
@@ -323,11 +323,11 @@ mod tests {
         }
         let ranks: Vec<&str> = dump["marks"].as_array().unwrap().iter().map(|m| m["name"].as_str().unwrap()).collect();
         if ranks != ["bold", "code", "italic", "strike", "underline", "textColor"] {
-            problems.push(format!("mark order in create.ts is {ranks:?}; `Mark`'s declaration order is the stored rank"));
+            problems.push(format!("mark order in the oracle schema is {ranks:?}; `Mark`'s declaration order is the stored rank"));
         }
         if dump["marks"].as_array().unwrap().iter().any(|m| m["inclusive"] != true) {
-            problems.push("a mark in create.ts is not inclusive; `ResolvedPos::marks_across` assumes every mark is".into());
+            problems.push("a mark in the oracle schema is not inclusive; `ResolvedPos::marks_across` assumes every mark is".into());
         }
-        assert!(problems.is_empty(), "the schema in create.ts and the DFAs in content.rs disagree:\n{}", problems.join("\n"));
+        assert!(problems.is_empty(), "the oracle schema and the DFAs in content.rs disagree:\n{}", problems.join("\n"));
     }
 }

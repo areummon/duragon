@@ -22,7 +22,7 @@ impl Origin {
     }
 }
 
-/// The `rise` transition (`transitions.ts`): `quintOut` over `ms`, opacity, translateY and scale 0.97.
+/// The `rise` transition: `quintOut` over `ms`, opacity, translateY and scale 0.97.
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub struct Rising {
     pub origin: Origin,
@@ -63,7 +63,7 @@ pub fn rising_live(id: impl Into<ElementId>, open: bool, window: &mut Window, cx
     open || crate::motion::presence_live((id, "presence"), window, cx)
 }
 
-/// `unfold(ms)` (`transitions.ts`): `quintOut` height and opacity on mount and unmount, instant under reduced motion.
+/// `unfold(ms)`: `quintOut` height and opacity on mount and unmount, instant under reduced motion.
 /// Build `el` only while [`unfolding_live`], and pass `open` as it is now.
 pub fn unfolding(id: impl Into<ElementId>, open: bool, ms: u32, el: impl IntoElement, window: &mut Window, cx: &mut App) -> Option<AnyElement> {
     let id: ElementId = id.into();
@@ -84,10 +84,10 @@ pub fn unfolding_live(id: impl Into<ElementId>, open: bool, window: &mut Window,
     open || crate::motion::presence_live((id, "unfold"), window, cx)
 }
 
-/// A popover card (spec 4.7, `Popover.svelte`, `ui.css:1-14`): paper, 1px rule, radius 10, `lift`, padding 4,
+/// A popover card: paper, 1px rule, radius 10, `lift`, padding 4,
 /// min-width 200, 14px/1.3. It rises from 4px above (below, when it opens upward) with scale 0.97 over 180ms
 /// `quintOut`, scaling around its `origin` corner. Returns nothing once it is gone.
-/// It answers the menu keys (`focus.ts` `menuKeys`); `on_close` is what Tab does to it.
+/// It answers the menu keys; `on_close` is what Tab does to it.
 pub fn popover(id: impl Into<ElementId>, open: bool, origin: Origin, content: impl IntoElement, on_close: CloseFn, window: &mut Window, cx: &mut App) -> Option<AnyElement> {
     let id: ElementId = id.into();
     let t = theme_of(cx);
@@ -137,9 +137,9 @@ pub enum MenuEntry {
     Group(SharedString),
 }
 
-/// A menu row (spec 4.7, `ui.css:15-29`): min-height 32, padding 6 10, radius 7, gap 10. Hover or keyboard focus
+/// A menu row: min-height 32, padding 6 10, radius 7, gap 10. Hover or keyboard focus
 /// fills `shelf`: hover over 100ms `ease-ui`, keyboard focus at once. A selected choice is marked with a right-aligned check icon (no fill).
-/// Svelte's `.menu-item` has no `:active` press scale.
+/// A menu item has no `:active` press scale.
 pub fn menu_item(
     id: impl Into<ElementId>,
     label: impl Into<SharedString>,
@@ -189,7 +189,7 @@ pub fn menu_separator(cx: &App) -> Div {
     div().h(px(1.)).mx(r(6.)).my(r(4.)).bg(t.c.rule)
 }
 
-/// The symbol tip (spec ui.css): paper, `lift`, radius 6, padding 4 8, 12.5px. It fades in 150ms `ease-ui`.
+/// The symbol tip (the symbol tip): paper, `lift`, radius 6, padding 4 8, 12.5px. It fades in 150ms `ease-ui`.
 pub fn tooltip(id: impl Into<ElementId>, shown: bool, text: impl Into<SharedString>, window: &mut Window, cx: &mut App) -> Option<AnyElement> {
     let id: ElementId = id.into();
     let t = theme_of(cx);
@@ -208,7 +208,7 @@ pub fn tooltip(id: impl Into<ElementId>, shown: bool, text: impl Into<SharedStri
     Some(tip.visual((id, "visual"), v))
 }
 
-/// A modal (spec 4.7, `Modal.svelte`): `veil` scrim (padding 24) fades in 200ms; the card is `paper` + `lift`
+/// A modal: `veil` scrim (padding 24) fades in 200ms; the card is `paper` + `lift`
 /// (no extra 1px border, no default card padding — callers own their interior padding), radius 14, 14px/1.4,
 /// with a `CloseButton` at top 18 / right 18. `scrim_radius` rounds the scrim to the box it sits in. Pops in from 0.98 over 200ms and out in 140ms.
 pub fn dialog(
@@ -264,7 +264,7 @@ pub enum Side {
     Right,
 }
 
-/// A drawer (spec 2.3): 380ms `ease-drawer`. The sidebar slides 24px and fades. The chat panel slides its whole width.
+/// A drawer: 380ms `ease-drawer`. The sidebar slides 24px and fades. The chat panel slides its whole width.
 /// Under reduced motion the drawer keeps the fade and drops the slide. The panel stays mounted while it fades out.
 /// Where a drawer sits and how far it travels: the sidebar slides 24px, the chat panel its whole width.
 #[derive(Clone, Copy)]
@@ -302,7 +302,7 @@ pub fn sheet(id: impl Into<ElementId>, open: bool, Drawer { side, width, slide }
     if v.opacity > 0.0 { layer.child(panel) } else { layer }.into_any_element()
 }
 
-/// A toast (spec 4.7, `Toast.svelte`): bottom-left card, padding 9 10 9 16, radius 14, 13.5px/1.4 `graphite`,
+/// A toast: bottom-left card, padding 9 10 9 16, radius 14, 13.5px/1.4 `graphite`,
 /// optional action pill with 0.97 press scale (160ms `ease-step`, none under reduced motion). Enters and leaves
 /// with `rise` y 6, 200ms.
 pub fn toast(id: impl Into<ElementId>, shown: bool, text: impl Into<SharedString>, action: Option<SharedString>, window: &mut Window, cx: &mut App) -> Option<AnyElement> {
@@ -417,7 +417,7 @@ mod tests {
         Ease::QuintOut.sample(frac)
     }
 
-    /// The numbers every rising surface must carry, from `transitions.ts` `rise` and each Svelte call site.
+    /// The numbers every rising surface must carry, by `rise` and each call site.
     pub(crate) fn expect_rise(label: &str, spec: Rising, origin: Origin, y: f32, ms: u32) {
         assert_eq!((spec.origin, spec.y, spec.ms), (origin, y, ms), "{label}: spec");
         let (o, ty, s) = rise_samples(spec, false);
@@ -440,9 +440,9 @@ mod tests {
         assert_eq!(Origin::BottomLeft.point(), point(0.0, 1.0));
     }
 
-    /// The surfaces whose Svelte call sites differ from the default popover, by their `rise` arguments.
+    /// The surfaces whose call sites differ from the default popover, by their `rise` arguments.
     #[test]
-    fn each_rising_site_carries_its_svelte_numbers() {
+    fn each_rising_site_carries_its_numbers() {
         use crate::editor::toolbar::SELECTION_MENU;
         use crate::views::customize::providers::{MODEL_PICKER, THINKING_PICKER};
         use crate::views::customize::voice::VOICE_PICKER;
@@ -499,7 +499,7 @@ mod unfold_tests {
         (height, [0.0; 4])
     }
 
-    /// `unfold` in `transitions.ts`: height and opacity follow `quintOut`; the 200/260/160ms call sites of the unfolds.
+    /// `unfold`: height and opacity follow `quintOut`; the 200/260/160ms call sites of the unfolds.
     #[test]
     fn unfold_sites_open_and_fold_by_quint_out_and_are_instant_under_reduced_motion() {
         let q = |f: f32| Ease::QuintOut.sample(f);

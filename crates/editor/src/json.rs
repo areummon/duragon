@@ -140,7 +140,7 @@ fn is_empty_line(n: &Node) -> bool {
 
 /// Reads a stored doc. Re-adds the title (from the note's title) and the trailing empty line when missing, as
 /// `normalizeDoc` does on load. It does not validate content: Tiptap loads through `Node.fromJSON`, which only checks
-/// node and mark names, so any doc the Svelte app saved must open here too (ProseMirror's own paste can leave an
+/// node and mark names, so any doc an earlier release saved must open here too (ProseMirror's own paste can leave an
 /// empty `listItem`, for one). `Node::check` is for tests and property walks.
 pub fn parse_doc(json: &Value, note_title: &str) -> Result<Node, ParseError> {
     let obj = json.as_object().filter(|o| o.get("type").and_then(Value::as_str) == Some("doc")).ok_or(ParseError::NotADoc)?;

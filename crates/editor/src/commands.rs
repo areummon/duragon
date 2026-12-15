@@ -1177,7 +1177,7 @@ pub fn enter(state: &EditorState, time_ms: u64) -> Cmd {
     split_block(state, time_ms)
 }
 
-/// Mod+Enter: exits a code block below, or inserts a hard break elsewhere (spec 7.3).
+/// Mod+Enter: exits a code block below, or inserts a hard break elsewhere.
 pub fn mod_enter(state: &EditorState, time_ms: u64) -> Cmd {
     let doc = &state.doc;
     let sel = state.selection;
@@ -1257,7 +1257,7 @@ pub fn tab(state: &EditorState, time_ms: u64) -> Cmd {
         });
     }
 
-    // 2. Inside a list item: sink if possible, and ALWAYS swallow Tab so focus never leaves mid-list (create.ts:46).
+    // 2. Inside a list item: sink if possible, and ALWAYS swallow Tab so focus never leaves mid-list.
     let in_list = (1..=from.depth()).any(|d| from.node(d).ty().kind() == Kind::ListItem);
     if in_list {
         let sunk = sink_list_item(state, time_ms);
@@ -1296,7 +1296,7 @@ pub fn tab(state: &EditorState, time_ms: u64) -> Cmd {
         }
     }
 
-    // 4. In Title: move caret to start of first body block (create.ts:47-51).
+    // 4. In Title: move caret to start of first body block.
     if from.parent().ty().kind() == Kind::Title {
         let target = crate::state::near_at(doc, Pos::new(doc.child(0).size()), 1);
         return run(state, Origin::Command, time_ms, |tr| {

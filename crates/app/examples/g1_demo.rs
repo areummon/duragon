@@ -16,7 +16,7 @@ const HAND: u16 = 1;
 const COL_RESIZE: u16 = 2;
 const FADE: Duration = Duration::from_millis(250);
 
-// src/styles/ui.css:55 (--cursor-col-resize, hotspot 12 12) and :58 (--cursor-pointer, hotspot 9 3).
+// Hotspot 9 3 for the pointer cursor.
 const COL_RESIZE_SVG: &str = "<svg xmlns='http://www.w3.org/2000/svg' width='24' height='24' viewBox='0 0 24 24'><path d='M11 4h2v16h-2zM2 12l5-5v3.5h3v3H7V17zM22 12l-5-5v3.5h-3v3h3V17z' fill='#111' stroke='#fff' stroke-width='1.2' stroke-linejoin='round' paint-order='stroke'/></svg>";
 const POINTER_SVG: &str = "<svg xmlns='http://www.w3.org/2000/svg' width='24' height='24' viewBox='0 0 24 24'><path d='M9.5 2.5c.8 0 1.5.7 1.5 1.5v6.2l.6-.1c.9-.1 1.6.5 1.7 1.3l.1.3.4-.1c.9-.1 1.6.4 1.8 1.2l.1.4.4-.1c.9-.1 1.6.5 1.7 1.4V17c0 2.8-2.2 5-5 5h-1.6c-1.6 0-3-.7-4-1.9L4.3 16c-.6-.7-.5-1.7.2-2.2.7-.5 1.6-.4 2.1.2L8 15.6V4c0-.8.7-1.5 1.5-1.5z' fill='#111' stroke='#fff' stroke-width='1.2' stroke-linejoin='round' paint-order='stroke'/></svg>";
 

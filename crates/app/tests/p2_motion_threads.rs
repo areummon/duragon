@@ -1,5 +1,5 @@
 //! Parity2 motion-threads: the motion of threads, the margin, the reading pencil and the q-marks, sampled on the
-//! headless harness against the curves of `src/styles/motion.css` and `Thread.svelte` on `master`.
+//! headless harness against the thread curves.
 #![cfg(feature = "test-support")]
 
 use std::time::Duration;

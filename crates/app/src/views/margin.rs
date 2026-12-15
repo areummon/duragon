@@ -1,5 +1,4 @@
-//! Margin layer, tether, and reading pencil (`Margin.svelte`, `Tether.svelte`, `ReadingPencil.svelte`,
-//! spec 3.3, 3.5, 4.6 & 4.12).
+//! Margin layer, tether, and reading pencil.
 //!
 //! Mounted inside `Page`'s `.page` column alongside `NoteEditor`. Reads same-frame anchor/block
 //! geometry from `NoteEditor::geometry()`, stacks margin thread cards without overlap, paints the
@@ -46,7 +45,7 @@ fn pencil_draw_seconds(lines: &[effects::pencil::PencilLine]) -> f32 {
     }
 }
 
-/// A finished reading pencil fades out over 500ms instead of vanishing (`ReadingPencil.svelte` `FADE_MS`).
+/// A finished reading pencil fades out over 500ms instead of vanishing.
 const PENCIL_FADE_MS: u64 = 500;
 
 /// One reading pencil to paint: its range, how long it has been drawing, and its fade-out opacity.
@@ -81,7 +80,7 @@ pub struct PlacedSlot {
     pub orphan: bool,
 }
 
-/// Stacks margin thread cards without overlap (`Margin.svelte:33-62`).
+/// Stacks margin thread cards without overlap.
 ///
 /// - In `QuestionPlacement::Both`, every second thread in ascending `created_at` order goes `Left`,
 ///   others go `Right`. In `QuestionPlacement::Right`, all go `Right`.

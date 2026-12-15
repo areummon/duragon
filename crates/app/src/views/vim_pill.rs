@@ -1,4 +1,4 @@
-//! Vim mode status pill (`src/App.svelte:78-92,110-147`, spec 4.1).
+//! Vim mode status pill.
 //!
 //! Renders at fixed bottom-left (`left 24, bottom 20`, z 5) when `settings.vim_mode` is enabled,
 //! showing `NORMAL`, `INSERT` (colored `graphite`), or `VISUAL`, plus any pending key in monospace

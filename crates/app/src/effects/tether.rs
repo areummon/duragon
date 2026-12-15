@@ -1,4 +1,4 @@
-//! Hand-drawn tether (`Tether.svelte`, spec 3.3 & 4.6).
+//! Hand-drawn tether.
 //!
 //! Cubic Bézier `M sx,sy C sx+0.6*dx,sy ex-0.6*dx,ey ex,ey` drawn from the end of a quoted passage
 //! out to the thread's blot in the margin, with deterministic 2D roughness displacement and subtle

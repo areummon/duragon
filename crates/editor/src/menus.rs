@@ -1,5 +1,4 @@
-//! Pure slash and note-link inline menu triggers, filtering, and command execution
-//! (`src/lib/editor/inline-menu.svelte.ts`, `slash.svelte.ts`, `notelink.svelte.ts`, spec 7.4).
+//! Pure slash and note-link inline menu triggers, filtering, and command execution.
 use std::ops::Range;
 use std::sync::Arc;
 
@@ -43,7 +42,7 @@ pub struct SlashItem {
     pub label: &'static str,
 }
 
-/// The 10 slash menu items in exact spec order (`src/lib/editor/slash.svelte.ts:23-34`).
+/// The 10 slash menu items in exact spec order.
 pub const SLASH_ITEMS: &[SlashItem] = &[
     SlashItem { id: SlashItemId::Text, label: "Text" },
     SlashItem { id: SlashItemId::H1, label: "Heading 1" },
@@ -159,7 +158,7 @@ impl InlineMenus {
     }
 }
 
-/// `head.marks()` in `notelink.svelte.ts`: the marks of the text at the caret, not any stored marks.
+/// The marks of the text at the caret, not any stored marks.
 fn has_code_mark(resolved: &crate::pos::ResolvedPos) -> bool {
     resolved.marks().contains(&Mark::Code)
 }
@@ -225,7 +224,7 @@ fn match_slash(before: &str, head: Pos) -> Option<(String, Pos)> {
     None
 }
 
-/// Deletes `range` (`/query`) and runs the chosen slash block command (`slash.svelte.ts:21-34`).
+/// Deletes `range` (`/query`) and runs the chosen slash block command.
 pub fn apply_slash_item(state: &EditorState, range: Range<Pos>, item: SlashItemId, time_ms: u64) -> Option<Transaction> {
     let mut del_tx = state.tr(Origin::Command, time_ms);
     if del_tx.delete(range.start, range.end).is_err() {
@@ -262,7 +261,7 @@ pub fn apply_slash_item(state: &EditorState, range: Range<Pos>, item: SlashItemI
     Some(combined)
 }
 
-/// Replaces `range` (`[[query`) with a `NoteLink` atom followed by a space (`notelink.svelte.ts:29-39`).
+/// Replaces `range` (`[[query`) with a `NoteLink` atom followed by a space.
 pub fn apply_note_link(
     state: &EditorState,
     range: Range<Pos>,

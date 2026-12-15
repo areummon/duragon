@@ -119,7 +119,7 @@ impl Interpolate for Spatial {
     }
 }
 
-/// Moves toward `target` by `m` (spec 2.3). The first call adopts `target`. Interrupted, it continues from where it
+/// Moves toward `target` by `m`. The first call adopts `target`. Interrupted, it continues from where it
 /// is, and a reversal is shortened as CSS does. Under reduced motion the opacity keeps its timing and everything
 /// spatial jumps.
 #[allow(clippy::disallowed_methods)]
@@ -148,8 +148,8 @@ pub fn transition_value(id: impl Into<TransitionId>, target: f32, m: Motion, win
     base::transition((id.into(), "value"), target, m.transition(ReducedMotion::Continue), window, cx)
 }
 
-/// Press scale (spec 2.3): animates toward `pressed_scale` (e.g. 0.97) while pressed and back to 1.0 on release.
-/// Under reduced motion press scales are removed completely (spec 2.5), so the target stays 1.0.
+/// Press scale: animates toward `pressed_scale` (e.g. 0.97) while pressed and back to 1.0 on release.
+/// Under reduced motion press scales are removed completely, so the target stays 1.0.
 pub fn press_scale(id: impl Into<TransitionId>, pressed: bool, pressed_scale: f32, m: Motion, window: &mut Window, cx: &mut App) -> f32 {
     let reduced = crate::theme::sync_reduced_motion(cx);
     let target = if pressed && !reduced { pressed_scale } else { 1.0 };
@@ -166,7 +166,7 @@ fn snap_while_switching(m: Motion, cx: &App) -> Motion {
     }
 }
 
-/// How an entrance and its exit look. Exits run the same curve toward hidden (spec 2.4).
+/// How an entrance and its exit look. Exits run the same curve toward hidden.
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Enter {
     /// `rise(y, scale, ms)`: `quintOut`; opacity t, translateY((1-t)*y), scale s+(1-s)t. Exits in at most 140ms.
@@ -229,7 +229,7 @@ pub fn presence_live(id: impl Into<TransitionId>, window: &mut Window, cx: &mut 
 
 /// Mount and unmount with JS-transition semantics. `None` means unmounted: render nothing. While `Some`, draw the
 /// element with `.visual(...)`. An interrupted reversal runs from the current eased progress with duration scaled by
-/// the remaining distance (`duration * |target - current|`), matching Svelte 5.
+/// the remaining distance (`duration * |target - current|`).
 pub fn presence(id: impl Into<TransitionId>, present: bool, enter: Enter, window: &mut Window, cx: &mut App) -> Option<Visual> {
     let id: TransitionId = id.into();
     let v = presence_visual(id.clone(), present, enter, false, window, cx);
@@ -415,7 +415,7 @@ impl Interpolate for Srgb {
     }
 }
 
-/// A colour that moves to `target` by `m`. Colour changes keep their timing under reduced motion (spec 2.5).
+/// A colour that moves to `target` by `m`. Colour changes keep their timing under reduced motion.
 #[allow(clippy::disallowed_methods)]
 pub fn transition_color(id: impl Into<TransitionId>, target: Rgba, m: Motion, window: &mut Window, cx: &mut App) -> Rgba {
     let m = snap_while_switching(m, cx);
@@ -695,7 +695,7 @@ mod value_tests {
         rig.quartiles(true, ms as u64, |v| *v)
     }
 
-    /// `ListeningPill.svelte:43` (90ms) and `VoicePage.svelte:337` (120ms): linear, and not removed by reduced motion.
+    /// The listening pill (90ms) and the voice page (120ms): linear, and not removed by reduced motion.
     #[test]
     fn a_data_bar_moves_linearly_and_keeps_its_timing_under_reduced_motion() {
         for ms in [90u32, 120] {

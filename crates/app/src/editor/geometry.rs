@@ -90,7 +90,7 @@ pub struct FrameLeaf {
     pub text: std::sync::Arc<str>,
 }
 
-/// Same-frame anchor position for `MarginLayer` (`src/lib/state/threads.svelte.ts:Geometry`, spec 7.11).
+/// Same-frame anchor position for `MarginLayer`.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct AnchorGeometry {
     pub top: Pixels,

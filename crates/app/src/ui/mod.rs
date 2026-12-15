@@ -94,7 +94,7 @@ pub(crate) fn hover(id: &ElementId, window: &mut Window, cx: &mut App) -> (bool,
 }
 
 /// Wires left-button press tracking and animated press scale (`motion::press_scale`) onto `el`.
-/// Under reduced motion, `press_scale` stays 1.0 so no `ScaleBox` is applied (spec 2.5).
+/// Under reduced motion, `press_scale` stays 1.0 so no `ScaleBox` is applied.
 pub(crate) fn pressable(
     id: &ElementId,
     pressed_scale: f32,

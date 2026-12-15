@@ -36,7 +36,7 @@ pub fn export_note_docx(doc: &Value, path: &Path) -> Result<()> {
     duragon_core::export::to_docx(doc, path)
 }
 
-/// Markdown-flavoured plain text for the clipboard, as `markdownish` in master's `src/lib/editor/plain.ts`:
+/// Markdown-flavoured plain text for the clipboard, as `markdownish`:
 /// marks are dropped, a heading takes one `#` per level, a note link reads as its title.
 pub fn markdownish(doc: &Value) -> String {
     let mut out = Vec::new();

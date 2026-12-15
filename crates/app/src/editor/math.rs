@@ -1,4 +1,4 @@
-//! RaTeX LaTeX math rendering, caching, and `\color` symbol-box locating (`math-spike/`, spec 7.7).
+//! RaTeX LaTeX math rendering, caching, and `\color` symbol-box locating.
 //!
 //! Renders LaTeX to SVG via `ratex-parser` + `ratex-layout` + `ratex-svg` (with embedded KaTeX
 //! glyph outlines), rasterizes with `resvg` at 2x scale, and recolors black ink to the active

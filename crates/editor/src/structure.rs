@@ -1,4 +1,4 @@
-//! Structural edits of prosemirror-transform (`structure.ts`): lift, wrap, `setBlockType`, and the predicates that
+//! Structural edits of prosemirror-transform: lift, wrap, `setBlockType`, and the predicates that
 //! guard them (`canSplit`, `canJoin`, `joinPoint`, `insertPoint`, `liftTarget`, `findWrapping`).
 use crate::content::ContentMatch;
 use crate::node::{BlockKey, Fragment, Node};

@@ -1,4 +1,4 @@
-//! History / Revisions dialog (`src/lib/components/HistoryDialog.svelte`, spec 4.20).
+//! History / Revisions dialog.
 //!
 //! Lists saved snapshots for the open note from `duragon-core`, previews the selected revision's
 //! body (with its title line stripped), supports Up/Down selection, and restores a draft via `Session`.

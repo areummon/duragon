@@ -1,4 +1,4 @@
-//! `WidgetHost` and editor decoration widget views (`design.md` §3.5, `InlineAnswer.svelte`, spec 4.13 & 7.11).
+//! `WidgetHost` and editor decoration widget views.
 //!
 //! Keeps live `AnyView` instances across renders keyed by `WidgetKey` so drafts, ink-in animations,
 //! and drawing step states survive re-renders while never entering the document tree.
@@ -96,7 +96,7 @@ impl WidgetHost {
     }
 }
 
-/// Inline answer block widget (`src/lib/components/InlineAnswer.svelte`, spec 4.13 & 7.11).
+/// Inline answer block widget.
 pub struct InlineAnswerView {
     thread_id: Arc<str>,
     threads: Entity<Threads>,
@@ -306,7 +306,7 @@ impl Render for InlineAnswerView {
                 );
             }
 
-            // Hover/open Ellipsis options menu at top-right (`InlineAnswer.svelte:37-40`).
+            // Hover/open Ellipsis options menu at top-right.
             let show_opts = hovered || self.menu_open || opts_alpha > 0.01;
             if show_opts {
                 let mut opts = div().absolute().top(px(-1.)).right_0().opacity(opts_alpha).child(
@@ -378,7 +378,7 @@ impl Render for InlineAnswerView {
     }
 }
 
-/// Inline `?` / blot mark widget for marks mode (`riddle.css:q-mark`, spec 3.7).
+/// Inline `?` / blot mark widget for marks mode.
 /// 13px blot + 2.5px dot in `riddle` at 0.6 opacity (hover 1.0), margin-left 6px.
 pub struct QMarkView {
     thread_id: Arc<str>,
@@ -429,7 +429,7 @@ impl Render for QMarkView {
     }
 }
 
-/// Inline thread card mounted in marks mode when a question thread is opened (`Thread.svelte` variant `card`).
+/// Inline thread card mounted in marks mode when a question thread is opened.
 pub struct InlineThreadCardView {
     card: Entity<ThreadCard>,
 }

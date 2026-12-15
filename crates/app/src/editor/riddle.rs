@@ -1,4 +1,4 @@
-//! Editor-side Riddle controller (`src/lib/editor/riddle.svelte.ts`, spec 7.11, design 3.5 & 4).
+//! Editor-side Riddle controller.
 //!
 //! Coordinates `Anchors`, `ChangeWatch`, `Decorations`, quiet line-after-answer insertion, and
 //! reading-along settle timers for `NoteEditor`.
@@ -64,7 +64,7 @@ impl RiddleState {
     }
 }
 
-/// Active reading-pace debounce in milliseconds (`riddle.svelte.ts:19`).
+/// Active reading-pace debounce in milliseconds.
 pub fn reading_pace_ms(cx: &App) -> u64 {
     let Some(models) = cx.try_global::<Models>() else {
         return PACE_REGULAR_MS;
@@ -117,7 +117,7 @@ pub fn active_mind_names(cx: &App) -> MindNames {
 }
 
 /// Builds the `Origin::Quiet` transaction that opens an empty paragraph after a freshly arrived
-/// inline answer's block (`riddle.svelte.ts:167-179`). Returns `None` if no change is needed.
+/// inline answer's block. Returns `None` if no change is needed.
 pub fn line_after_answer_tx(state: &EditorState, quote_end: Pos, quote: &str, time_ms: u64) -> Option<Transaction> {
     let probe = Pos::new(quote_end.get().saturating_sub(1));
     let resolved = state.doc.resolve(probe).ok()?;

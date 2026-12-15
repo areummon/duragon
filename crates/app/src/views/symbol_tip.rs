@@ -1,4 +1,4 @@
-//! The one symbol tip of the app (`symbolTip.ts`, `.symbol-tip`). A single element follows whichever symbol is pointed
+//! The one symbol tip of the app. A single element follows whichever symbol is pointed
 //! at or focused: it fades in over 150ms `ease-ui`, moves between symbols without fading again, and fades out when none
 //! is left.
 use std::time::{Duration, Instant};

@@ -1,4 +1,4 @@
-//! Per-note chat state (`src/lib/state/chat.svelte.ts`, spec 5.6, design 3.3).
+//! Per-note chat state.
 //!
 //! Lives inside `NoteScope`: built when a note opens, dropped when switching notes.
 //! Freshness is derived from timestamps (`cx.background_executor().now()`) rather than toggled by timers,

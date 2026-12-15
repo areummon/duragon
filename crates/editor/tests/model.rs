@@ -296,7 +296,7 @@ fn unknown_text_color_replaces_a_real_one() {
     assert_eq!(marks["content"][1]["content"][0]["marks"], json!([{"type": "textColor", "attrs": {"color": "red"}}]));
 }
 
-/// ProseMirror's own paste can leave an empty `listItem`. Tiptap loads and saves such a doc, so a note the Svelte app
+/// ProseMirror's own paste can leave an empty `listItem`. Tiptap loads and saves such a doc, so a note an earlier release
 /// saved that way must open here, whatever `Node::check` says about it.
 #[test]
 fn a_doc_tiptap_paste_made_loads_and_saves_unchanged() {

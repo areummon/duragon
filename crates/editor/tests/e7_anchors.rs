@@ -1,4 +1,4 @@
-//! Pure unit tests for E7: anchor placement (`quote.ts`), transaction mapping, `ChangeWatch` &
+//! Pure unit tests for E7: anchor placement, transaction mapping, `ChangeWatch` &
 //! addressing, and `Decorations::compute`.
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
@@ -72,7 +72,7 @@ fn quote_locate_line_respects_taken_and_falls_back_to_last_copy() {
     assert!(third.start > second.start);
     taken.insert(third.start);
 
-    // Every copy is taken -> falls back to the last whole-line copy (`quote.ts:70-83`).
+    // Every copy is taken -> falls back to the last whole-line copy.
     let fallback = locate_line(&idx, "repeat me", &taken).expect("fallback to last");
     assert_eq!(fallback, third);
 }
@@ -143,7 +143,7 @@ fn anchors_map_through_edits_and_stay_on_original_copy_of_repeated_line() {
 fn addressing_and_request_detection_cover_all_patterns() {
     let mind = MindNames::new("Socrates");
 
-    // Standard `riddle.svelte.ts` addressing.
+    // Standard addressing.
     assert!(is_addressed("Hey Duragon, what is a monad?", &mind));
     assert!(is_addressed("  duragon: explain this", &mind));
     assert!(is_addressed("Riddled, check my proof", &mind));

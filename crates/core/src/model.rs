@@ -1,4 +1,4 @@
-//! Domain types shared with the frontend (mirrors `src/lib/api/types.ts`).
+//! Domain types shared with the frontend.
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::Value;
 use uuid::Uuid;

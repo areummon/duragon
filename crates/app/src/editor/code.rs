@@ -1,7 +1,7 @@
 //! Syntax highlighting for code blocks: syntect's grammars (bat's collection through `two-face`, the backend
 //! gpui-component's own highlighter uses) with their TextMate scopes folded into the seven `code-*` roles of spec 1.3.
 //!
-//! highlight.js, which the Tauri app runs, names a language by its own name or an alias (`js`, `py`) and falls back to
+//! highlight.js, names a language by its own name or an alias (`js`, `py`) and falls back to
 //! auto-detection for an unlabeled or unknown-language block. Here a label resolves through `LANGUAGES`, and `detect` stands in
 //! for `highlightAuto` on the rest. bat has no grammar for vbnet or wasm: 35 of the 37.
 use std::collections::{HashMap, VecDeque};
@@ -47,7 +47,7 @@ impl Role {
     }
 }
 
-/// The 37 languages of `COMMON_LANGUAGES` (`src/lib/rich.ts`), each with the highlight.js aliases and the syntect
+/// The 37 languages of `COMMON_LANGUAGES`, each with the highlight.js aliases and the syntect
 /// tokens (extension or name) that stand for it. The first syntect token that exists wins.
 pub const LANGUAGES: &[(&str, &[&str], &[&str])] = &[
     ("arduino", &["ino"], &["ino", "Arduino", "cpp"]),

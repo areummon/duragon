@@ -542,7 +542,7 @@ impl NoteEditor {
         self.needs_focus = true;
     }
 
-    /// Focuses the editor at the end of the last writable line without jumping the scroll offset (`Page.svelte:writeBelow`).
+    /// Focuses the editor at the end of the last writable line without jumping the scroll offset.
     pub fn focus_end_without_scroll(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         window.focus(&self.focus, cx);
         let end_sel = commands::move_doc_edge(&self.state, true, false);
@@ -898,7 +898,7 @@ impl NoteEditor {
     }
 
     /// Computes the Duragon placeholder `(text, opacity)` for top-level block `index`, if empty
-    /// and eligible (`src/lib/editor/create.ts:105-111`, `editor.css:115-127`, spec 7.3).
+    /// and eligible.
     pub fn placeholder_for_top_block(&self, index: usize, mind_name: &str) -> Option<(String, f32)> {
         let doc = &self.state.doc;
         let block = doc.children().get(index)?;

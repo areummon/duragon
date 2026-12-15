@@ -1,4 +1,4 @@
-//! Customize dialog (`src/lib/components/customize/CustomizeDialog.svelte`, spec 4.21).
+//! Customize dialog.
 //!
 //! 8 pages: General, Appearance, Keyboard, Providers, Minds, About you, Voice, Help.
 pub mod about;
@@ -100,7 +100,7 @@ pub struct CustomizeDialog {
     rebinding: Option<AppAction>,
     rebind_error: Option<(AppAction, String)>,
     about: Entity<TextField>,
-    /// The writer's own words until they are stored (`AboutPage.svelte` `edit`).
+    /// The writer's own words until they are stored.
     about_edit: Option<String>,
     about_save_task: Option<Task<()>>,
     /// The filter of whichever picker is open.
@@ -318,7 +318,7 @@ impl CustomizeDialog {
         }
     }
 
-    /// Arrows, Home, End and Enter inside a picker (`ModelPicker.svelte`, `VoicePicker.svelte` `onkeydown`).
+    /// Arrows, Home, End and Enter inside a picker.
     /// `rows` gives each option's child index in the list, to scroll it into view.
     pub fn picker_key(&mut self, e: &KeyDownEvent, picks: &[Pick], rows: &[usize], active: usize, cx: &mut Context<Self>) {
         let m = e.keystroke.modifiers;
@@ -552,7 +552,7 @@ impl CustomizeDialog {
         self.focus_field(FieldId::New(NewField::Name), window, cx);
     }
 
-    /// Removes a custom provider. A refusal brings it back open, with the reason under it (`ProviderRow.svelte` `remove`).
+    /// Removes a custom provider. A refusal brings it back open, with the reason under it.
     pub fn remove_provider(&mut self, pid: String, cx: &mut Context<Self>) {
         self.providers_ui.remove_errors.remove(&pid);
         self.providers_ui.expanded_providers.remove(&pid);

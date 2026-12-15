@@ -1,4 +1,4 @@
-//! Inline menus popup (`src/lib/editor/InlineMenuPopup.svelte`, spec 7.4):
+//! Inline menus popup:
 //! Slash command menu (`/`) and Note-link menu (`[[`), positioned from `FrameGeometry` caret bounds.
 use duragon_editor::menus::{
     filter_note_links, filter_slash_items, InlineMenus, MenuKind, MenuMatch, NoteLinkCandidate, SlashItemId,

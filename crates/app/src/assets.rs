@@ -1,13 +1,13 @@
 //! Embedded Lucide SVG icons and Duragon's `AssetSource`.
 //!
 //! Every icon the kit or app draws lives under `assets/icons/lucide/` at its primary spec stroke width
-//! (1.5–1.8, matching `lucide-svelte` 1.0.1 in `src/`). Call sites needing an alternate stroke width for
+//! (1.5–1.8, matching Lucide 1.0.1). Call sites needing an alternate stroke width for
 //! the same glyph request it via [`Icon::svg_with_stroke`] or `icons/<slug>@<stroke>.svg`.
 use std::borrow::Cow;
 
 use gpui_kit::{AssetSource, Result, SharedString};
 
-/// Stroke widths used across Duragon's Lucide icons (spec section 1 & Svelte components).
+/// Stroke widths used across Duragon's Lucide icons.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum Stroke {
     W15,
@@ -41,7 +41,7 @@ impl Stroke {
 
 macro_rules! define_icons {
     ($(($variant:ident, $slug:literal, $stroke:ident)),* $(,)?) => {
-        /// Every Lucide icon referenced by the kit or the Svelte app.
+        /// Every Lucide icon referenced by the UI kit or a view.
         #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
         pub enum Icon {
             $($variant,)*

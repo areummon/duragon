@@ -1,4 +1,4 @@
-//! Pure anchor placement, quote matching, and transaction mapping (`src/lib/editor/quote.ts` & `anchors.ts`).
+//! Pure anchor placement, quote matching, and transaction mapping.
 //!
 //! An anchor stays on the exact words it was placed on through edits via `Mapping`. When a thread is new
 //! or its words were edited away, it is re-placed by text: whole-line match not already held by another
@@ -43,7 +43,7 @@ pub struct TextRun {
     pub len: usize,
 }
 
-/// The doc's textblocks joined by `"\n"` (mirroring `quote.ts:indexText`), mapping text bytes to `Pos`.
+/// The doc's textblocks joined by `"\n"`, mapping text bytes to `Pos`.
 #[derive(Clone, Debug, Default)]
 pub struct TextIndex {
     pub text: String,

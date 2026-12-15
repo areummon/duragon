@@ -1,5 +1,4 @@
-//! Thread card, inline thread body, marks-mode card, dialog thread body, and `ThreadMenu`
-//! (`Thread.svelte`, `ThreadMenu.svelte`, `Sources.svelte`, spec 4.6 & 4.17).
+//! Thread card, inline thread body, marks-mode card, dialog thread body, and `ThreadMenu`.
 use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -103,7 +102,7 @@ fn host_of(url: &str) -> String {
     host.strip_prefix("www.").unwrap_or(host).to_string()
 }
 
-/// Renders up to 3 source links (`Sources.svelte`, spec 4.17).
+/// Renders up to 3 source links.
 pub fn render_sources(sources: &[Source], t: &Theme, window: &mut Window, cx: &mut App) -> Option<AnyElement> {
     if sources.is_empty() {
         return None;
@@ -162,10 +161,10 @@ pub struct ThreadMenuProps<'a> {
     pub on_leave: Option<OnThreadLeave>,
 }
 
-/// `rise|global` y -4, scale .97, 160ms, from the top-right corner (`ThreadMenu.svelte:56,74`).
+/// `rise|global` y -4, scale .97, 160ms, from the top-right corner.
 pub const THREAD_MENU: ui::Rising = ui::Rising { origin: ui::Origin::TopRight, y: -4.0, ms: 160 };
 
-/// Renders the `ThreadMenu` popover (`ThreadMenu.svelte`, spec 4.6).
+/// Renders the `ThreadMenu` popover.
 pub fn render_thread_menu(props: ThreadMenuProps<'_>, t: &Theme, window: &mut Window, cx: &mut App) -> Option<AnyElement> {
     let ThreadMenuProps { menu_id, open, thread, actions, threads, on_close, on_leave } = props;
     if !ui::rising_live(menu_id.clone(), open, window, cx) {
@@ -662,7 +661,7 @@ impl ThreadCard {
     }
 }
 
-/// The colours of a 28px round icon button (`Thread.svelte .icon`): graphite-to-ink and a rule wash on hover, 150ms.
+/// The colours of a 28px round icon button: graphite-to-ink and a rule wash on hover, 150ms.
 /// `lit` holds the ink (a pinned pin, an open menu), `washed` the wash.
 pub(crate) fn icon_button_colors(id: &ElementId, lit: bool, washed: bool, t: &Theme, window: &mut Window, cx: &mut App) -> (Rgba, Rgba, impl Fn(&bool, &mut Window, &mut App) + 'static) {
     let (hot, on_hover) = ui::hot(id, window, cx);
@@ -702,7 +701,7 @@ impl Render for ThreadCard {
         let replies = thread.messages.len().saturating_sub(1);
         let drawn = thread.messages.iter().find(|m| m.drawing != DrawingState::None).cloned();
 
-        // Inline variant autofocuses the reply field once when opened (`Thread.svelte:96-98`).
+        // Inline variant autofocuses the reply field once when opened.
         if matches!(self.variant, ThreadVariant::Inline) && !self.autofocused_inline {
             self.autofocused_inline = true;
             TextField::focus(&self.reply, window, cx);
@@ -1056,7 +1055,7 @@ impl Render for ThreadCard {
         }
         body = body.child(scroller_wrap);
 
-        // Reply composer with focused underline gradient (`Thread.svelte:341-383`).
+        // Reply composer with focused underline gradient.
         let input_focused = self.reply.read(cx).is_focused(window);
         let has_draft = !self.draft(cx).trim().is_empty();
         let (underline_scale, underline_opacity) = thread_motion::underline(
@@ -1167,7 +1166,7 @@ impl Render for ThreadCard {
 
         body = body.child(write_row);
 
-        // Controls row (`Thread.svelte:231-243`).
+        // Controls row.
         let mut controls = div()
             .mt(px(10.))
             .w_full()

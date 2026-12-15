@@ -1,4 +1,4 @@
-//! Appearance page (`AppearancePage.svelte`, spec 4.21).
+//! Appearance page.
 use crate::ui::KeyStop;
 use duragon_core::model::{Appearance, InkColour, Lettering, Settings, TextSize};
 use gpui_kit::*;

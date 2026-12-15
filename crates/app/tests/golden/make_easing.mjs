@@ -1,7 +1,7 @@
 // Regenerates easing.json: the golden vectors for crates/app/src/motion/ease.rs.
 //   node crates/app/tests/golden/make_easing.mjs > crates/app/tests/golden/easing.json
 // Two independent references per curve, sampled at t = 0, 1/40, ..., 1:
-//   svelte: the Newton solver copied verbatim from src/lib/motion/transitions.ts (x tolerance 1e-5, slope guard).
+//   svelte: the Newton solver of the old Svelte app, kept as a reference (x tolerance 1e-5, slope guard).
 //   css:    bisection on x to 2^-60, which is what a browser's cubic-bezier() is specified to compute.
 const curves = {
   settle: [0, 0, 0.58, 1], tether: [0.3, 0.7, 0.3, 1], reply: [0.2, 0.7, 0.2, 1], ink: [0.25, 0.6, 0.3, 1],

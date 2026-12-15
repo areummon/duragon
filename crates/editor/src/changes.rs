@@ -1,5 +1,4 @@
-//! Pure change watcher, mind-addressing detection, and reading-along reactions
-//! (`src/lib/editor/riddle.svelte.ts`, `src/lib/editor/plain.ts`, spec 7.3 & 7.11).
+//! Pure change watcher, mind-addressing detection, and reading-along reactions.
 use std::collections::HashMap;
 
 use crate::node::Node;
@@ -7,13 +6,13 @@ use crate::pos::Pos;
 use crate::state::EditorState;
 use crate::text::{block_start, block_texts, occurrence};
 
-/// Debounce delay before reading along fires (`PACE` in `riddle.svelte.ts:19`).
+/// Debounce delay before reading along fires.
 pub const PACE_REGULAR_MS: u64 = 900;
 pub const PACE_SLOW_MS: u64 = 1800;
 
-/// Minimum trimmed length for a normal reading-along target (`riddle.svelte.ts:20`).
+/// Minimum trimmed length for a normal reading-along target.
 pub const MIN_TARGET: usize = 12;
-/// Minimum trimmed length for a question/request reading-along target (`riddle.svelte.ts:24`).
+/// Minimum trimmed length for a question/request reading-along target.
 pub const MIN_REQUEST: usize = 6;
 
 const REQUEST_PREFIXES: &[&str] = &[
@@ -74,7 +73,7 @@ impl Default for MindNames {
 }
 
 /// Whether `line` addresses the mind:
-/// - `^\s*(?:hey\s+)?<name>\s*[,:]` (case-insensitive, `riddle.svelte.ts:65`), OR
+/// - `^\s*(?:hey\s+)?<name>\s*[,:]` (case-insensitive), OR
 /// - `^\s*@<name>(?:\s*[,:]|\s)` (case-insensitive `@<mind>` addressing).
 pub fn is_addressed(line: &str, mind: &MindNames) -> bool {
     let trimmed = line.trim_start();
@@ -125,7 +124,7 @@ fn strip_prefix_ignore_ascii_case<'a>(s: &'a str, prefix: &str) -> Option<&'a st
     s[..p_len].eq_ignore_ascii_case(prefix).then_some(&s[p_len..])
 }
 
-/// Whether `line` is a question or request (`riddle.svelte.ts:29-31`): ends with `?` or starts with
+/// Whether `line` is a question or request: ends with `?` or starts with
 /// one of the request verbs/interrogatives followed by a word boundary.
 pub fn is_request(line: &str) -> bool {
     let trimmed = line.trim();
@@ -142,8 +141,7 @@ pub fn is_request(line: &str) -> bool {
     false
 }
 
-/// Which blocks of `after` (by index, never the title at 0, never blank) hold text that is new since `before`
-/// (`plain.ts:51-66`).
+/// Which blocks of `after` (by index, never the title at 0, never blank) hold text that is new since `before`.
 pub fn changed_blocks(before: &[String], after: &[String]) -> Vec<usize> {
     let mut start = 0usize;
     while start < before.len() && start < after.len() && before[start] == after[start] {
@@ -173,7 +171,7 @@ pub fn changed_blocks(before: &[String], after: &[String]) -> Vec<usize> {
     out
 }
 
-/// Which occurrence of its trimmed text the line in top-level block `i` is (`plain.ts:156-159`).
+/// Which occurrence of its trimmed text the line in top-level block `i` is.
 pub fn line_occurrence(texts: &[String], i: usize) -> usize {
     let Some(block) = texts.get(i) else {
         return 0;
@@ -186,7 +184,7 @@ pub fn line_occurrence(texts: &[String], i: usize) -> usize {
     occurrence(texts, block_start(texts, i) + lead, line)
 }
 
-/// Which occurrence of `text` the selection starting at `from` is (`plain.ts:162-168`).
+/// Which occurrence of `text` the selection starting at `from` is.
 pub fn selection_occurrence(doc: &Node, from: Pos, text: &str) -> usize {
     let trimmed = text.trim();
     if trimmed.is_empty() {
@@ -245,7 +243,7 @@ impl ChangeWatch {
         self.caret_block = caret_top_level(state);
     }
 
-    /// Runs on every typing edit (`riddle.svelte.ts:237-252`):
+    /// Runs on every typing edit:
     /// - Cancels an in-flight read if its target line was removed from the body.
     /// - If the caret moved from block `k` to `k + 1` (Enter) and block `k` addresses the mind,
     ///   emits `Reaction::Answer` immediately.
@@ -304,7 +302,7 @@ impl ChangeWatch {
             .find(|r| matches!(r, Reaction::Answer { .. }))
     }
 
-    /// Runs after the reading-pace settle delay (900ms regular / 1800ms slow; `riddle.svelte.ts:253-271`).
+    /// Runs after the reading-pace settle delay (900ms regular / 1800ms slow).
     pub fn settle(
         &mut self,
         state: &EditorState,

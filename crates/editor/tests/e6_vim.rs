@@ -1,5 +1,5 @@
 //! Table tests for `duragon_editor::vim` covering every motion, operator, mode transition,
-//! edit, visual command, Duragon intent, and Escape rule in spec 7.10 (`src/lib/editor/vim.svelte.ts`).
+//! edit, visual command, Duragon intent, and Escape rule in spec 7.10.
 use duragon_editor::node::Node;
 use duragon_editor::pos::Pos;
 use duragon_editor::schema::{MarkSet, NodeType};

@@ -1,4 +1,4 @@
-//! AI SVG drawings (`src/lib/components/Drawing.svelte`, `DrawingDialog.svelte`, spec 3.9 & 4.14).
+//! AI SVG drawings.
 //!
 //! Renders model-generated SVGs via `resvg`/`usvg` with:
 //! - Live CSS variable substitution (`var(--ink)`, `var(--paper)`, `var(--riddle-wash)`, fonts, etc.)
@@ -38,7 +38,7 @@ const STEP_INTERVAL_MS: u64 = 1300;
 const STEP_FADE_MS: f32 = 450.0;
 const STEP_HIDE_MS: f32 = 150.0;
 
-/// Size preset matching `Drawing.svelte`'s `margin | large | dialog`.
+/// Size preset for `margin | large | dialog`.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum DrawingSize {
     Margin,
@@ -103,7 +103,7 @@ pub struct RenderedDrawing {
     pub rgba: Arc<[u8]>,
 }
 
-/// Instrument Sans and Newsreader lack arrows, math operators and non-Latin scripts. WebKit let fontconfig pick a
+/// Instrument Sans and Newsreader lack arrows, math operators and non-Latin scripts. a browser would let fontconfig pick a
 /// face per missing glyph; usvg only looks inside its own database, so the faces fontconfig would pick are added to it.
 /// usvg takes the first face that has a glyph, so the symbol faces come before the CJK one (which also has arrows) and a
 /// last-resort face covering the whole plane (unifont) comes last, where it only answers glyphs nothing else has.
@@ -298,7 +298,7 @@ pub fn preprocess_svg(svg: &str, t: &Theme, shown_steps: Option<usize>) -> Strin
         .replace("var(--riddle-line)", &line_css)
         .replace("var(--shelf)", &shelf_hex)
         .replace("var(--code)", &code_hex)
-        // Per Drawing.svelte:160, drawings always keep serif lettering for `--font-voice`.
+        // Drawings always keep serif lettering for `--font-voice`.
         .replace("var(--font-voice)", fonts::SERIF)
         .replace("var(--font-serif)", fonts::SERIF)
         .replace("var(--font-sans)", fonts::SANS)
@@ -692,7 +692,7 @@ impl PlaybackState {
 }
 
 /// Renders an AI drawing card (`pending` / `failed` / `done`) with step playback controls and optional
-/// "See it larger" button (`Drawing.svelte`).
+/// "See it larger" button.
 #[allow(clippy::too_many_arguments)]
 pub fn render_drawing_card(
     id: impl Into<ElementId>,
@@ -1187,7 +1187,7 @@ fn step_button(
     btn.into_any_element()
 }
 
-/// Full-screen / expanded drawing lightbox (`src/lib/components/DrawingDialog.svelte`, spec 4.14).
+/// Full-screen / expanded drawing lightbox.
 pub struct DrawingDialog {
     last_svg: Option<String>,
     forced_step: Option<usize>,

@@ -1,4 +1,4 @@
-//! The note schema as stored in ProseMirror JSON (spec 7.1), plus the content rules.
+//! The note schema as stored in ProseMirror JSON, plus the content rules.
 use std::sync::Arc;
 
 use serde_json::Value;

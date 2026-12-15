@@ -1,4 +1,4 @@
-//! General page (`GeneralPage.svelte`, spec 4.21).
+//! General page.
 use duragon_core::model::{DeleteMode, QuestionPlacement, ReadingMode, ReadingPace, Settings};
 use gpui_kit::*;
 

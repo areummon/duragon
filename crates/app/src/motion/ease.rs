@@ -76,7 +76,7 @@ impl Bezier {
     }
 }
 
-/// The named curves. `QuintOut` is Svelte's `quintOut`, not a bezier.
+/// The named curves. `QuintOut` is the quintic ease-out, not a bezier.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Ease {
     /// `ease-settle`, CSS `ease-out`.
@@ -189,7 +189,7 @@ mod tests {
         v.as_array().unwrap().iter().map(|x| x.as_f64().unwrap()).collect()
     }
 
-    /// Every curve of spec 2.1 against two references: the Svelte solver verbatim (transitions.ts) and a CSS
+    /// Every curve of spec 2.1 against two references: a reference solver and a CSS
     /// bisection. The vectors come from `tests/golden/make_easing.mjs`.
     #[test]
     fn every_curve_matches_the_golden_vectors() {
@@ -198,11 +198,11 @@ mod tests {
         let curves = golden["curves"].as_object().unwrap();
         for (name, curve) in curves {
             let ease = ease_named(name);
-            let (svelte, css) = (column(&curve["svelte"]), column(&curve["css"]));
+            let (reference, css) = (column(&curve["svelte"]), column(&curve["css"]));
             for (i, t) in ts.iter().enumerate() {
                 let got = ease.sample(*t as f32) as f64;
                 assert!((got - css[i]).abs() < 2e-5, "{name} at {t}: got {got}, CSS {}", css[i]);
-                assert!((got - svelte[i]).abs() < 2e-3, "{name} at {t}: got {got}, Svelte {}", svelte[i]);
+                assert!((got - reference[i]).abs() < 2e-3, "{name} at {t}: got {got}, reference {}", reference[i]);
             }
         }
         for ease in Ease::ALL {

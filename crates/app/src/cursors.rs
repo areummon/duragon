@@ -1,13 +1,13 @@
-//! Duragon's custom SVG cursors (`src/styles/ui.css:55,58`), rasterised at 1× and 2× via `resvg`
+//! Duragon's custom SVG cursors, rasterised at 1× and 2× via `resvg`
 //! and registered with GPUI once at boot.
 use std::sync::Arc;
 
 use gpui_kit::{App, CursorStyle, CursorVariant};
 
-/// Custom cursor ID for Duragon's hand/pointer cursor (`ui.css:58`, hotspot 9, 3).
+/// Custom cursor ID for Duragon's hand/pointer cursor (hotspot 9, 3).
 pub const HAND_ID: u16 = 1;
 
-/// Custom cursor ID for Duragon's column-resize cursor (`ui.css:55`, hotspot 12, 12).
+/// Custom cursor ID for Duragon's column-resize cursor (hotspot 12, 12).
 pub const COL_RESIZE_ID: u16 = 2;
 
 const COL_RESIZE_SVG: &str = "<svg xmlns='http://www.w3.org/2000/svg' width='24' height='24' viewBox='0 0 24 24'><path d='M11 4h2v16h-2zM2 12l5-5v3.5h3v3H7V17zM22 12l-5-5v3.5h-3v3h3V17z' fill='#111' stroke='#fff' stroke-width='1.2' stroke-linejoin='round' paint-order='stroke'/></svg>";
@@ -49,12 +49,12 @@ pub fn register(cx: &App) {
     register_one(cx, COL_RESIZE_ID, COL_RESIZE_SVG, (12, 12));
 }
 
-/// Custom hand/pointer cursor (`ui.css:58`).
+/// Custom hand/pointer cursor.
 pub const fn hand() -> CursorStyle {
     CursorStyle::Custom(HAND_ID)
 }
 
-/// Custom column-resize cursor (`ui.css:55`).
+/// Custom column-resize cursor.
 pub const fn col_resize() -> CursorStyle {
     CursorStyle::Custom(COL_RESIZE_ID)
 }

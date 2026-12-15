@@ -11,7 +11,7 @@ use gpui_kit::*;
 pub struct CaretPaint {
     pub rect: Bounds<Pixels>,
     pub color: Hsla,
-    /// Vim normal mode: a 7px, 1.5px-radius, 28%-opacity block (spec 7.9).
+    /// Vim normal mode: a 7px, 1.5px-radius, 28%-opacity block.
     pub block: bool,
     pub mask: ContentMask<Pixels>,
     pub opacity: f32,

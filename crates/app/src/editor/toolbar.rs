@@ -1,4 +1,4 @@
-//! Floating selection toolbar (`src/lib/components/SelectionMenu.svelte`, spec 4.11 & 7.5).
+//! Floating selection toolbar.
 //!
 //! Appears for non-empty text selections outside `Title` (hidden while dragging).
 //! Positioned in the right margin when margin room exists (`pageWidth + 40`), or below the
@@ -24,7 +24,7 @@ use super::view::NoteEditor;
 pub const MENU_WIDTH: f32 = 252.0;
 pub const MENU_EST_HEIGHT: f32 = 224.0;
 
-/// A toolbar button's wash, eased over 150ms by hover or `on` (`SelectionMenu.svelte .ic`, `.act`).
+/// A toolbar button's wash, eased over 150ms by hover or `on`.
 fn wash(id: &ElementId, on: bool, t: &Theme, window: &mut Window, cx: &mut App) -> (crate::ui::Hot, Rgba, impl Fn(&bool, &mut Window, &mut App) + 'static) {
     let (hot, on_hover) = crate::ui::hot(id, window, cx);
     let bg = hot.color("bg", if on { t.c.riddle_wash } else { with_alpha(t.c.riddle_wash, 0.0) }, t.c.riddle_wash, crate::motion::tokens::UI, window, cx);
@@ -58,7 +58,7 @@ pub fn compute_toolbar_position(rects: &[Bounds<Pixels>], vw: f32, vh: f32) -> (
     (left, top)
 }
 
-/// `kbd(key)` in `keys.ts`: "Ctrl B" off macOS.
+/// A key label: "Ctrl B" off macOS.
 fn key_hint(key: &str) -> String {
     Chord::parse(&format!("mod+{key}")).map(|c| c.format_label()).unwrap_or_default()
 }
@@ -111,7 +111,7 @@ struct Placed {
 
 const TOOLBAR_ID: &str = "selection-toolbar-rise";
 
-/// `rise` 160ms, scale .97, from the top-left corner (`SelectionMenu.svelte:184,220`). The y is -4 when it sits below the line.
+/// `rise` 160ms, scale .97, from the top-left corner. The y is -4 when it sits below the line.
 pub const SELECTION_MENU: ui::Rising = ui::Rising { origin: ui::Origin::TopLeft, y: 0.0, ms: 160 };
 
 pub struct SelectionToolbar {
@@ -155,7 +155,7 @@ impl SelectionToolbar {
         }
     }
 
-    /// The first toolbar button, while the toolbar is on screen: where Tab goes from the note (`SelectionMenu.svelte` `tab`).
+    /// The first toolbar button, while the toolbar is on screen: where Tab goes from the note.
     pub fn first_stop(&self) -> Option<FocusHandle> {
         self.last_position.map(|_| self.first_stop.clone())
     }
@@ -217,7 +217,7 @@ impl SelectionToolbar {
         was_open
     }
 
-    /// A press outside the editor and the toolbar hides it, as `SelectionMenu.svelte`'s window `mousedown` does.
+    /// A press outside the editor and the toolbar hides it.
     pub fn on_outside_press(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.asking || self.visible_selection(cx).is_some() {
             self.hide(window, cx);
@@ -314,7 +314,7 @@ impl SelectionToolbar {
         Some((from, to, text))
     }
 
-    /// Shift+Tab from the first button goes back to the note (`SelectionMenu.svelte` `tab`); from any other it steps back as usual.
+    /// Shift+Tab from the first button goes back to the note; from any other it steps back as usual.
     fn on_toolbar_back(
         &mut self,
         _: &crate::ui::ToolbarBack,

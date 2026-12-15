@@ -1,5 +1,4 @@
-//! Providers page (`ProvidersPage.svelte`, `JobRow.svelte`, `ModelPicker.svelte`,
-//! `ProvidersPanel.svelte`, `WebSearchPanel.svelte`, spec 4.21).
+//! Providers page.
 use std::collections::{HashMap, HashSet};
 
 use crate::ui::KeyStop;
@@ -20,7 +19,7 @@ use super::fields::{field_input, FieldId, FieldView, Fields, KeyTarget};
 use super::{CustomizeDialog, FollowTracker, Pick};
 
 const PROVIDER_ROW_FOLD_MS: u64 = 200;
-/// `ProviderRow.svelte:148-149`: 180ms `ease-ui` on status text color and warning dot background.
+/// 180ms `ease-ui` on status text color and warning dot background.
 pub const PROVIDER_STATUS_MOTION: Motion = Motion::new(180, Ease::Ui);
 
 /// Animated `(status_text_color, dot_bg_color)` for a provider row (`180ms var(--ease-ui)`).
@@ -774,7 +773,7 @@ pub struct ModelGroup {
     pub options: Vec<ModelOption>,
 }
 
-/// The model picker's groups for `typed` (`ModelPicker.svelte` `groups`): each provider's matching models, then
+/// The model picker's groups for `typed`: each provider's matching models, then
 /// "Use \u{201C}typed\u{201D} with" every ready provider that does not list it.
 pub fn model_groups(current: &ProviderView, views: &[ProviderView], current_model: &str, typed: &str) -> Vec<ModelGroup> {
     let q = typed.to_lowercase();
@@ -833,9 +832,9 @@ pub fn model_start(groups: &[ModelGroup], current_pid: &str, current_model: &str
         .unwrap_or(0)
 }
 
-/// `ModelPicker.svelte:105`: rise -4 / .97 / 160ms from the top-right corner.
+/// The model picker: rise -4 / .97 / 160ms from the top-right corner.
 pub const MODEL_PICKER: ui::Rising = ui::Rising { origin: ui::Origin::TopRight, y: -4.0, ms: 160 };
-/// `JobRow.svelte:92`: the thinking-level popover, align=right, 180ms.
+/// The thinking-level popover, align=right, 180ms.
 pub const THINKING_PICKER: ui::Rising = ui::Rising { origin: ui::Origin::TopRight, y: -4.0, ms: 180 };
 
 #[allow(clippy::too_many_arguments)]
@@ -1065,7 +1064,7 @@ fn solid_button(id: SharedString, label: &'static str, enabled: bool, t: &Theme)
     }
 }
 
-/// The solid button's press scale (`ui.css` `.solid:active`): 0.97 over 160ms, off when it cannot be pressed.
+/// The solid button's press scale: 0.97 over 160ms, off when it cannot be pressed.
 fn pressed(id: SharedString, enabled: bool, button: Stateful<Div>, window: &mut Window, cx: &mut App) -> AnyElement {
     if enabled { ui::pressable(&id.into(), 0.97, tokens::PRESS, button, window, cx) } else { button.into_any_element() }
 }

@@ -1,4 +1,4 @@
-//! Floating listening indicator (`src/lib/components/ListeningPill.svelte`, spec 4.1).
+//! Floating listening indicator.
 //!
 //! Replaces the bottom-right voice hint while push-to-talk or hands-free listening is active.
 //! When idle (`VoiceMode::Off` and exit transition finished), returns `None` so zero animation

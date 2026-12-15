@@ -27,7 +27,7 @@ pub struct State {
 
 const QUOTE: &str = "Photosynthesis happens in the mitochondria.";
 
-/// Baseline mock fixture matching `src/lib/api/mock/fixtures.ts` (`Welcome to Duragon` + `Scratch`).
+/// Baseline mock fixture (`Welcome to Duragon` + `Scratch`).
 fn mock_fixture(appearance: Appearance) -> Fixture {
     let scratch_doc = json!({
         "type": "doc",

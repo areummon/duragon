@@ -1,4 +1,4 @@
-//! Per-note threads entity (`src/lib/state/threads.svelte.ts`, spec 5.5, design 3.3).
+//! Per-note threads entity.
 //!
 //! Lives inside `NoteScope`: built when a note opens, dropped when switching notes.
 //! Owns the note's threads, thinking/quiet states, open/hover selection, and timestamp-derived
@@ -16,11 +16,11 @@ use super::chat::{DRAW_FRESH_MS, INK_DRY_MS, INK_PAD_MS, INK_WORD_DUR_MS, INK_WO
 use super::Models;
 use crate::services::{AiJob, Services};
 
-/// New anchors fade their underline in for 900ms (`riddle.svelte.ts:22`).
+/// New anchors fade their underline in for 900ms.
 pub const ANCHOR_FRESH_MS: u64 = 900;
-/// Reply threads that arrived within 4000ms get a quiet empty line opened below them (`riddle.svelte.ts:26`).
+/// Reply threads that arrived within 4000ms get a quiet empty line opened below them.
 pub const JUST_ARRIVED_MS: u64 = 4000;
-/// A thread that just arrived gets the full tether for 2400ms (`Margin.svelte:65`).
+/// A thread that just arrived gets the full tether for 2400ms.
 pub const TETHER_NEW_MS: u64 = 2400;
 /// A quiet mark lives for 2400ms; older entries are dropped on the next push.
 pub const QUIET_MS: u64 = 2400;
@@ -179,7 +179,7 @@ impl Threads {
     }
 
     /// What an arrival shows is read from the clock at each draw, so a draw is owed as each window of it ends
-    /// (`Margin.svelte` clears `arrivedId` on a timer).
+    /// (a timer clears `arrivedId`).
     fn redraw_as_arrival_windows_end(&self, cx: &mut Context<Self>) {
         cx.spawn(async move |this, cx| {
             let mut waited = 0;
@@ -212,7 +212,7 @@ impl Threads {
             .map(|(id, _)| id.clone())
     }
 
-    /// Formats a thread's conversation as plain text for Copy (`threads.svelte.ts:threadText`).
+    /// Formats a thread's conversation as plain text for Copy.
     pub fn thread_text(thread: &Thread, mind_name: &str) -> String {
         thread
             .messages
@@ -228,7 +228,7 @@ impl Threads {
             .join("\n\n")
     }
 
-    /// Turns a thread into a new note in SQLite, upserts it into `Library`, and opens it (`threads.svelte.ts:makeNote`).
+    /// Turns a thread into a new note in SQLite, upserts it into `Library`, and opens it.
     pub fn make_note(&mut self, id: String, cx: &mut Context<Self>) {
         let task = Services::query(cx, move |s| s.db.thread_to_note(&id));
         cx.spawn(async move |_, cx| {
@@ -339,7 +339,7 @@ impl Threads {
         }
     }
 
-    /// Typing in the editor folds an open thread unless it is pinned (`threads.svelte.ts:160-163`).
+    /// Typing in the editor folds an open thread unless it is pinned.
     pub fn collapse_on_type(&mut self, cx: &mut Context<Self>) {
         let should_close = self
             .open

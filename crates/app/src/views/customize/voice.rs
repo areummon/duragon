@@ -1,4 +1,4 @@
-//! Voice page (`VoicePage.svelte`, `VoiceRow.svelte`, `VoicePicker.svelte`, spec 4.21).
+//! Voice page.
 use crate::ui::KeyStop;
 use duragon_core::model::Settings;
 use duragon_core::voice::listen_models::LocalWhisperState;
@@ -603,7 +603,7 @@ fn render_voice_row(
         .child(control)
 }
 
-/// The picker's options grouped by "engine · source" in first-seen order, filtered by `query` (`VoicePicker.svelte`).
+/// The picker's options grouped by "engine · source" in first-seen order, filtered by `query`.
 pub fn voice_groups<'a>(options: &'a [VoiceOption], query: &str) -> Vec<(String, Vec<&'a VoiceOption>)> {
     let q = query.trim().to_lowercase();
     let mut out: Vec<(String, Vec<&VoiceOption>)> = Vec::new();
@@ -620,7 +620,7 @@ pub fn voice_groups<'a>(options: &'a [VoiceOption], query: &str) -> Vec<(String,
     out
 }
 
-/// `VoicePicker.svelte:93`: rise -4 / .97 / 180ms from the top-right corner.
+/// The voice picker: rise -4 / .97 / 180ms from the top-right corner.
 pub const VOICE_PICKER: ui::Rising = ui::Rising { origin: ui::Origin::TopRight, y: -4.0, ms: 180 };
 
 #[allow(clippy::too_many_arguments)]

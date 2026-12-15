@@ -1,5 +1,5 @@
 //! Table tests for E4 editing rules, Tiptap keymap, list commands, Duragon rules,
-//! input rules + `undoInputRule`, and grapheme-cluster Backspace/Delete (spec 7.3).
+//! input rules + `undoInputRule`, and grapheme-cluster Backspace/Delete.
 use duragon_editor::commands::{self, Key};
 use duragon_editor::input_rules;
 use duragon_editor::keymap::{self, EditorAction, Outcome, KEYMAP};

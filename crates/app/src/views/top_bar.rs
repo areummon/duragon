@@ -1,4 +1,4 @@
-//! Top bar (`src/lib/components/TopBar.svelte`, spec 4.2).
+//! Top bar.
 //!
 //! Fixed 72px header with the brand pill (hamburger + 14px duragon blot + wordmark) on the left and
 //! the Chat pill button on the right. Transforms to a bordered pill once the page scrolls past 40px.
@@ -19,17 +19,17 @@ const SWAP_OPACITY: Motion = Motion::new(200, Ease::Ui);
 const SWAP_TRANSFORM: Motion = Motion::new(280, Ease::Step);
 const CHAT_PRESS: Motion = Motion::new(200, Ease::Ui);
 
-/// The brand pill's right padding as it grows to 16px once the page scrolls (200ms `ease-ui`, `TopBar.svelte:44`).
+/// The brand pill's right padding as it grows to 16px once the page scrolls (200ms `ease-ui`).
 fn brand_padding(scrolled: bool, window: &mut Window, cx: &mut App) -> f32 {
     transition_visual("topbar-brand-pad", Visual::SHOWN.with_offset(if scrolled { 16.0 } else { 0.0 }, 0.0), tokens::PILL, window, cx).offset.x.into()
 }
 
-/// The Chat button leaving to 0.9 and returning, `TopBar.svelte:92-96`: 200ms `ease-ui`.
+/// The Chat button leaving to 0.9 and returning: 200ms `ease-ui`.
 fn chat_away(opacity: f32, away: bool, window: &mut Window, cx: &mut App) -> Visual {
     transition_visual("topbar-chat-state", Visual::SHOWN.with_opacity(opacity).with_scale(if away { 0.9 } else { 1.0 }), CHAT_PRESS, window, cx)
 }
 
-/// The hamburger's left margin jumps to 4px with the scrolled pill; `TopBar.svelte:52` gives it no transition.
+/// The hamburger's left margin jumps to 4px with the scrolled pill; it has no transition.
 fn hamburger_margin(scrolled: bool) -> f32 {
     if scrolled { 4.0 } else { 0.0 }
 }
@@ -274,7 +274,7 @@ mod tests {
     use super::*;
     use crate::motion::testkit::{assert_close, Rig};
 
-    /// `TopBar.svelte:44,52`: the brand padding eases in 200ms `ease-ui`; the hamburger's margin has no transition.
+    /// The brand padding eases in 200ms `ease-ui`; the hamburger's margin has no transition.
     #[test]
     fn scrolling_eases_the_brand_padding_but_jumps_the_hamburger_margin() {
         let mut rig = Rig::new(false, |scrolled, window, cx| (brand_padding(scrolled, window, cx), hamburger_margin(scrolled)));

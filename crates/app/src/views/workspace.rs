@@ -1,4 +1,4 @@
-//! The root app shell (`src/App.svelte`, spec 4.1).
+//! The root app shell.
 //!
 //! Composes Page, Vim pill placeholder, "Hold Alt to speak" hint placeholder, Sidebar, TopBar,
 //! modals (Palette, Trash, History, Customize, MindDialog), page-width drag cursor cover,
@@ -32,7 +32,7 @@ use super::thread_dialog::ThreadDialog;
 use super::top_bar::TopBar;
 use super::trash::TrashDialog;
 
-/// The frame before a light/dark switch, fading out over the new theme (spec 1.1).
+/// The frame before a light/dark switch, fading out over the new theme.
 struct ThemeCrossFade {
     snapshot: Arc<RenderImage>,
     generation: u64,
@@ -217,7 +217,7 @@ impl Workspace {
     }
 
     /// To what had focus before the layer opened, else the top dialog, else the note, else the workspace root
-    /// (`escape.ts` `giveBack`). Handles that are not drawn are skipped.
+    ///. Handles that are not drawn are skipped.
     fn give_focus_back(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some((_, saved)) = self.owed.take() else {
             return;
@@ -318,7 +318,7 @@ impl Render for Workspace {
             if let Some(overlay) = cx.try_global::<PlaceholderOverlay>() {
                 overlay.clear();
             }
-            // Find belongs to one note: `Editor.svelte` resets it whenever a note mounts or tears down.
+            // Find belongs to one note: the editor resets it whenever a note mounts or tears down.
             if models.layers.read(cx).is_open(&Layer::FindBar) {
                 let layers = models.layers.clone();
                 cx.defer_in(window, move |_, window, cx| {
@@ -423,7 +423,7 @@ impl Render for Workspace {
             ));
         }
 
-        // 3. Bottom-right voice hint or ListeningPill (`App.svelte:94`, `ListeningPill.svelte`, spec 4.1).
+        // 3. Bottom-right voice hint or ListeningPill.
         if models.voice.read(cx).mode == VoiceMode::Off {
             root = root.child(
                 div()

@@ -1,5 +1,4 @@
-//! Voice state, pure push-to-talk (`Ptt`) state machine, and core `VoiceClient` wiring
-//! (`src/lib/state/voice.svelte.ts`, spec 5.7, design 3.3).
+//! Voice state, pure push-to-talk (`Ptt`) state machine, and core `VoiceClient` wiring.
 use std::collections::{HashSet, VecDeque};
 use std::time::{Duration, Instant};
 
@@ -18,9 +17,9 @@ use super::Models;
 use crate::editor::view::{EditorEvent, NoteEditor};
 use crate::services::Services;
 
-/// Minimum Alt hold duration for push-to-talk release to transcribe & insert (spec 5.7).
+/// Minimum Alt hold duration for push-to-talk release to transcribe & insert.
 pub const MIN_HOLD_MS: u64 = 400;
-/// Maximum interval between two Alt presses to enter hands-free listening (spec 5.7).
+/// Maximum interval between two Alt presses to enter hands-free listening.
 pub const DOUBLE_TAP_MS: u64 = 350;
 /// Number of rolling microphone level bars in the listening pill.
 pub const LEVEL_BARS: usize = 5;
@@ -46,7 +45,7 @@ impl VoiceMode {
     }
 }
 
-/// Inputs to the pure push-to-talk state machine (`design.md` §3.3).
+/// Inputs to the pure push-to-talk state machine.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum PttInput {
     AltDown,
@@ -71,7 +70,7 @@ pub enum PttEffect {
 
 /// Pure push-to-talk and hands-free state machine (no GPUI or I/O dependencies).
 ///
-/// Mirrors `voiceKeydown` / `voiceKeyup` / `voiceBlur` / `stopHandsFree` in `voice.svelte.ts`:
+/// Mirrors `voiceKeydown` / `voiceKeyup` / `voiceBlur` / `stopHandsFree`:
 /// - Hold Alt ≥ 400ms then release → `StopAndInsert`; shorter release → `Cancel`.
 /// - Any other key pressed while Alt is held → `Cancel` (Alt was used as a shortcut modifier).
 /// - Double-tap Alt within 350ms → `Hands` (requires Silero VAD, else `NeedVadModel`).
@@ -619,7 +618,7 @@ impl Voice {
         self.pump_listen(cx);
     }
 
-    /// Starts and stops reach the core one at a time, in the order they were asked (`serial` in `voice.svelte.ts`).
+    /// Starts and stops reach the core one at a time, in the order they were asked.
     fn pump_listen(&mut self, cx: &mut Context<Self>) {
         if self.listen_running {
             return;
@@ -689,7 +688,7 @@ fn need_voice_model(text: &str, cx: &mut App) {
 
 /// Inserts dictated text into the active note editor.
 ///
-/// Mirrors `caretReady` / `insertWords` / `insertParagraph` in `voice.svelte.ts:121-141`:
+/// Mirrors `caretReady` / `insertWords` / `insertParagraph`:
 /// - If the caret is in the title, moves it to the end of the document body first.
 /// - Hold-to-speak (`as_paragraph = false`): inserts inline words, prepending a space when needed.
 /// - Hands-free (`as_paragraph = true`): splits to a new paragraph when the current block is non-empty.

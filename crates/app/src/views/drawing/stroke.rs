@@ -1,4 +1,4 @@
-//! The stroke draw-on of a revealed step (`Drawing.svelte` `reveal`): every drawable in the step runs
+//! The stroke draw-on of a revealed step: every drawable in the step runs
 //! `stroke-dashoffset` 1 to 0 over 600ms `ease-out`, on top of the step's own fade. gpui draws a step as a raster, so
 //! each frame of the draw-on is the step re-rendered with that dash offset, and skipped under reduced motion.
 use std::collections::HashMap;

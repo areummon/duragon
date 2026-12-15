@@ -1,5 +1,4 @@
-//! Human-readable local timestamp formatting for Trash and History dialogs
-//! (`TrashDialog.svelte:61-69`, `HistoryDialog.svelte:68-79`).
+//! Human-readable local timestamp formatting for Trash and History dialogs.
 use std::sync::OnceLock;
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -124,7 +123,7 @@ fn month_short(m: u32) -> &'static str {
     }
 }
 
-/// `"Deleted today at 3:04 PM"` or `"Deleted on 12 March[ 2025]"` (`TrashDialog.svelte:61-69`).
+/// `"Deleted today at 3:04 PM"` or `"Deleted on 12 March[ 2025]"`.
 pub fn format_trash_when(ms: i64, now: i64, offset_secs: i64) -> String {
     let d = to_civil(ms, offset_secs);
     let n = to_civil(now, offset_secs);
@@ -137,7 +136,7 @@ pub fn format_trash_when(ms: i64, now: i64, offset_secs: i64) -> String {
     }
 }
 
-/// `"Today, 3:04 PM"`, `"Yesterday, 3:04 PM"`, or `"Mar 3[, 2025], 3:04 PM"` (`HistoryDialog.svelte:68-79`).
+/// `"Today, 3:04 PM"`, `"Yesterday, 3:04 PM"`, or `"Mar 3[, 2025], 3:04 PM"`.
 pub fn format_history_when(ms: i64, now: i64, offset_secs: i64) -> String {
     let d = to_civil(ms, offset_secs);
     let n = to_civil(now, offset_secs);

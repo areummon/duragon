@@ -1,4 +1,4 @@
-//! Trash dialog (`src/lib/components/TrashDialog.svelte`, spec 4.19).
+//! Trash dialog.
 //!
 //! Lists trashed notes from `duragon-core`, supports Restore (returns note to library),
 //! Delete for good (with inline confirmation), and Empty trash (with footer confirmation).
@@ -114,7 +114,7 @@ impl TrashDialog {
         self.asking.as_ref()
     }
 
-    /// Escape cancels an active confirmation prompt before closing the dialog (spec 4.19).
+    /// Escape cancels an active confirmation prompt before closing the dialog.
     pub fn handle_escape(&mut self, cx: &mut Context<Self>) -> bool {
         if self.asking.is_some() {
             self.asking = None;
@@ -335,7 +335,7 @@ impl Render for TrashDialog {
             );
 
         if let Some(cv) = card_v {
-            // 28x28 close button at top 16 / right 16 (TrashDialog.svelte:135-141).
+            // 28x28 close button at top 16 / right 16.
             let close_id = ElementId::Name("trash-close".into());
             let (close_hov, on_close_hov) = ui::hover(&close_id, window, cx);
             let close_bg = ui::color("trash-close-bg", if close_hov { t.c.riddle_wash } else { t.c.shelf }, tokens::UI, window, cx);

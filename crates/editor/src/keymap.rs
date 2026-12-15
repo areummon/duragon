@@ -1,4 +1,4 @@
-//! Tiptap + Duragon editor keymap table and pure action dispatch (design 3.2, spec 7.3).
+//! Tiptap + Duragon editor keymap table and pure action dispatch.
 use crate::commands::{self, Cmd, Key};
 use crate::schema::{HeadingLevel, Mark};
 use crate::state::EditorState;
@@ -45,7 +45,7 @@ pub struct KeyRule {
     pub help: Option<&'static str>,
 }
 
-/// The canonical Tiptap + Duragon editor keymap (spec 7.3).
+/// The canonical Tiptap + Duragon editor keymap.
 pub static KEYMAP: &[KeyRule] = &[
     KeyRule { chord: "enter", action: EditorAction::Enter, when: When::NotVimNormal, help: None },
     KeyRule { chord: "shift-enter", action: EditorAction::HardBreak, when: When::NotVimNormal, help: Some("Line break") },

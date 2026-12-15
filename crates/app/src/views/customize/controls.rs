@@ -1,4 +1,4 @@
-//! Shared controls for Customize pages (`Choice.svelte`, `SwitchRow.svelte`, `PlacementPreview.svelte`).
+//! Shared controls for Customize pages.
 use crate::ui::KeyStop;
 use gpui_kit::*;
 
@@ -104,7 +104,7 @@ pub fn placement_preview(kind: PlacementKind, t: &Theme) -> AnyElement {
         .into_any_element()
 }
 
-/// Radio choice card (`Choice.svelte`): padding 12, border `rule` → selected `ink`, hover `faint`, radius 12.
+/// Radio choice card: padding 12, border `rule` → selected `ink`, hover `faint`, radius 12.
 #[allow(clippy::too_many_arguments)]
 pub fn choice_card(
     id: impl Into<ElementId>,
@@ -165,7 +165,7 @@ pub fn choice_card(
     card
 }
 
-/// Bordered switch row (`SwitchRow.svelte`): padding 14 16, border `rule`, radius 12.
+/// Bordered switch row: padding 14 16, border `rule`, radius 12.
 #[allow(clippy::too_many_arguments)]
 pub fn switch_row(
     id: impl Into<ElementId>,
@@ -303,7 +303,7 @@ mod tests {
         vec![rest, down[0], down[1]]
     }
 
-    /// `ui.css` `.ghost:active`: 0.97 over 160ms, removed under reduced motion (`KeyboardPage`, `Appearance`, `ProvidersPanel`, `WebSearchPanel`).
+    /// The ghost button's `:active`: 0.97 over 160ms, removed under reduced motion (`KeyboardPage`, `Appearance`, `ProvidersPanel`, `WebSearchPanel`).
     #[test]
     fn the_ghost_pill_presses_to_97_percent_and_not_under_reduced_motion() {
         let w = pill(false);

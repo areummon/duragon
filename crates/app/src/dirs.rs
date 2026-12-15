@@ -1,4 +1,4 @@
-//! Where the data lives: the directory the Tauri app uses (`<data>/dev.duragon.app`), so both read the same notebook.
+//! Where the data lives: `<data>/dev.duragon.app`, where earlier releases kept the notebook, so an existing one opens unchanged.
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
@@ -11,7 +11,7 @@ pub struct DataDirs {
 }
 
 impl DataDirs {
-    /// `--data-dir`, else `DURAGON_DATA_DIR`, else the platform's data directory as Tauri's `app_data_dir` has it.
+    /// `--data-dir`, else `DURAGON_DATA_DIR`, else the platform's data directory joined with the app id.
     pub fn resolve(explicit: Option<PathBuf>) -> Result<Self> {
         let root = match explicit.or_else(|| std::env::var_os("DURAGON_DATA_DIR").map(PathBuf::from)) {
             Some(root) => root,

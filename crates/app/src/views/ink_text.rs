@@ -1,4 +1,4 @@
-//! `InkText` renderer (`src/lib/components/InkText.svelte`, `src/lib/rich.ts`, spec 3.6 & 3.10).
+//! `InkText` renderer.
 //!
 //! Parses model replies into paragraphs (prose + inline code + inline math), fenced code blocks
 //! (syntax highlighted via `editor::code`), and display math blocks (rendered via `editor::math`).
@@ -67,7 +67,7 @@ const SYMBOL_TIP_MAX_WIDTH: f32 = 240.0;
 const INLINE_MATH_EM: f32 = 0.86;
 const DISPLAY_MATH_EM: f32 = 0.9;
 
-/// Follow-up prompt when the writer clicks an explained formula symbol (`symbolTip.ts:129`).
+/// Follow-up prompt when the writer clicks an explained formula symbol.
 pub fn ask_about_symbol(symbol: &Symbol) -> String {
     format!("Explain ${}$ in more detail: what does it represent here?", symbol.tex)
 }
@@ -99,7 +99,7 @@ fn closing(text: &str, close: &str, from: usize, stop_at_newline: bool) -> Optio
     None
 }
 
-/// Finds `$$...$$`, `\[...\]`, `$...$`, and `\(...\)` math spans (`src/lib/rich.ts:115-159`).
+/// Finds `$$...$$`, `\[...\]`, `$...$`, and `\(...\)` math spans.
 pub fn find_math(text: &str) -> Vec<MathRange> {
     let mut out = Vec::new();
     let bytes = text.as_bytes();
@@ -181,7 +181,7 @@ fn is_fence_close(line: &str) -> bool {
     line.trim() == "```"
 }
 
-/// Parses a model reply into blocks (`src/lib/rich.ts:165-188`).
+/// Parses a model reply into blocks.
 pub fn parse_reply(text: &str) -> Vec<Block> {
     let mut blocks = Vec::new();
     let mut para: Vec<&str> = Vec::new();
@@ -302,7 +302,7 @@ fn push_math_and_text(
     push_inline(inlines, 0, &part[at..]);
 }
 
-// --- TeX symbol tagging (port of `markSymbols` in `src/lib/rich.ts:271-359`) ---
+// --- TeX symbol tagging ---
 
 const OPAQUE_COMMANDS: &[&str] = &[
     "\\text", "\\textrm", "\\textit", "\\textbf", "\\textsf", "\\texttt", "\\mbox", "\\hbox",
@@ -1132,7 +1132,7 @@ fn render_math_element(
         if !focused {
             hushed.update(cx, |h, _| *h = false);
         }
-        // A scroll hides the tip until the pointer leaves and returns, or focus does (`symbolTip.ts` `hide`).
+        // A scroll hides the tip until the pointer leaves and returns, or focus does.
         let scrolled = window.use_keyed_state((sym_id.clone(), "scrolled"), cx, |_, _| false);
         if !hovered {
             scrolled.update(cx, |h, _| *h = false);
@@ -1173,7 +1173,7 @@ fn render_math_element(
                     cb(sym_payload.clone(), window, cx);
                 }
             })
-            // A dotted rule under each explainable symbol, 1px every 3px (`InkText.svelte` `[data-sym]`).
+            // A dotted rule under each explainable symbol, 1px every 3px.
             .child({
                 let dot = t.c.faint;
                 canvas(
@@ -1228,7 +1228,7 @@ fn render_math_element(
                 .child(sym.meaning.clone());
             #[cfg(any(test, feature = "test-support"))]
             let tip = tip.relative().child(crate::verify::bounds::mark("symbol-tip".into()));
-            // The tip sits clear of the whole formula, above it, and flips below when there is no room above (`symbolTip.ts` `place`).
+            // The tip sits clear of the whole formula, above it, and flips below when there is no room above.
             let formula_top = f32::from(anchor.read(cx).origin.y) - sym.y;
             let room_above = formula_top - 6.0 - SYMBOL_TIP_HEIGHT >= 8.0;
             if tip_shown {

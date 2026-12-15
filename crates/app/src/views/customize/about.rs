@@ -1,4 +1,4 @@
-//! About you page (`AboutPage.svelte`, spec 4.21).
+//! About you page.
 use crate::ui::KeyStop;
 use duragon_core::model::Settings;
 use gpui_kit::*;

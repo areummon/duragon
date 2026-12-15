@@ -1,4 +1,4 @@
-//! Sidebar drawer (`src/lib/components/Sidebar.svelte` + `SettingsMenu.svelte`, spec 4.3).
+//! Sidebar drawer.
 //!
 //! Fixed left drawer (288px, max 78vw) with pinned/peek modes, top actions, recent/all root notes,
 //! recursive unfolding folder tree, inline folder rename/create, note/folder/settings popovers, and
@@ -344,7 +344,7 @@ impl Sidebar {
             self.edge_timer = None;
             return;
         }
-        // Moving into the 8px edge strip opens peek immediately (spec 4.3, `Sidebar.svelte:194`).
+        // Moving into the 8px edge strip opens peek immediately.
         if x < 8.0 {
             self.edge_timer = None;
             self.edge_armed = false;

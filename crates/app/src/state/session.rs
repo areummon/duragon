@@ -1,4 +1,4 @@
-//! The open note session and note lifecycle actions (design 3.3, spec 5.1, `src/lib/state/app.svelte.ts`).
+//! The open note session and note lifecycle actions.
 //!
 //! Opening, deleting and restoring a note race with its saves. Each open takes a number from `open_seq`, and gives up
 //! once a later open, show or delete takes another. Notes in `deleting` cannot be opened. Writes that must not
@@ -715,7 +715,7 @@ impl Session {
         .detach();
     }
 
-    /// Sets sidebar pinned state (`app.svelte.ts:176-180`). Persists `sidebar_open` only when pinned changes.
+    /// Sets sidebar pinned state. Persists `sidebar_open` only when pinned changes.
     pub fn set_sidebar(&mut self, open: bool, window: &mut Window, cx: &mut Context<Self>) {
         let models = Models::get(cx).clone();
         let was_pinned = models.layers.read(cx).sidebar() == Some(SidebarMode::Pinned);

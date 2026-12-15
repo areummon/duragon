@@ -56,7 +56,7 @@ pub struct EditorElement {
     geometry: Rc<RefCell<FrameGeometry>>,
     /// Caret position and color: when focused and blink-visible, or for `caret_slot`, whenever focused.
     pub caret: Option<(Pos, Hsla)>,
-    /// When true (Vim normal mode), paints a 7px, 1.5px-radius, 28%-opacity block caret (spec 7.9).
+    /// When true (Vim normal mode), paints a 7px, 1.5px-radius, 28%-opacity block caret.
     pub caret_block: bool,
     /// Hands the caret to the workspace caret layer instead of painting it: the slot, the editor focus, and whether
     /// the blink currently shows it.

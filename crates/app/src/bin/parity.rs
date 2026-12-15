@@ -1,4 +1,4 @@
-//! Renders named states headless and diffs them against the Svelte app's baseline screenshots.
+//! Renders named states headless and diffs them against baseline screenshots.
 //!
 //!   parity [--baseline DIR] [--out DIR] [--allow FRACTION] [--max-region-px N] <state>...
 //!   parity --gallery [--out DIR]

@@ -69,7 +69,7 @@ impl NoteEditor {
         cx.try_global::<Models>().is_some_and(|m| m.settings.read(cx).value().vim_mode)
     }
 
-    /// Whether an IME composition is underway; Escape then belongs to the IME (`App.svelte`: `!e.isComposing`).
+    /// Whether an IME composition is underway; Escape then belongs to the IME.
     pub fn is_composing(&self) -> bool {
         self.marked_range.is_some()
     }
@@ -102,7 +102,7 @@ impl NoteEditor {
         self.vim_enabled(cx) && self.vim.mode != VimMode::Insert
     }
 
-    /// True when Vim mode is active and in Normal mode, so the 7px block caret renders (spec 7.9).
+    /// True when Vim mode is active and in Normal mode, so the 7px block caret renders.
     pub(crate) fn vim_block_caret(&self, cx: &App) -> bool {
         self.vim_enabled(cx) && self.vim.mode == VimMode::Normal
     }

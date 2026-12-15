@@ -1,5 +1,5 @@
 //! Parity pass 2, unit focusnav: Tab goes round the open dialog, the selection toolbar joins the Tab order, and an open
-//! menu answers the arrow keys and Tab (`focus.ts`, `SelectionMenu.svelte`).
+//! menu answers the arrow keys and Tab.
 #![cfg(feature = "test-support")]
 
 use duragon_app::state::{CustomizePage, Layer, Modal, Models};

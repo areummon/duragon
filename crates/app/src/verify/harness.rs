@@ -28,7 +28,7 @@ pub struct Fixture {
     /// Optional `(note_title, quote)` open threads to seed before boot (marks `has_open_question`).
     pub open_threads: Vec<(String, String)>,
     /// When true, removes the DB's auto-seeded default note before inserting `notes` so parity
-    /// fixtures match `src/lib/api/mock/fixtures.ts` exactly.
+    /// fixtures are the baseline mock fixture.
     pub replace_default_note: bool,
 }
 

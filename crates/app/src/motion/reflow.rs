@@ -1,4 +1,4 @@
-//! `Reflow`: master's `reflow.ts`. When a wrapping row reflows, each item that changed line glides from where it was to
+//! `Reflow`: When a wrapping row reflows, each item that changed line glides from where it was to
 //! where it is, 260ms `ease-step`. An item that only slides along its own line because an auto margin follows the row's
 //! edge (`tracks_edge`) jumps with it. Reduced motion turns it off.
 use std::cell::Cell;

@@ -1,8 +1,8 @@
-//! The single owner of which surfaces are open and in what order (design 3.3, spec 4.1 & 8.2).
+//! The single owner of which surfaces are open and in what order.
 //!
 //! Modals, the sidebar, chat, tell card, find bar and thread folds all open and close through `Layers`.
 //! Escape pops the newest layer. The focus that layer displaced is remembered here; `Workspace` hands it back
-//! only if closing left focus nowhere usable (`escape.ts` `giveBack`).
+//! only if closing left focus nowhere usable.
 use gpui_kit::{Context, EventEmitter, FocusHandle, Window};
 
 #[derive(Clone, PartialEq, Eq, Debug)]

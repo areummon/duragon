@@ -1,4 +1,4 @@
-//! Notes, folders, and minds loaded from the notebook, with DB-backed mutations (spec 5.2, design 3.3).
+//! Notes, folders, and minds loaded from the notebook, with DB-backed mutations.
 use duragon_core::model::{Folder, NoteMeta, NoteMetaPatch, Riddler, BUILTIN_RIDDLER_ID};
 use gpui_kit::{App, Context, Task};
 
@@ -63,7 +63,7 @@ impl Library {
         }
     }
 
-    /// True when `id` is `ancestor` or sits somewhere inside it (`notes.svelte.ts:40-45`).
+    /// True when `id` is `ancestor` or sits somewhere inside it.
     pub fn folder_within(&self, id: Option<&str>, ancestor: &str) -> bool {
         let mut at = id;
         let mut guard = self.folders.len() + 1;
@@ -133,7 +133,7 @@ impl Library {
         Ok(())
     }
 
-    /// Deletes a folder; its subfolders and notes move up to its parent (`notes.svelte.ts:53-58`).
+    /// Deletes a folder; its subfolders and notes move up to its parent.
     pub fn delete_folder(&mut self, id: String, cx: &mut Context<Self>) {
         let up = self.folders.iter().find(|f| f.id == id).and_then(|f| f.parent_id.clone());
         self.folders.retain(|f| f.id != id);
@@ -158,7 +158,7 @@ impl Library {
     }
 
     /// Creates or updates a custom Mind in SQLite, updates `Library::minds`, optionally assigns
-    /// it to the currently open note, and shows the `"<name> is ready."` toast (spec 4.22).
+    /// it to the currently open note, and shows the `"<name> is ready."` toast.
     pub fn save_mind(
         &mut self,
         riddler: Riddler,
@@ -202,7 +202,7 @@ impl Library {
     }
 
     /// Deletes a custom Mind from SQLite, removes it from `Library::minds`, and falls back the open
-    /// note to `BUILTIN_RIDDLER_ID` when it was using the deleted Mind (spec 4.22).
+    /// note to `BUILTIN_RIDDLER_ID` when it was using the deleted Mind.
     pub fn delete_mind(&mut self, id: String, cx: &mut Context<Self>) {
         let task = Services::query(cx, {
             let id = id.clone();

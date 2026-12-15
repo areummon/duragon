@@ -1,8 +1,8 @@
-//! App-wide shortcuts and the single keystroke interceptor (design 3.3, spec 8.1, `src/lib/keys.ts`).
+//! App-wide shortcuts and the single keystroke interceptor.
 //!
 //! `APP_ACTIONS` is the single source of truth for the 9 rebindable app shortcuts (matching, sidebar
 //! hints, Customize → Keyboard, and Help all derive from it). `KEYMAP` pairs it with the fixed global
-//! shortcuts table (spec 8.2) for help and introspection.
+//! shortcuts table for help and introspection.
 use std::collections::BTreeMap;
 use std::path::Path;
 
@@ -68,7 +68,7 @@ pub struct ActionSpec {
     pub default_chord: &'static str,
 }
 
-/// The one list of rebindable app actions (spec 8.1, `src/lib/keys.ts:34-44`).
+/// The one list of rebindable app actions.
 pub static APP_ACTIONS: &[ActionSpec] = &[
     ActionSpec { action: AppAction::FindNote, label: "Find or start a note", scope: Scope::Navigation, default_chord: "mod+k" },
     ActionSpec { action: AppAction::NewNote, label: "New note", scope: Scope::Navigation, default_chord: "mod+n" },
@@ -81,7 +81,7 @@ pub static APP_ACTIONS: &[ActionSpec] = &[
     ActionSpec { action: AppAction::RiddleSelection, label: "Ask Mind about selection", scope: Scope::Note, default_chord: "mod+enter" },
 ];
 
-/// Fixed global key rules (spec 8.2), paired with [`APP_ACTIONS`].
+/// Fixed global key rules, paired with [`APP_ACTIONS`].
 #[derive(Clone, Copy, Debug)]
 pub struct KeyRule {
     pub chord: &'static str,
@@ -95,7 +95,7 @@ pub static KEYMAP: &[KeyRule] = &[
     KeyRule { chord: "alt", label: "Hold to speak · tap twice for hands-free" },
 ];
 
-/// Canonical cross-platform chord (`keys.ts` grammar): fixed modifier order `mod`, `alt`, `shift`,
+/// Canonical cross-platform chord: fixed modifier order `mod`, `alt`, `shift`,
 /// followed by the lowercased key name. `mod` matches both Ctrl and Cmd (platform).
 #[derive(Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
 pub struct Chord {
@@ -143,7 +143,7 @@ impl Chord {
             "space" | " " => "space".into(),
             "enter" | "return" => "enter".into(),
             "escape" | "esc" => "escape".into(),
-            // Physical punctuation under Shift (spec 8.1 / keys.ts:53-55).
+            // Physical punctuation under Shift (spec 8.1).
             ">" if has_mod_or_alt && shift => ".".into(),
             "<" if has_mod_or_alt && shift => ",".into(),
             other => other.into(),
@@ -154,7 +154,7 @@ impl Chord {
         Self { mod_key, alt, shift, key }
     }
 
-    /// Canonical string representation matching `keys.ts:70-82`.
+    /// Canonical string representation.
     pub fn canonical(&self) -> String {
         let mut parts = Vec::with_capacity(4);
         if self.mod_key {
@@ -170,7 +170,7 @@ impl Chord {
         parts.join("+")
     }
 
-    /// Reserved keys that cannot be rebound to app actions (`keys.ts:88-94`).
+    /// Reserved keys that cannot be rebound to app actions.
     pub fn is_reserved(&self) -> bool {
         if self.key.is_empty() {
             return true;
@@ -187,7 +187,7 @@ impl Chord {
         false
     }
 
-    /// Platform display label (`keys.ts:116-130`): e.g. `"Ctrl K"` on Linux/Windows, `"⌘K"` on macOS.
+    /// Platform display label: e.g. `"Ctrl K"` on Linux/Windows, `"⌘K"` on macOS.
     pub fn format_label(&self) -> String {
         self.format_for_mac(cfg!(target_os = "macos"))
     }
@@ -386,7 +386,7 @@ pub fn default_chord(action: AppAction) -> Chord {
 }
 
 /// Installs the single app keystroke interceptor (`cx.intercept_keystrokes`, design 3.3).
-/// Matches the `keys.ts` grammar, enforces spec 8.1 dispatch rules, and stops propagation only when an action runs.
+/// Enforces spec 8.1 dispatch rules, and stops propagation only when an action runs.
 pub fn install(cx: &mut App) {
     cx.intercept_keystrokes(|event, window, cx| {
         if cx.try_global::<Models>().is_none() {
@@ -415,7 +415,7 @@ pub fn install(cx: &mut App) {
     .detach();
 }
 
-/// Runs `action` under spec 8.1 dispatch rules (`App.svelte:56-68`). Returns `true` when the keystroke was consumed.
+/// Runs `action` under spec 8.1 dispatch rules. Returns `true` when the keystroke was consumed.
 pub fn dispatch(action: AppAction, window: &mut Window, cx: &mut App) -> bool {
     let models = Models::get(cx).clone();
     let top_modal = models.layers.read(cx).top_modal().cloned();
@@ -452,7 +452,7 @@ pub fn dispatch(action: AppAction, window: &mut Window, cx: &mut App) -> bool {
             true
         }
         AppAction::OpenCustomize => {
-            // A Mind editor on top blocks toggling Customize (spec 8.1, App.svelte:64).
+            // A Mind editor on top blocks toggling Customize (spec 8.1).
             let customize_on_top = matches!(top_modal, Some(Modal::Customize(_)));
             if can_toggle(customize_on_top) {
                 models.layers.update(cx, |l, cx| {

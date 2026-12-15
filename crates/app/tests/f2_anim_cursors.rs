@@ -165,7 +165,7 @@ fn fresh_ink_text_animates_alpha_and_color_requests_frames_and_settles_to_zero_i
     });
     vcx.run_until_parked();
     let pending_reduced = vcx.update(|w, cx| w.simulate_next_frame(cx));
-    assert!(pending_reduced > 0, "reduced motion keeps ink-word, so a fresh InkText still animates (motion.css keeps ink-word under rm)");
+    assert!(pending_reduced > 0, "reduced motion keeps ink-word, so a fresh InkText still animates");
 }
 
 #[test]
@@ -220,7 +220,7 @@ fn fresh_drawing_auto_advances_layers_and_settles_to_zero_idle_frames() {
     let pending_settled = vcx.update(|w, cx| w.simulate_next_frame(cx));
     assert_eq!(pending_settled, 0, "settled Drawing must request 0 idle animation frames");
 
-    // Under reduced_motion a fresh drawing still plays its timed step reveal (`Drawing.svelte` only skips the stroke wipe).
+    // Under reduced_motion a fresh drawing still plays its timed step reveal.
     let mut cx_rm = TestAppContext::single();
     init_test_app(&mut cx_rm, true);
     let (_view_rm, vcx_rm) = cx_rm.add_window_view(|_, _| DrawingHarness {

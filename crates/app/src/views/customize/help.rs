@@ -1,4 +1,4 @@
-//! Help page (`HelpPage.svelte`, spec 4.21).
+//! Help page.
 //!
 //! Shortcut labels are derived directly from `Keymap` + `APP_ACTIONS` + `KEYMAP` (no hand-synced list).
 use gpui_kit::*;

@@ -1,4 +1,4 @@
-//! Note header row (`src/lib/components/NoteHeaderRow.svelte`, spec 4.8).
+//! Note header row.
 //!
 //! Renders Mind picker, Tell <mind>, Reading mode picker, Voice & Web toggles, History button, and
 //! Export menu. Becomes a centered sticky pill when the page is scrolled (`layout.scrolled`).

@@ -7,7 +7,7 @@ use super::{color, hover, icon, pressable, r, theme_of, ClickHandler, Icon, KeyS
 use crate::cursors;
 use crate::motion::{tokens, transition_visual, Visual};
 
-/// A solid pill button (spec 4.7, `ui.css:33-36`): height 34, padding 0 16, `ink` fill, `paper` text, 13px.
+/// A solid pill button: height 34, padding 0 16, `ink` fill, `paper` text, 13px.
 /// Scales to 0.97 on press (160ms `ease-step`); press scale is disabled when disabled or under reduced motion.
 pub fn solid_button(
     id: impl Into<ElementId>,
@@ -42,7 +42,7 @@ pub fn solid_button(
     pressable(&id, 0.97, tokens::PRESS, btn, window, cx)
 }
 
-/// Modal close button (spec 4.7, `CloseButton.svelte`): 30x30, 1px `rule`, radius 8, `shelf` fill, `graphite` X 17px.
+/// Modal close button: 30x30, 1px `rule`, radius 8, `shelf` fill, `graphite` X 17px.
 /// Hover: `ink`, `riddle-wash`, `close_hover_border` (150ms). Press: scale 0.95 (140ms `ease-step`), none under reduced motion.
 pub fn close_button(
     id: impl Into<ElementId>,
@@ -83,7 +83,7 @@ pub fn kbd(text: impl Into<SharedString>, cx: &App) -> Div {
     div().text_size(r(12.)).text_color(t.c.faint).child(text.into())
 }
 
-/// The settings switch (spec 2.3): 40x24, knob 18 that travels 16px in 220ms `ease-step`, track 180ms `ease-ui`.
+/// The settings switch: 40x24, knob 18 that travels 16px in 220ms `ease-step`, track 180ms `ease-ui`.
 /// Under reduced motion the knob jumps and the colours keep their timing.
 pub fn switch(id: impl Into<ElementId>, on: bool, window: &mut Window, cx: &mut App) -> Stateful<Div> {
     track(id.into(), on, [40., 24., 18., 3., 16.], false, window, cx)
@@ -194,8 +194,7 @@ pub fn chevron_turn(id: impl Into<ElementId>, open: bool, to: f32, window: &mut 
     transition_visual((id.into(), "chevron"), Visual { rotate: if open { to } else { 0.0 }, ..Visual::SHOWN }, tokens::CHEVRON, window, cx).rotate
 }
 
-/// A select trigger matching `JobRow.svelte`'s `.select` (`JobRow.svelte:58-71, 175-219`, baselines
-/// `customize-providers` / `customize-providers-model-picker`): 32px height, padding 0 9 0 11, radius 8,
+/// A select trigger: 32px height, padding 0 9 0 11, radius 8,
 /// `paper` fill (`shelf` on hover/open), `rule` border (`job_border` hover, `job_border_strong` open),
 /// 13px/1.3 `ink`, and a 13px `faint` (`ink` when open) chevron that rotates 180° in 160ms `ease-ui`.
 pub fn select_trigger(id: impl Into<ElementId>, label: impl Into<SharedString>, open: bool, window: &mut Window, cx: &mut App) -> Stateful<Div> {
@@ -249,7 +248,7 @@ mod tests {
         rig.quartiles(true, 160, |v| *v)
     }
 
-    /// `EarlierInChat.svelte:70`, `ProviderRow.svelte:163`, `WebSearchPanel.svelte:170,215`: a chevron turns in 160ms `ease-ui`.
+    /// A chevron turns in 160ms `ease-ui`.
     #[test]
     fn a_chevron_turns_over_160ms_ease_ui_and_snaps_under_reduced_motion() {
         let q = |f: f32| Ease::Ui.sample(f);

@@ -1,6 +1,6 @@
 //! `editor-rich-content` rendered through `verify::parity` and gated against a golden in `tests/golden/`, in both themes.
 //!
-//! The golden is this app's own render: the old Svelte baselines predate the greene.sh restyle (Alegreya and Courier
+//! The golden is this app's own render: the old baselines predate the greene.sh restyle (Alegreya and Courier
 //! Prime, new palette), so they can no longer match pixel for pixel. Math rows are UNMASKED (E5 RaTeX rendering) and the
 //! W1 gate (`allow=0.50%`, `max_region=24px`) covers the whole editor column. After an intended look change, review the
 //! diff images in `E2_OUT` and regenerate with `DURAGON_UPDATE_GOLDEN=1`.

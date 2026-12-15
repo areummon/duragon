@@ -1,4 +1,4 @@
-//! Pure in-note search (`src/lib/editor/find.svelte.ts`, spec 7.8).
+//! Pure in-note search.
 //!
 //! Case-insensitive substring search over each textblock's contiguous text runs; inline leaf nodes
 //! (`NoteLink`, `HardBreak`) split runs so a match never spans them.
@@ -8,8 +8,7 @@ use crate::node::Node;
 use crate::pos::Pos;
 use crate::state::EditorState;
 
-/// Longest selection, in UTF-16 units as ProseMirror counts positions, that seeds the find query on open
-/// (`find.svelte.ts:191`).
+/// Longest selection, in UTF-16 units as ProseMirror counts positions, that seeds the find query on open.
 const MAX_SEED_LEN: usize = 120;
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]

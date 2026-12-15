@@ -1,4 +1,4 @@
-//! In-note find bar (`src/lib/components/FindBar.svelte`, spec 4.16 & 7.8).
+//! In-note find bar.
 //!
 //! Fixed at top 64 / right 23 (z 35). Opened via `Mod+F` (`Layer::FindBar`), seeds from
 //! single-line selection, highlights matches in the active `NoteEditor`, steps with Enter /

@@ -1,5 +1,4 @@
-//! Saved settings with optimistic updates, a serial save lane, and consent gating
-//! (design 3.3, spec 5.3, `src/lib/state/settings.svelte.ts`).
+//! Saved settings with optimistic updates, a serial save lane, and consent gating.
 use std::collections::{HashMap, VecDeque};
 use std::sync::Arc;
 
@@ -484,7 +483,7 @@ fn clean_reason(raw: &str) -> String {
     raw.trim().trim_end_matches('.').to_string()
 }
 
-/// Title and body of the consent dialog, worded as master's `allowed` in `src-tauri/src/commands.rs`.
+/// Title and body of the consent dialog.
 pub fn consent_text(asks: &Asks) -> (&'static str, String) {
     let mut message = String::new();
     if !asks.programs.is_empty() {

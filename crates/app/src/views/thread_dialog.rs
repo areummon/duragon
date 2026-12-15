@@ -1,4 +1,4 @@
-//! Full-screen thread modal (`ThreadDialog.svelte`, spec 4.6).
+//! Full-screen thread modal.
 //!
 //! Opens via `Layers` (`Layer::Modal(Modal::ThreadFull(thread_id))`). Frosted scrim (`paper` 55%),
 //! centered card `min(720, 100%)`, quote blockquote, and `ThreadCard` in `ThreadVariant::Dialog`.

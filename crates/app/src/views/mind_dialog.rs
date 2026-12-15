@@ -1,4 +1,4 @@
-//! Mind editor dialog (`src/lib/components/customize/MindDialog.svelte`, spec 4.22).
+//! Mind editor dialog.
 //!
 //! Creates and edits custom Minds (name, description, how it thinks, voice tone, frequency),
 //! offers the 5 starter presets + Blank for new Minds, deletes custom Minds, and saves on `Mod+Enter`.
@@ -24,7 +24,7 @@ pub struct MindPreset {
     pub frequency: Frequency,
 }
 
-/// Starter presets matching `src/lib/api/presets.ts`.
+/// Starter presets.
 pub const MIND_PRESETS: &[MindPreset] = &[
     MindPreset {
         name: "Staff engineer",

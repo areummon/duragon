@@ -9,7 +9,7 @@ use super::{Ease, Motion};
 
 /// A programmatic smooth scroll: CSS `ease-out` over 350ms.
 pub const SMOOTH: Motion = Motion::new(350, Ease::Settle);
-/// `follow.ts`: a block unfolding is kept in view for 220ms.
+/// A block unfolding is kept in view for 220ms.
 pub const FOLLOW_MS: u64 = 220;
 /// `scroll-margin-bottom: 12px` on unfolding customize rows.
 pub const FOLLOW_MARGIN: f32 = 12.0;
@@ -126,7 +126,7 @@ struct FollowRun {
     reduced: bool,
 }
 
-/// `follow.ts`: keeps an unfolding block in view for [`FOLLOW_MS`] (instant under reduced motion, cancelled by user scroll).
+/// Keeps an unfolding block in view for [`FOLLOW_MS`] (instant under reduced motion, cancelled by user scroll).
 #[derive(Default)]
 pub struct FollowScroll {
     run: Option<FollowRun>,

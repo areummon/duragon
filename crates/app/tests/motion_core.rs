@@ -246,7 +246,7 @@ fn reflow_offsets() -> Vec<(String, f32, f32)> {
     seen
 }
 
-/// Master `reflow.ts`: an item that changes line glides `translate(dx, dy) -> none` over 260ms `ease-step`.
+/// An item that changes line glides `translate(dx, dy) -> none` over 260ms `ease-step`.
 #[test]
 fn a_header_item_that_changes_line_glides_to_its_new_place() {
     use duragon_app::state::DragSide;

@@ -1,4 +1,4 @@
-//! Pure decoration computation (`design.md` §3.2, `src/lib/editor/anchors.ts`).
+//! Pure decoration computation.
 //!
 //! Decorations are computed separately from `Node` so live widgets (inline answers, marks, thread cards)
 //! can never enter the document tree or be serialized into note JSON.
@@ -119,7 +119,7 @@ impl Decorations {
             });
         }
 
-        // Just my words hides every AI decoration and widget (spec 7.11).
+        // Just my words hides every AI decoration and widget.
         if i.just_my_words {
             return Self { inline, widgets };
         }

@@ -1,4 +1,4 @@
-//! Transient layout state: window width, scrolled threshold, and live page-width drag (spec 5.4).
+//! Transient layout state: window width, scrolled threshold, and live page-width drag.
 use duragon_core::model::{QuestionPlacement, Settings};
 use gpui_kit::Context;
 

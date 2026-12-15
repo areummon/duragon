@@ -1,4 +1,4 @@
-//! Page stage (`src/lib/components/Page.svelte`, spec 4.4).
+//! Page stage.
 //!
 //! Owns the scrollable stage (drawer shift/dim transitions), symmetric page-width handles with live
 //! readout pill, and the note content slot hosting `NoteEditor`.
@@ -10,7 +10,7 @@ use crate::ui::KeyStop;
 use gpui_kit::*;
 
 const MARGIN_BOTTOM_PAD: f32 = 64.0;
-/// A find match inside `[80, viewport - 40]` is left where it is (`find.svelte.ts` `scrollCurrentIntoView`).
+/// A find match inside `[80, viewport - 40]` is left where it is.
 const FIND_TOP_MARGIN: f32 = 80.0;
 const FIND_BOTTOM_MARGIN: f32 = 40.0;
 
@@ -523,7 +523,7 @@ impl Render for Page {
                 cx.listener(|this, e: &MouseDownEvent, window, cx| {
                     this.close_header_menu(cx);
                     this.close_margin_menus(cx);
-                    // Clicking outside an open, unpinned thread folds it (`Thread.svelte:136-141`).
+                    // Clicking outside an open, unpinned thread folds it.
                     if let Some(threads) = Models::get(cx).session.read(cx).scope().map(|s| s.threads.clone()) {
                         let should_fold = {
                             let th = threads.read(cx);
@@ -537,7 +537,7 @@ impl Render for Page {
                         }
                     }
                     // Clicking blank canvas below the editor's bottom edge focuses the end of the
-                    // last writable line without jumping scroll (`Page.svelte:writeBelow`).
+                    // last writable line without jumping scroll.
                     let models = Models::get(cx);
                     if models.layers.read(cx).top_modal().is_none() {
                         if let (Some(b), Some(editor)) = (
@@ -570,7 +570,7 @@ impl Render for Page {
                     .child(stage),
             );
 
-        // Sticky centered header pill at top 20 (z 15) while scrolled (`NoteHeaderRow.svelte:179-196`).
+        // Sticky centered header pill at top 20 (z 15) while scrolled.
         if scrolled && open_scope.is_some() {
             root = root.child(
                 div()

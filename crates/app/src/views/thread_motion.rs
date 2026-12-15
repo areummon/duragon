@@ -1,4 +1,4 @@
-//! The motion of one thread (`Thread.svelte` styles and `motion.css`). Each function is one CSS rule: its duration,
+//! The motion of one thread. Each function is one CSS rule: its duration,
 //! curve, properties and reduced-motion form. `ThreadCard` draws what they return.
 use gpui_kit::*;
 

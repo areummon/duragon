@@ -1,4 +1,4 @@
-//! Command palette (`src/lib/components/CommandPalette.svelte`, spec 4.15).
+//! Command palette.
 //!
 //! Opened by `Mod+K` / `FindNote` or the sidebar search row; closed by Escape or scrim click via `Layers`.
 //! Searches notes through `duragon_core::db::Db::search_notes` (newest result wins, capped at 8),

@@ -1,4 +1,4 @@
-//! Keyboard focus (`src/lib/focus.ts`, spec 8.2): which controls Tab reaches, how focus shows, and the keys of an open menu.
+//! Keyboard focus: which controls Tab reaches, how focus shows, and the keys of an open menu.
 //!
 //! Tab itself runs through the window root over the rendered tab stops. A control joins them with [`KeyStop`], a dialog
 //! confines them with `focus_trap`, and an open menu owns Up/Down/Tab through [`menu_keys`].
@@ -26,7 +26,7 @@ pub fn bind(cx: &mut App) {
 
 pub const TOOLBAR_KEY_CONTEXT: &str = TOOLBAR_CONTEXT;
 
-/// `button:focus-visible` (`ui.css:49`): a 1px `riddle-line` outline 2px off the control, which fills nothing.
+/// `button:focus-visible`: a 1px `riddle-line` outline 2px off the control, which fills nothing.
 fn ring(t: &Theme) -> OutlineRing {
     OutlineRing {
         width: px(1.),

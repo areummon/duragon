@@ -1,4 +1,4 @@
-//! Minds page (`MindsPage.svelte`, spec 4.21).
+//! Minds page.
 use crate::ui::KeyStop;
 use duragon_core::model::Riddler;
 use gpui_kit::*;

@@ -1,4 +1,4 @@
-//! Single-line text fields on the Customize pages (`Field.svelte`, `ApiKeyField.svelte`).
+//! Single-line text fields on the Customize pages.
 //!
 //! Each field is a [`TextField`] made the first time its row renders, with the busy flag and error line of the
 //! key operations. A field that edits a stored value (Address, Command, Options) shows the stored text while it

@@ -1,4 +1,4 @@
-//! Reading pencil (`ReadingPencil.svelte`, `src/lib/editor/pencil.ts`, spec 3.5 & 4.12).
+//! Reading pencil.
 //!
 //! Draws a hand-wobbled graphite underline under each visual line of a passage being read along
 //! (or a single wobbly vertical bracket in the left gutter when the passage spans 4+ lines), with
@@ -27,7 +27,7 @@ pub struct LineTiming {
     pub delay: f32,
 }
 
-/// Merges `FrameGeometry::line_rects` by baseline within 6px into page-local `PencilLine`s (`pencil.ts:30-49`).
+/// Merges `FrameGeometry::line_rects` by baseline within 6px into page-local `PencilLine`s.
 pub fn measure_pencil_lines(rects: &[Bounds<Pixels>], page_origin: Point<Pixels>) -> Vec<PencilLine> {
     struct Merged {
         left: f32,
@@ -71,7 +71,7 @@ pub fn measure_pencil_lines(rects: &[Bounds<Pixels>], page_origin: Point<Pixels>
 /// One quadratic curve segment `(ctrl, to)` starting from the previous endpoint.
 pub type QuadSeg = ((f32, f32), (f32, f32));
 
-/// Wobbly underline segments for one line (`pencil.ts:54-66`).
+/// Wobbly underline segments for one line.
 pub fn underline_segments(l: PencilLine, seed: usize) -> ((f32, f32), Vec<QuadSeg>) {
     let w = (l.x2 - l.x1).max(1.0);
     let n = ((w / 34.0).round() as usize).max(2);
@@ -88,7 +88,7 @@ pub fn underline_segments(l: PencilLine, seed: usize) -> ((f32, f32), Vec<QuadSe
     (start, segs)
 }
 
-/// Vertical gutter bracket segments for passages of 4+ lines (`pencil.ts:69-85`).
+/// Vertical gutter bracket segments for passages of 4+ lines.
 pub fn gutter_segments(lines: &[PencilLine]) -> Option<((f32, f32), Vec<QuadSeg>)> {
     let first = lines.first()?;
     let last = lines.last()?;
@@ -110,7 +110,7 @@ pub fn gutter_segments(lines: &[PencilLine]) -> Option<((f32, f32), Vec<QuadSeg>
     Some((start, segs))
 }
 
-/// Sequential draw duration and delay per line in seconds (`pencil.ts:91-100`).
+/// Sequential draw duration and delay per line in seconds.
 pub fn stroke_timing(lines: &[PencilLine]) -> Vec<LineTiming> {
     let total: f32 = lines.iter().map(|l| (l.x2 - l.x1).max(0.0)).sum();
     let speed = MIN_SPEED.max(total / 1.6);

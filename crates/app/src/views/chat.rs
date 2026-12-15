@@ -1,5 +1,4 @@
-//! Chat drawer panel (`src/lib/components/ChatPanel.svelte`, `EarlierInChat.svelte`,
-//! `TrimmedHint.svelte`, spec 4.5 & 4.17).
+//! Chat drawer panel.
 //!
 //! Right-hand slide-in drawer (`min(480, vw)`, 380ms `tokens::DRAWER`) bound to the open note's
 //! `NoteScope::chat` entity. Renders header, scrollable message list (`InkText` + `Drawing`),
@@ -247,7 +246,7 @@ impl ChatPanel {
         Self::active_chat(cx).map(|c| c.read(cx).summary().to_string()).unwrap_or_default()
     }
 
-    /// Queues a save of the field's text behind the one before it (`EarlierInChat.svelte` `save`).
+    /// Queues a save of the field's text behind the one before it.
     /// A save the core refuses because the summary moved on reloads the stored one.
     fn save_summary(&mut self, cx: &mut Context<Self>) {
         let Some(chat) = Self::active_chat(cx) else { return };
@@ -278,7 +277,7 @@ impl ChatPanel {
     }
 }
 
-/// A chat panel control's ink: `rest` to ink on hover, 150ms (`ChatPanel.svelte .t`, `.i`).
+/// A chat panel control's ink: `rest` to ink on hover, 150ms.
 fn hot_ink(id: ElementId, rest: Rgba, t: &crate::theme::Theme, window: &mut Window, cx: &mut App) -> (Rgba, impl Fn(&bool, &mut Window, &mut App) + 'static) {
     let (hot, on_hover) = crate::ui::hot(&id, window, cx);
     (hot.color("fg", rest, t.c.ink, tokens::UI, window, cx), on_hover)
