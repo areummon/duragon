@@ -164,10 +164,11 @@ fn escape_in_an_inline_answer_reply_returns_to_the_note() {
     h.cx.update(|cx| duragon_app::events::route(CoreEvent::Thread(thread), cx));
     h.settle();
     let note = note_focus(&mut h);
-    h.cx.update(|cx| {
+    h.cx.update_window(h.window, |_, window, cx| {
         let th = Models::get(cx).session.read(cx).scope().unwrap().threads.clone();
-        th.update(cx, |t, cx| t.open_thread(Some(tid.clone()), cx));
-    });
+        th.update(cx, |t, cx| t.open_thread_in(Some(tid.clone()), window, cx));
+    })
+    .expect("open inline answer");
     for _ in 0..4 {
         h.draw();
     }
