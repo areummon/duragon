@@ -1113,6 +1113,8 @@ fn render_math_element(
         Some(drop) => box_el.top(px(-(drop - (rendered.height - rendered.ascent * k)))),
         None => box_el,
     };
+    #[cfg(any(test, feature = "test-support"))]
+    let mut box_el = box_el.child(crate::verify::bounds::mark(format!("ink-math:{id}")));
 
     let mut stops = std::collections::HashSet::new();
     for (si, sym) in located.into_iter().enumerate() {

@@ -156,3 +156,148 @@ fn explainable_symbols_keep_their_dotted_rule_under_the_glyphs() {
     shot(&text, symbols, 560.0, 360.0, "symbols");
 }
 
+
+mod ink_alignment {
+    use duragon_app::editor::math::{render_math, render_math_svg};
+    use duragon_app::views::ink_text::mark_symbols_with_color;
+    use duragon_core::model::Symbol;
+    use gpui::rgb;
+
+    const RASTER_SCALE: f32 = 2.0;
+
+    fn symbols() -> Vec<Symbol> {
+        ["m_t", "v_t", "g_t", "\\beta_1", "\\beta_2", "\\hat m_t", "\\hat v_t", "\\theta_t", "\\epsilon"]
+            .iter()
+            .map(|t| Symbol { tex: (*t).into(), meaning: "x".into() })
+            .collect()
+    }
+
+    fn tag_of(color_dbg: &str) -> u8 {
+        let at = color_dbg.find("b: ").expect("b channel") + 3;
+        let rest = &color_dbg[at..];
+        let end = rest.find([',', ' ', '}']).unwrap_or(rest.len());
+        (rest[..end].parse::<f32>().expect("float") * 255.0).round() as u8
+    }
+
+    /// Ink bounding box per marker tag, in layout units of the painted image (logical px).
+    fn ink_boxes(image: &gpui::RenderImage, scale: f32) -> std::collections::BTreeMap<u8, (f32, f32, f32, f32)> {
+        let size = image.size(0);
+        let (w, h) = (size.width.0 as usize, size.height.0 as usize);
+        let bytes = image.as_bytes(0).expect("frame");
+        let mut out: std::collections::BTreeMap<u8, (f32, f32, f32, f32)> = Default::default();
+        for y in 0..h {
+            for x in 0..w {
+                let p = &bytes[(y * w + x) * 4..][..4];
+                let (b, g, r, a) = (p[0], p[1], p[2], p[3]);
+                if a < 250 || r < 200 || g > 60 {
+                    continue;
+                }
+                let e = out.entry(b).or_insert((f32::MAX, f32::MAX, f32::MIN, f32::MIN));
+                let (fx, fy) = (x as f32 / scale, y as f32 / scale);
+                *e = (e.0.min(fx), e.1.min(fy), e.2.max(fx + 1.0 / scale), e.3.max(fy + 1.0 / scale));
+            }
+        }
+        out
+    }
+
+    pub fn offsets(tex: &str, display: bool) -> Vec<(String, f32, f32, f32, f32)> {
+        let (marked, _) = mark_symbols_with_color(tex, &symbols());
+        let font = duragon_app::editor::math::math_font_size(17.0);
+        let svg = render_math_svg(&marked, display, font).expect("svg");
+        let rendered = render_math(&marked, display, font, rgb(0x000000)).expect("render");
+        let k = rendered.px_per_unit();
+        let ink = ink_boxes(&rendered.image, RASTER_SCALE);
+        let mut rows = Vec::new();
+        for b in svg.symbol_boxes {
+            let tag = tag_of(&b.color);
+            let Some(i) = ink.get(&tag) else { continue };
+            let (bx, by, bw, bh) = (b.x * k, b.y * k, b.width * k, b.height * k);
+            rows.push((b.color.clone(), bx - i.0, (bx + bw) - i.2, by - i.1, (by + bh) - i.3));
+        }
+        rows
+    }
+
+    pub fn layout_shift(tex: &str, display: bool) -> (f32, f32, usize) {
+        let (marked, _) = mark_symbols_with_color(tex, &symbols());
+        let font = duragon_app::editor::math::math_font_size(17.0);
+        let plain = render_math(tex, display, font, rgb(0x000000)).expect("plain");
+        let marked = render_math(&marked, display, font, rgb(0x000000)).expect("marked");
+        let (a, b) = (plain.image.as_bytes(0).expect("frame"), marked.image.as_bytes(0).expect("frame"));
+        let differing = if a.len() == b.len() { a.chunks(4).zip(b.chunks(4)).filter(|(p, q)| p[3] != q[3]).count() } else { usize::MAX };
+        (plain.width, marked.width, differing)
+    }
+
+    pub const FORMULAS: [(&str, bool); 3] = [
+        ("m_t = \\beta_1 m_{t-1} + (1-\\beta_1) g_t, \\quad v_t = \\beta_2 v_{t-1} + (1-\\beta_2) g_t^2", true),
+        ("\\hat m_t = \\frac{m_t}{1-\\beta_1^t}, \\quad \\hat v_t = \\frac{v_t}{1-\\beta_2^t}, \\quad \\theta_t = \\theta_{t-1} - \\alpha \\frac{\\hat m_t}{\\sqrt{\\hat v_t}+\\epsilon}", true),
+        ("g_t", false),
+    ];
+}
+
+
+#[test]
+fn symbol_boxes_hug_the_ink_of_their_glyphs() {
+    for (tex, display) in ink_alignment::FORMULAS {
+        let rows = ink_alignment::offsets(tex, display);
+        assert!(rows.len() >= 2, "{tex}: located {} symbols", rows.len());
+        for (marker, left, right, top, bottom) in rows {
+            let worst = left.abs().max(right.abs()).max(top.abs()).max(bottom.abs());
+            assert!(
+                worst <= 1.0,
+                "symbol {marker} in {tex}: box edges are off the ink by left {left:.2}, right {right:.2}, top {top:.2}, bottom {bottom:.2}px"
+            );
+        }
+    }
+}
+
+#[test]
+fn locating_symbols_does_not_move_the_formula() {
+    for (tex, display) in ink_alignment::FORMULAS {
+        let (width_plain, width_marked, differing) = ink_alignment::layout_shift(tex, display);
+        assert!(
+            differing == 0 && (width_plain - width_marked).abs() < 0.01,
+            "{tex}: marking symbols changes the layout (width {width_plain} vs {width_marked}, {differing} pixels differ)"
+        );
+    }
+}
+
+#[test]
+fn a_symbol_tip_clears_the_formula_it_explains() {
+    let mut cx = TestAppContext::single();
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        theme::install(cx, ThemeInputs { appearance: Appearance::Light, ..Default::default() });
+    });
+    let symbols: Vec<Symbol> = ["m_t", "\\hat m_t", "\\theta_t", "\\epsilon", "\\beta_1"]
+        .iter()
+        .map(|t| Symbol { tex: (*t).into(), meaning: "model parameters after step t".into() })
+        .collect();
+    let text = format!("I'll start with the moving averages, then give the update rule. With gradient $g_t$ at step $t$:\n{ADAM}\nHere $m_t$ is a running average of the gradient and more words follow here.");
+    duragon_app::verify::bounds::forget();
+    let (_, vcx) = cx.add_window_view(move |_, _| Reply { text, symbols });
+    vcx.simulate_resize(size(px(700.), px(420.)));
+    vcx.update(|w, _| w.refresh());
+    vcx.run_until_parked();
+    let window_bounds = gpui::Bounds::new(gpui::point(px(0.), px(0.)), size(px(700.), px(420.)));
+    let formulas = duragon_app::verify::bounds::matching("ink-math:");
+    let hits = duragon_app::verify::bounds::matching("ink-symbol:reply-math");
+    assert!(!hits.is_empty() && formulas.len() >= 2, "{} symbols, {} formulas painted", hits.len(), formulas.len());
+    for (key, hit) in hits {
+        vcx.simulate_mouse_move(gpui::point(px(0.), px(0.)), None, gpui::Modifiers::none());
+        vcx.executor().advance_clock(Duration::from_millis(400));
+        vcx.run_until_parked();
+        vcx.simulate_mouse_move(hit.center(), None, gpui::Modifiers::none());
+        vcx.executor().advance_clock(Duration::from_millis(400));
+        vcx.run_until_parked();
+        let tip = vcx.debug_bounds("symbol-tip").unwrap_or_else(|| panic!("{key}: hovering shows the tip"));
+        let formula = formulas.iter().find(|(_, f)| f.contains(&hit.center())).map(|(_, f)| *f);
+        let formula = formula.unwrap_or_else(|| panic!("{key}: its formula is painted ({formulas:?})"));
+        {
+            assert!(!tip.intersects(&formula), "{key}: tip {tip:?} covers its formula {formula:?}");
+        }
+        assert!(
+            tip.origin.x >= px(0.) && tip.origin.y >= px(0.) && tip.right() <= window_bounds.right() && tip.bottom() <= window_bounds.bottom(),
+            "{key}: tip {tip:?} leaves the window"
+        );
+    }
+}

@@ -16,7 +16,7 @@ pub fn record(key: &str, bounds: Bounds<Pixels>) {
 
 /// An invisible box over its parent, which must be positioned, that records the parent's bounds under `key`.
 pub fn mark(key: String) -> impl IntoElement {
-    div().absolute().size_full().child(canvas(move |bounds, _, _| record(&key, bounds), |_, _, _, _| {}).absolute().size_full())
+    div().absolute().top_0().left_0().size_full().child(canvas(move |bounds, _, _| record(&key, bounds), |_, _, _, _| {}).absolute().size_full())
 }
 
 pub fn painted(key: &str) -> Option<Bounds<Pixels>> {
