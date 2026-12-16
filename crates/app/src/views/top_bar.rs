@@ -197,13 +197,6 @@ impl Render for TopBar {
         // Chat button (right): 36px pill, 0.97 press (200ms ease-ui), hides to opacity 0 / scale 0.9 when chat opens.
         let chat_id = TestId::TopBarChat.element_id();
         let (chat_hover, on_chat_hover) = ui::hover(&chat_id, window, cx);
-        let chat_bg = ui::color(
-            "topbar-chat-bg",
-            if chat_open { t.c.riddle_wash } else { with_alpha(t.c.riddle_wash, 0.0) },
-            tokens::UI,
-            window,
-            cx,
-        );
         let chat_border = ui::color(
             "topbar-chat-border",
             if chat_hover { t.c.ink } else { t.c.rule },
@@ -230,7 +223,7 @@ impl Render for TopBar {
             .rounded_full()
             .border(t.size.border_thickness)
             .border_color(chat_border)
-            .bg(chat_bg)
+            .bg(t.c.paper)
             .font_family(t.font.small_caps)
             .text_size(r(15.))
             .font_weight(FontWeight(500.0))

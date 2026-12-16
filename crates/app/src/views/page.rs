@@ -10,6 +10,8 @@ use crate::ui::KeyStop;
 use gpui_kit::*;
 
 const MARGIN_BOTTOM_PAD: f32 = 64.0;
+/// Height of the paper-to-clear fade below the opaque top-bar strip that hides margin cards.
+const MARGIN_FADE: f32 = 28.0;
 /// A find match inside `[80, viewport - 40]` is left where it is.
 const FIND_TOP_MARGIN: f32 = 80.0;
 const FIND_BOTTOM_MARGIN: f32 = 40.0;
@@ -569,6 +571,39 @@ impl Render for Page {
                     }))
                     .child(stage),
             );
+
+        // Margin cards scroll under the floating top-bar controls. A static paper fade over the side gutters hides them there.
+        // It sits below the sticky header pill, which is wider than the page column.
+        if scrolled && open_scope.is_some() {
+            let gutter = ((vw - rendered_width) / 2.0).max(0.0);
+            let paper = Hsla::from(t.c.paper);
+            let side = || {
+                div()
+                    .w(px(gutter))
+                    .h_full()
+                    .flex()
+                    .flex_col()
+                    .child(div().h(t.size.top_bar).bg(paper))
+                    .child(div().h(px(MARGIN_FADE)).bg(linear_gradient(
+                        180.0,
+                        linear_color_stop(paper, 0.0),
+                        linear_color_stop(paper.opacity(0.0), 1.0),
+                    )))
+            };
+            root = root.child(
+                div()
+                    .absolute()
+                    .top_0()
+                    .left(stage_v.offset.x)
+                    .w_full()
+                    .h(t.size.top_bar + px(MARGIN_FADE))
+                    .opacity(stage_v.opacity)
+                    .flex()
+                    .justify_between()
+                    .child(side())
+                    .child(side()),
+            );
+        }
 
         // Sticky centered header pill at top 20 (z 15) while scrolled.
         if scrolled && open_scope.is_some() {
