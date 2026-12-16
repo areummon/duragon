@@ -207,7 +207,7 @@ impl Element for MeasureHeight {
     }
 }
 
-/// The breathing blots past the last line of each passage being read, in margin-layer coordinates. A view of its own and
+/// The flowing blots past the last line of each passage being read, in margin-layer coordinates. A view of its own and
 /// not a child of the margin, so a blot's frames redraw the blots and leave the cached margin alone.
 pub struct ReadingBlots {
     spots: Rc<RefCell<Vec<Point<Pixels>>>>,
@@ -223,7 +223,7 @@ impl Render for ReadingBlots {
                     .absolute()
                     .left(at.x)
                     .top(at.y)
-                    .child(effects::blot_reading(SharedString::from(format!("reading-blot-{idx}")), "reading", r(11.), self.color, window, cx)),
+                    .child(effects::blot_waiting(SharedString::from(format!("reading-blot-{idx}")), "reading", r(11.), self.color, window, cx)),
             );
         }
         layer

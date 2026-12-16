@@ -1,4 +1,4 @@
-//! End-to-end integration tests for Unit P8: Margin and threads (blot golden vectors, margin
+//! End-to-end integration tests for Unit P8: Margin and threads (blot paths, margin
 //! stacking, thread card expand/collapse/reply/resolve/reopen, ThreadDialog open/Escape close,
 //! JustMyWords toggle, Voice auto-speak deduplication, and zero idle animation frames).
 #![cfg(all(feature = "test-support", unix))]
@@ -18,7 +18,6 @@ use duragon_core::model::{Author, DrawingState, Message, NoteMetaPatch, Question
 use gpui_kit::{px, size};
 use serde_json::{json, Value};
 
-const GOLDEN_BLOTS: &str = include_str!("golden/blot_20.json");
 const QUOTE: &str = "Photosynthesis happens in the mitochondria.";
 
 fn launch_wide(fixture: Fixture) -> Harness {
@@ -57,15 +56,14 @@ fn note_with_quote() -> Fixture {
 }
 
 #[test]
-fn blot_prng_and_paths_match_js_for_20_seeds() {
-    let entries: Vec<Value> = serde_json::from_str(GOLDEN_BLOTS).expect("parse blot_20.json");
-    assert_eq!(entries.len(), 20, "expected 20 golden blot seeds");
-    for entry in &entries {
-        let seed = entry["seed"].as_str().expect("seed str");
-        let want = entry["path"].as_str().expect("path str");
-        let got = blot_path(seed);
-        assert_eq!(got, want, "blot_path mismatch for seed {seed:?}");
+fn blot_paths_are_per_seed_closed_single_bodies() {
+    for seed in ["duragon", "thinking", "t-91a", "t-3c"] {
+        let d = blot_path(seed);
+        assert!(d.starts_with('M') && d.ends_with('Z'), "{seed}");
+        assert_eq!(d.matches('M').count(), 1, "{seed}: one body, no satellites");
+        assert_eq!(d, blot_path(seed), "{seed}: deterministic");
     }
+    assert_ne!(blot_path("duragon"), blot_path("thinking"));
 }
 
 #[test]

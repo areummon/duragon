@@ -718,7 +718,7 @@ pub fn render_drawing_card(
             .font_family(t.font.serif)
             .text_size(px(15.))
             .text_color(t.c.faint)
-            .child(effects::blot_waiting((id, "sketch-blot"), "sketch", r(15.), t.c.riddle, window, cx))
+            .child(effects::blot_waiting((id, "sketch-blot"), "sketch", r(16.), t.c.riddle, window, cx))
             .child("Sketching it…")
             .into_any_element(),
         DrawingState::Failed => div()
@@ -1282,7 +1282,7 @@ impl Render for DrawingDialog {
                 .flex()
                 .items_center()
                 .justify_end()
-                .mb(r(18.))
+                .mb(r(16.))
                 .child(close_btn);
 
             let drawing_el = render_drawing_card(

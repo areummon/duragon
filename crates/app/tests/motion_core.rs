@@ -424,7 +424,7 @@ fn margin_renders(h: &mut Harness) -> u64 {
     h.cx.update(|cx| ws.read(cx).page.read(cx).margin.read(cx).render_count())
 }
 
-/// Master's reading pencil draws for as long as its strokes take, then stops asking for frames; the blot breathes in its
+/// Master's reading pencil draws for as long as its strokes take, then stops asking for frames; the blot flows in its
 /// own element. The margin must not rebuild every frame while a passage is being read.
 #[test]
 fn a_reading_passage_stops_redrawing_the_margin_once_the_pencil_is_done() {

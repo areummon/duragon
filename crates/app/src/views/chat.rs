@@ -745,7 +745,7 @@ impl Render for ChatPanel {
                     div().flex().child(effects::blot_waiting(
                         "chat-waiting-blot",
                         "thinking",
-                        r(15.),
+                        r(16.),
                         t.c.riddle,
                         window,
                         cx,
