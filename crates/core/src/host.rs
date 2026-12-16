@@ -204,9 +204,16 @@ mod tests {
     }
 
     #[test]
-    fn files_for_the_host_go_under_the_app_cache_only_in_a_flatpak() {
+    fn nothing_is_shared_with_the_host_outside_a_flatpak() {
         let cache = OsStr::new("/home/u/.var/app/dev.duragon.app/cache");
         assert_eq!(shared_root(&Sandbox::None, Some(cache), None), None);
+    }
+
+    // Flatpak is Linux-only, and these paths are not absolute on Windows.
+    #[cfg(unix)]
+    #[test]
+    fn files_for_the_host_go_under_the_app_cache_in_a_flatpak() {
+        let cache = OsStr::new("/home/u/.var/app/dev.duragon.app/cache");
         assert_eq!(shared_root(&flatpak(), Some(cache), None), Some(PathBuf::from("/home/u/.var/app/dev.duragon.app/cache/duragon")));
         assert_eq!(shared_root(&flatpak(), None, Some(OsStr::new("/home/u"))), Some(PathBuf::from("/home/u/.cache/duragon")));
         assert_eq!(shared_root(&flatpak(), Some(OsStr::new("rel")), None), None);

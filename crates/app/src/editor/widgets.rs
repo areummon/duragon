@@ -367,7 +367,7 @@ impl Render for InlineAnswerView {
             content = content.child(effects::blot_waiting(
                 SharedString::from(format!("inline-answer-wait-{}", self.thread_id)),
                 "thinking",
-                r(15.),
+                r(16.),
                 t.c.riddle,
                 window,
                 cx,
@@ -379,7 +379,7 @@ impl Render for InlineAnswerView {
 }
 
 /// Inline `?` / blot mark widget for marks mode.
-/// 13px blot + 2.5px dot in `riddle` at 0.6 opacity (hover 1.0), margin-left 6px.
+/// 18px blot box (body about 10.5px) + 2.5px dot in `riddle`. Negative margins keep the old 13px mark's row width and height.
 pub struct QMarkView {
     thread_id: Arc<str>,
     threads: Entity<Threads>,
@@ -411,8 +411,9 @@ impl Render for QMarkView {
 
         div()
             .id(id)
-            .ml(px(6.))
-            .mr(px(2.))
+            .ml(px(3.5))
+            .mr(px(-0.5))
+            .my(px(-2.5))
             .flex()
             .items_center()
             .gap(px(2.))
@@ -424,7 +425,7 @@ impl Render for QMarkView {
                 threads.update(cx, |th, cx| th.open_thread_in(next, window, cx));
             })
             .on_key_down(|_, _, cx| cx.stop_propagation())
-            .child(effects::blot(&self.thread_id, r(13.), t.c.riddle))
+            .child(effects::blot(&self.thread_id, r(18.), t.c.riddle))
             .child(div().size(px(2.5)).rounded_full().bg(t.c.riddle))
     }
 }

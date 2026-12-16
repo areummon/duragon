@@ -1,7 +1,10 @@
-//! Seeded ink blot (spec 3.2).
+//! The ink mark: one smooth drop, seeded per thread (spec 3.2).
 //!
-//! 30 quadratic Bézier segments around a circle of radius 7.5 in a `-13..13` box,
-//! with radius jitter driven by FNV-1a + mulberry32.
+//! The body is a circle of radius 7.6 in a `-13..13` box, bent by three low harmonics. FNV-1a + mulberry32 give each
+//! seed its own phases and amplitudes. Geometry (`Mark::shape`) is pure; painting is below it. While the model works
+//! the mark is live: one seamless 7200ms loop in which the edge flows and the body swells.
+//! The reading mark past a passage uses the same live loop as the waiting mark.
+//! The reading mark past a passage uses the same live loop as the waiting mark.
 use std::f64::consts::TAU;
 use std::fmt::Write;
 
@@ -9,10 +12,15 @@ use gpui_kit::*;
 
 use crate::motion::{frames, keyframes, Ease, Motion, Reduced};
 
-const SEGMENTS: usize = 30;
-const RADIUS: f64 = 7.5;
+const POINTS: usize = 96;
+const BODY_RADIUS: f64 = 7.6;
 const VIEW_MIN: f32 = -13.0;
 const VIEW_SPAN: f32 = 26.0;
+/// One live loop. Every drift below is a whole number of cycles per loop, so phase 0 and 1 are one shape.
+pub const LIVE_MS: u32 = 7200;
+const LIVE_AMPLITUDE: f64 = 1.2;
+const SWELL: f64 = 0.04;
+const SWELL_CYCLES: f64 = 4.0;
 
 fn hash(seed: &str) -> u32 {
     let mut h: u32 = 2166136261;
@@ -39,70 +47,100 @@ impl Mulberry32 {
     }
 }
 
-/// The 30 control vertices in `-13..13` viewBox space.
-pub fn blot_points(seed: &str) -> [(f32, f32); SEGMENTS] {
-    let mut rand = Mulberry32::new(seed);
-    std::array::from_fn(|i| {
-        let angle = (i as f64 / SEGMENTS as f64) * TAU;
-        let r = RADIUS * (1.0 + (rand.next() - 0.5) * 0.42);
-        ((r * angle.cos()) as f32, (r * angle.sin()) as f32)
-    })
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Harmonic {
+    k: f64,
+    amp: f64,
+    phase: f64,
+    /// Whole cycles the phase drifts over one live loop.
+    drift: f64,
 }
 
-/// SVG `d` attribute string of the blot for `seed`.
+type Pt = (f32, f32);
+
+/// The outline points of a mark at one instant, in `-13..13` space.
+pub type Outline = [Pt; POINTS];
+
+/// What a seed fixes about its mark.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Mark {
+    harmonics: [Harmonic; 3],
+}
+
+impl Mark {
+    pub fn new(seed: &str) -> Self {
+        let mut rand = Mulberry32::new(seed);
+        let harmonics = [(2.0, 3.0), (3.0, -2.0), (5.0, 4.0)].map(|(k, drift)| {
+            let amp = 0.05 + rand.next() * 0.05;
+            Harmonic { k, amp, phase: rand.next() * TAU, drift }
+        });
+        Self { harmonics }
+    }
+
+    /// The mark at rest (`None`) or at loop phase `p` in `[0, 1)` while live.
+    pub fn shape(&self, live: Option<f32>) -> Outline {
+        let p = live.map(f64::from);
+        let turn = p.map_or(0.0, |p| TAU * p);
+        let swell = p.map_or(1.0, |p| 1.0 + SWELL * (TAU * SWELL_CYCLES * p).sin());
+        let boost = if p.is_some() { LIVE_AMPLITUDE } else { 1.0 };
+        std::array::from_fn(|i| {
+            let th = i as f64 / POINTS as f64 * TAU;
+            let m = 1.0 + self.harmonics.iter().map(|h| h.amp * boost * (h.k * th + h.phase + h.drift * turn).cos()).sum::<f64>();
+            let r = BODY_RADIUS * swell * m;
+            ((r * th.cos()) as f32, (r * th.sin()) as f32)
+        })
+    }
+}
+
+fn mid(a: Pt, b: Pt) -> Pt {
+    ((a.0 + b.0) * 0.5, (a.1 + b.1) * 0.5)
+}
+
+/// The closed quadratic path through the midpoints of `pts`, each point a control: `(start, [(control, to)])`.
+fn smooth(pts: &Outline) -> (Pt, [(Pt, Pt); POINTS]) {
+    (mid(pts[POINTS - 1], pts[0]), std::array::from_fn(|i| (pts[i], mid(pts[i], pts[(i + 1) % POINTS]))))
+}
+
+/// The idle outline of the mark for `seed`, in `-13..13` viewBox space.
+pub fn blot_points(seed: &str) -> Outline {
+    Mark::new(seed).shape(None)
+}
+
+/// SVG `d` attribute string of the idle mark for `seed`: the closed body.
 pub fn blot_path(seed: &str) -> String {
-    let pts = blot_points(seed);
-    let mid = |a: (f32, f32), b: (f32, f32)| ((a.0 + b.0) * 0.5, (a.1 + b.1) * 0.5);
-    let start = mid(pts[SEGMENTS - 1], pts[0]);
-    let mut d = String::with_capacity(SEGMENTS * 28 + 16);
+    let (start, segments) = smooth(&Mark::new(seed).shape(None));
+    let mut d = String::with_capacity(POINTS * 28 + 32);
     let _ = write!(d, "M{:.2} {:.2}", start.0, start.1);
-    for i in 0..SEGMENTS {
-        let p = pts[i];
-        let m = mid(p, pts[(i + 1) % SEGMENTS]);
-        let _ = write!(d, "Q{:.2} {:.2} {:.2} {:.2}", p.0, p.1, m.0, m.1);
+    for (c, to) in segments {
+        let _ = write!(d, "Q{:.2} {:.2} {:.2} {:.2}", c.0, c.1, to.0, to.1);
     }
     d.push('Z');
     d
 }
 
-/// Paints a static ink blot of `size` (in rems so it scales cleanly inside `ScaleBox`).
-pub fn blot(seed: &str, size: Rems, color: Rgba) -> Div {
-    let pts = blot_points(seed);
-    div().flex_none().size(size).child(
-        canvas(
-            |_, _, _| (),
-            move |bounds, (), window, _| {
-                let map = |(x, y): (f32, f32)| {
-                    let sx = bounds.origin.x + bounds.size.width * ((x - VIEW_MIN) / VIEW_SPAN);
-                    let sy = bounds.origin.y + bounds.size.height * ((y - VIEW_MIN) / VIEW_SPAN);
-                    point(sx, sy)
-                };
-                let mid = |a: (f32, f32), b: (f32, f32)| ((a.0 + b.0) * 0.5, (a.1 + b.1) * 0.5);
-                let mut builder = PathBuilder::fill();
-                builder.move_to(map(mid(pts[SEGMENTS - 1], pts[0])));
-                for i in 0..SEGMENTS {
-                    let ctrl = pts[i];
-                    let to = mid(ctrl, pts[(i + 1) % SEGMENTS]);
-                    builder.curve_to(map(to), map(ctrl));
-                }
-                builder.close();
-                if let Ok(path) = builder.build() {
-                    window.paint_path(path, Hsla::from(color));
-                }
-            },
-        )
-        .size_full(),
-    )
+/// Where the mark sits in its box: a scale about the centre, then a shift and shrink of the points (the sheen).
+#[derive(Clone, Copy)]
+struct View {
+    scale: f32,
+    shift: f32,
+    shrink: f32,
 }
 
-fn fill_blot(window: &mut Window, pts: &[(f32, f32); SEGMENTS], map: impl Fn((f32, f32)) -> Point<Pixels>, color: Hsla) {
-    let mid = |a: (f32, f32), b: (f32, f32)| ((a.0 + b.0) * 0.5, (a.1 + b.1) * 0.5);
+impl View {
+    const FULL: View = View { scale: 1.0, shift: 0.0, shrink: 1.0 };
+
+    fn map(self, bounds: Bounds<Pixels>, (x, y): Pt) -> Point<Pixels> {
+        let to = |v: f32, origin: Pixels, extent: Pixels| origin + extent * (((v * self.shrink + self.shift) * self.scale - VIEW_MIN) / VIEW_SPAN);
+        point(to(x, bounds.origin.x, bounds.size.width), to(y, bounds.origin.y, bounds.size.height))
+    }
+}
+
+fn paint_mark(window: &mut Window, bounds: Bounds<Pixels>, shape: &Outline, view: View, color: Hsla) {
+    let (start, segments) = smooth(shape);
     let mut builder = PathBuilder::fill();
-    builder.move_to(map(mid(pts[SEGMENTS - 1], pts[0])));
-    for i in 0..SEGMENTS {
-        let ctrl = pts[i];
-        let to = mid(ctrl, pts[(i + 1) % SEGMENTS]);
-        builder.curve_to(map(to), map(ctrl));
+    builder.move_to(view.map(bounds, start));
+    for (ctrl, to) in segments {
+        builder.curve_to(view.map(bounds, to), view.map(bounds, ctrl));
     }
     builder.close();
     if let Ok(path) = builder.build() {
@@ -110,34 +148,39 @@ fn fill_blot(window: &mut Window, pts: &[(f32, f32); SEGMENTS], map: impl Fn((f3
     }
 }
 
-fn view_map(bounds: Bounds<Pixels>, scale: f32, shift: f32, shrink: f32) -> impl Fn((f32, f32)) -> Point<Pixels> {
-    move |(x, y)| {
-        let sx = bounds.origin.x + bounds.size.width * (((x * shrink + shift) * scale - VIEW_MIN) / VIEW_SPAN);
-        let sy = bounds.origin.y + bounds.size.height * (((y * shrink + shift) * scale - VIEW_MIN) / VIEW_SPAN);
-        point(sx, sy)
-    }
+fn mark_box(shape: Outline, size: Rems, view: View, color: Rgba) -> Div {
+    div().flex_none().size(size).child(
+        canvas(
+            |_, _, _| (),
+            move |bounds, (), window, _| paint_mark(window, bounds, &shape, view, Hsla::from(color)),
+        )
+        .size_full(),
+    )
 }
 
-/// `ink-wait`: scale 0.82 to 1 and opacity 0.45 to 0.95, `ease-in-out`, 1800ms, forever.
+/// Paints the idle ink mark of `size` (in rems so it scales cleanly inside `ScaleBox`).
+pub fn blot(seed: &str, size: Rems, color: Rgba) -> Div {
+    mark_box(Mark::new(seed).shape(None), size, View::FULL, color)
+}
+
+/// `ink-wait` under reduced motion: opacity 0.45 to 0.95, `ease-in-out`, 1800ms, forever.
 pub const WAIT: Motion = Motion::new(1800, Ease::InOut);
-/// `reading-breathe`: scale 0.85 to 1.05 and opacity 0.25 to 0.85, `ease-in-out`, 2200ms, forever.
-pub const BREATHE: Motion = Motion::new(2200, Ease::InOut);
 pub const SPLAT: Motion = Motion::new(460, Ease::Splat);
 pub const DRY: Motion = Motion::new(3400, Ease::In);
 pub const SHEEN: Motion = Motion::new(2600, Ease::Settle).delay(200);
+/// The live loop clock: linear 0 to 1 over [`LIVE_MS`], forever.
+pub const LIVE: Motion = Motion::new(LIVE_MS, Ease::Linear);
 
-/// The `(opacity, scale)` of a waiting blot. Reduced motion keeps the opacity pulse and holds the scale.
-pub fn waiting_values(id: &ElementId, window: &mut Window, cx: &mut App) -> (f32, f32) {
-    let opacity = keyframes((id.clone(), "wait-op"), &frames(Ease::InOut, [(0.0, 0.45f32), (0.5, 0.95), (1.0, 0.45)]), WAIT, true, Reduced::Same, window, cx);
-    let scale = keyframes((id.clone(), "wait-sc"), &frames(Ease::InOut, [(0.0, 0.82f32), (0.5, 1.0), (1.0, 0.82)]), WAIT, true, Reduced::Value(1.0), window, cx);
-    (opacity, scale)
-}
-
-/// The `(opacity, scale)` of the reading blot past a passage being read. Reduced motion is still at 0.6.
-pub fn breathing_values(id: &ElementId, window: &mut Window, cx: &mut App) -> (f32, f32) {
-    let opacity = keyframes((id.clone(), "breathe-op"), &frames(Ease::InOut, [(0.0, 0.25f32), (0.5, 0.85), (1.0, 0.25)]), BREATHE, true, Reduced::Value(0.6), window, cx);
-    let scale = keyframes((id.clone(), "breathe-sc"), &frames(Ease::InOut, [(0.0, 0.85f32), (0.5, 1.05), (1.0, 0.85)]), BREATHE, true, Reduced::Value(1.0), window, cx);
-    (opacity, scale)
+/// The `(opacity, phase)` of a waiting blot. Live, the shape flows at full opacity and `phase` is the loop position.
+/// Reduced motion holds the shape still (`None`) and keeps only the opacity pulse.
+pub fn waiting_values(id: &ElementId, window: &mut Window, cx: &mut App) -> (f32, Option<f32>) {
+    if crate::theme::sync_reduced_motion(cx) {
+        let opacity = keyframes((id.clone(), "wait-op"), &frames(Ease::InOut, [(0.0, 0.45f32), (0.5, 0.95), (1.0, 0.45)]), WAIT, true, Reduced::Same, window, cx);
+        (opacity, None)
+    } else {
+        let phase = keyframes((id.clone(), "wait-live"), &frames(Ease::Linear, [(0.0, 0.0f32), (1.0, 1.0)]), LIVE, true, Reduced::Same, window, cx);
+        (1.0, Some(phase))
+    }
 }
 
 /// What a landing blot draws: the splat on the whole blot, the drying body and the fading sheen.
@@ -171,38 +214,17 @@ pub fn landing_values(id: &ElementId, window: &mut Window, cx: &mut App) -> Land
     }
 }
 
-/// Paints a pulsing "waiting / thinking" ink blot (`ink-wait`).
+/// Paints the live "waiting / thinking" mark: the drop flows while the model works.
 pub fn blot_waiting(id: impl Into<ElementId>, seed: &str, size: Rems, color: Rgba, window: &mut Window, cx: &mut App) -> AnyElement {
-    let (opacity, scale) = waiting_values(&id.into(), window, cx);
-    scaled_blot(seed, size, color, opacity, scale)
+    let (opacity, phase) = waiting_values(&id.into(), window, cx);
+    mark_box(Mark::new(seed).shape(phase), size, View::FULL, color).opacity(opacity).into_any_element()
 }
 
-/// Paints the breathing blot that follows the reading pencil (`reading-breathe`).
-pub fn blot_reading(id: impl Into<ElementId>, seed: &str, size: Rems, color: Rgba, window: &mut Window, cx: &mut App) -> AnyElement {
-    let (opacity, scale) = breathing_values(&id.into(), window, cx);
-    scaled_blot(seed, size, color, opacity, scale)
-}
-
-fn scaled_blot(seed: &str, size: Rems, color: Rgba, opacity: f32, scale: f32) -> AnyElement {
-    let pts = blot_points(seed);
-    div()
-        .flex_none()
-        .size(size)
-        .opacity(opacity)
-        .child(
-            canvas(
-                |_, _, _| (),
-                move |bounds, (), window, _| fill_blot(window, &pts, view_map(bounds, scale, 0.0, 1.0), Hsla::from(color)),
-            )
-            .size_full(),
-        )
-        .into_any_element()
-}
-
-/// Paints a freshly landed ink blot: the splat, the drying body and the paper sheen scaled to 45% at (-1.6, -1.6).
+/// Paints a freshly landed ink mark: the splat and the drying on the body, and the paper sheen on the body only,
+/// scaled to 45% at (-1.6, -1.6).
 pub fn blot_landing(id: impl Into<ElementId>, seed: &str, size: Rems, color: Rgba, paper: Rgba, window: &mut Window, cx: &mut App) -> AnyElement {
     let Landing { scale, opacity, body, sheen } = landing_values(&id.into(), window, cx);
-    let pts = blot_points(seed);
+    let shape = Mark::new(seed).shape(None);
     div()
         .flex_none()
         .size(size)
@@ -211,9 +233,9 @@ pub fn blot_landing(id: impl Into<ElementId>, seed: &str, size: Rems, color: Rgb
             canvas(
                 |_, _, _| (),
                 move |bounds, (), window, _| {
-                    fill_blot(window, &pts, view_map(bounds, scale, 0.0, 1.0), Hsla::from(color).opacity(body));
+                    paint_mark(window, bounds, &shape, View { scale, ..View::FULL }, Hsla::from(color).opacity(body));
                     if sheen > 0.005 {
-                        fill_blot(window, &pts, view_map(bounds, scale, -1.6, 0.45), Hsla::from(paper).opacity(sheen));
+                        paint_mark(window, bounds, &shape, View { scale, shift: -1.6, shrink: 0.45 }, Hsla::from(paper).opacity(sheen));
                     }
                 },
             )
@@ -224,18 +246,64 @@ pub fn blot_landing(id: impl Into<ElementId>, seed: &str, size: Rems, color: Rgb
 
 #[cfg(test)]
 mod tests {
-    use super::*;
     use core::prelude::v1::test;
 
+    use super::*;
+
+    fn same(a: &Outline, b: &Outline) -> bool {
+        a.iter().zip(b).all(|(p, q)| (p.0 - q.0).abs() < 1e-3 && (p.1 - q.1).abs() < 1e-3)
+    }
+
+    fn phases() -> impl Iterator<Item = Option<f32>> {
+        std::iter::once(None).chain((0..360).map(|i| Some(i as f32 / 360.0)))
+    }
+
     #[test]
-    fn duragon_seed_matches_js_prng_and_produces_30_quadratics() {
+    fn a_mark_is_deterministic_per_seed_and_differs_across_seeds() {
+        assert_eq!(Mark::new("duragon"), Mark::new("duragon"));
+        assert_eq!(blot_path("duragon"), blot_path("duragon"));
+        for other in ["thinking", "t-91a", "t-3c", "reading"] {
+            assert_ne!(Mark::new("duragon"), Mark::new(other), "{other}");
+            assert_ne!(blot_path("duragon"), blot_path(other), "{other}");
+        }
+    }
+
+    #[test]
+    fn the_live_loop_is_seamless() {
+        for seed in ["duragon", "thinking", "t-91a"] {
+            let mark = Mark::new(seed);
+            let (start, end) = (mark.shape(Some(0.0)), mark.shape(Some(1.0)));
+            assert!(same(&start, &end), "{seed}: shape at phase 0 differs from phase 1");
+            assert!(!same(&start, &mark.shape(Some(0.3))), "{seed}: the loop does not move");
+        }
+    }
+
+    #[test]
+    fn the_mark_stays_inside_the_box_at_every_phase() {
+        for seed in ["duragon", "thinking", "t-91a", "t-3c", "sketch", "reading"] {
+            let mark = Mark::new(seed);
+            for phase in phases() {
+                for (x, y) in mark.shape(phase) {
+                    assert!(x.abs() <= 13.0 && y.abs() <= 13.0, "{seed} {phase:?}: outline point ({x}, {y})");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn the_idle_mark_is_one_still_shape() {
+        let mark = Mark::new("duragon");
+        assert!(same(&mark.shape(None), &mark.shape(None)));
+        assert_eq!(blot_points("duragon"), mark.shape(None));
+    }
+
+    #[test]
+    fn the_svg_path_is_one_closed_body() {
         let d = blot_path("duragon");
-        assert!(d.starts_with('M'));
-        assert!(d.ends_with('Z'));
-        assert_eq!(d.matches('Q').count(), 30);
-        // Deterministic across calls and distinct across seeds.
-        assert_eq!(d, blot_path("duragon"));
-        assert_ne!(d, blot_path("thinking"));
+        assert!(d.starts_with('M') && d.ends_with('Z'));
+        assert_eq!(d.matches('Q').count(), POINTS);
+        assert_eq!(d.matches('M').count(), 1);
+        assert_eq!(d.matches('A').count(), 0);
     }
 }
 
@@ -291,44 +359,43 @@ mod motion_tests {
         }
     }
 
-    #[test]
-    fn a_waiting_blot_pulses_over_1800ms_and_keeps_its_pulse_when_reduced() {
-        for reduced in [false, true] {
-            let mut rig = Rig::new(reduced, |w, cx| waiting_values(&"b".into(), w, cx));
-            let mut now = 0.0f32;
-            for step in [0u64, 450, 450, 900, 1800, 450] {
-                let (o, s) = if step == 0 { rig.frame() } else { rig.at(step) };
-                now += step as f32;
-                let p = (now / 1800.0).fract();
-                let (a, b) = if p < 0.5 { (0.0, p * 2.0) } else { (1.0, (p - 0.5) * 2.0) };
-                let e = Ease::InOut.sample(b);
-                let (lo, hi) = (0.45, 0.95);
-                let want_o = if a == 0.0 { lo + (hi - lo) * e } else { hi - (hi - lo) * e };
-                near(o, want_o, &format!("opacity at {now}ms reduced={reduced}"));
-                let want_s = if reduced { 1.0 } else if a == 0.0 { 0.82 + 0.18 * e } else { 1.0 - 0.18 * e };
-                near(s, want_s, &format!("scale at {now}ms reduced={reduced}"));
-            }
-        }
+
+    fn circular_gap(a: f32, b: f32) -> f32 {
+        let d = (a - b).abs() % 1.0;
+        d.min(1.0 - d)
     }
 
     #[test]
-    fn the_reading_blot_breathes_over_2200ms_and_is_still_at_0_6_when_reduced() {
-        let mut rig = Rig::new(false, |w, cx| breathing_values(&"b".into(), w, cx));
+    fn a_waiting_blot_flows_over_7200ms_at_full_opacity() {
+        let mut rig = Rig::new(false, |w, cx| waiting_values(&"b".into(), w, cx));
         let mut now = 0.0f32;
-        for step in [0u64, 550, 550, 1100, 2200, 550] {
-            let (o, s) = if step == 0 { rig.frame() } else { rig.at(step) };
+        let mut seen = Vec::new();
+        for step in [0u64, 900, 1800, 2700, 1800, 1800] {
+            let (o, phase) = if step == 0 { rig.frame() } else { rig.at(step) };
             now += step as f32;
-            let p = (now / 2200.0).fract();
+            let phase = phase.expect("live under normal motion");
+            near(o, 1.0, "full opacity");
+            assert!(circular_gap(phase, (now / 7200.0).fract()) < 2e-3, "phase at {now}ms was {phase}");
+            seen.push(phase);
+        }
+        assert!(seen.windows(2).any(|w| w[0] != w[1]), "the loop never moved");
+    }
+
+    #[test]
+    fn under_reduced_motion_the_shape_holds_still_and_only_the_opacity_pulses() {
+        let mut rig = Rig::new(true, |w, cx| waiting_values(&"b".into(), w, cx));
+        let mut now = 0.0f32;
+        let mut opacities = Vec::new();
+        for step in [0u64, 450, 450, 900, 1800, 450] {
+            let (o, phase) = if step == 0 { rig.frame() } else { rig.at(step) };
+            now += step as f32;
+            assert_eq!(phase, None, "shape moved at {now}ms");
+            let p = (now / 1800.0).fract();
             let (rising, b) = if p < 0.5 { (true, p * 2.0) } else { (false, (p - 0.5) * 2.0) };
             let e = Ease::InOut.sample(b);
-            let (o_lo, o_hi, s_lo, s_hi) = (0.25, 0.85, 0.85, 1.05);
-            near(o, if rising { o_lo + (o_hi - o_lo) * e } else { o_hi - (o_hi - o_lo) * e }, &format!("opacity at {now}ms"));
-            near(s, if rising { s_lo + (s_hi - s_lo) * e } else { s_hi - (s_hi - s_lo) * e }, &format!("scale at {now}ms"));
+            near(o, if rising { 0.45 + 0.5 * e } else { 0.95 - 0.5 * e }, &format!("opacity at {now}ms"));
+            opacities.push(o);
         }
-        let mut rig = Rig::new(true, |w, cx| breathing_values(&"b".into(), w, cx));
-        for step in [0u64, 500, 700, 1500] {
-            let got = if step == 0 { rig.frame() } else { rig.at(step) };
-            assert_eq!(got, (0.6, 1.0));
-        }
+        assert!(opacities.windows(2).any(|w| (w[0] - w[1]).abs() > 0.05), "the pulse never moved");
     }
 }

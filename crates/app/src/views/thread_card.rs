@@ -989,7 +989,7 @@ impl Render for ThreadCard {
                     effects::blot_waiting(
                         SharedString::from(format!("thread-wait-{}", self.thread_id)),
                         "thinking",
-                        r(15.),
+                        r(16.),
                         t.c.riddle,
                         window,
                         cx,
