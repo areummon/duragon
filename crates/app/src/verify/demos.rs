@@ -213,43 +213,18 @@ fn range_notes() -> Vec<(String, Value)> {
     vec![("Binary indexed tree".into(), scratch), ("Range queries".into(), main)]
 }
 
+/// The note title, its document, and the brief the model's reply hands the drawing task: what `draw-demo` feeds the real Draw prompt.
+pub fn draw_inputs() -> (String, Value, &'static str) {
+    let main = range_notes().pop().expect("main note");
+    (main.0, main.1, SKETCH_REPLY)
+}
+
 fn fixture(notes: Vec<(String, Value)>) -> Fixture {
     Fixture { appearance: Some(Appearance::Light), notes, replace_default_note: true, ..Fixture::default() }
 }
 
-/// The three-step segment-tree sketch the model's reply carries.
-fn segment_tree_svg() -> String {
-    let node = |cx: i32, cy: i32, label: &str, range: &str, leaf: bool| {
-        format!(
-            r#"<rect x="{}" y="{}" width="46" height="28" rx="7" stroke="var(--ink)" stroke-width="1.4" style="fill:var(--riddle-wash)"/><text x="{cx}" y="{}" font-size="15" text-anchor="middle" fill="var(--ink)" style="font-family:var(--font-sans)">{label}</text><text x="{}" y="{}" font-size="11" text-anchor="{}" fill="var(--graphite)" style="font-family:var(--font-sans)">{range}</text>"#,
-            cx - 23,
-            cy - 14,
-            cy + 5,
-            if leaf { cx } else { cx - 30 },
-            if leaf { cy + 30 } else { cy + 4 },
-            if leaf { "middle" } else { "end" }
-        )
-    };
-    let edge = |x1: i32, y1: i32, x2: i32, y2: i32| format!(r#"<path d="M{x1} {y1} L{x2} {y2}" stroke="var(--ink)" stroke-width="1.3"/>"#);
-    let leaves: String = [(70, "2"), (150, "5"), (230, "1"), (310, "4")]
-        .iter()
-        .enumerate()
-        .map(|(i, (x, v))| node(*x, 200, v, &format!("[{i}]"), true))
-        .collect();
-    let mid = format!(
-        "{}{}{}{}{}{}",
-        edge(110, 134, 70, 176),
-        edge(110, 134, 150, 176),
-        edge(270, 134, 230, 176),
-        edge(270, 134, 310, 176),
-        node(110, 120, "7", "[0..1]", false),
-        node(270, 120, "5", "[2..3]", false),
-    );
-    let root = format!("{}{}{}", edge(190, 64, 110, 106), edge(190, 64, 270, 106), node(190, 50, "12", "[0..3]", false));
-    format!(
-        r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 380 240" style="fill:none;stroke-linecap:round;stroke-linejoin:round"><g data-step="1" data-caption="Each leaf holds one array element">{leaves}</g><g data-step="2" data-caption="Internal nodes store the sum of their two children">{mid}</g><g data-step="3" data-caption="The root holds the sum of the whole array">{root}</g></svg>"#
-    )
-}
+/// A real Draw-task result for `PROMPT`; regenerate with `cargo run -p duragon-app --features test-support --bin draw-demo`.
+const SEGMENT_TREE_SVG: &str = include_str!("fixtures/segment-tree.svg");
 
 const MARGIN_Q: &str = "Is that right? What does each node store, and how many nodes does one query have to visit?";
 const SKETCH_REPLY: &str = "A segment tree stores the sum of a range at each node, so a query only combines a handful of nodes instead of walking the slice. Here is the tree for [2, 5, 1, 4], built from the leaves up.";
@@ -276,9 +251,9 @@ fn writing_and_margin(dir: &Path) {
     r.hold(500);
     r.threads(|t, cx| t.seed_thinking(AiTask::Answer, PROMPT.into(), cx));
     r.run(1400);
-    let svg = segment_tree_svg();
+    let svg = SEGMENT_TREE_SVG;
     r.threads(|t, cx| {
-        t.apply(CoreEvent::Thread(thread(&note, "a1", ThreadKind::Reply, PROMPT, SKETCH_REPLY, Some(&svg), 2)), cx);
+        t.apply(CoreEvent::Thread(thread(&note, "a1", ThreadKind::Reply, PROMPT, SKETCH_REPLY, Some(svg), 2)), cx);
     });
     r.run(500);
     r.scroll_to(0.0, 120.0, 700);
