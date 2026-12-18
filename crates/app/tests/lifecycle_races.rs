@@ -361,6 +361,31 @@ fn in_flight_write_cannot_overwrite_words_flushed_on_close() {
     assert_eq!(plain(&h, &alpha), "Alpha\ntyped last");
 }
 
+#[test]
+fn a_failed_write_retried_after_close_cannot_overwrite_what_close_stored() {
+    let mut h = two_notes();
+    let alpha = id_of(&mut h, "Alpha");
+    let doc = |body: &str| SaveDoc {
+        title: "Alpha".into(),
+        json: note_doc("Alpha", body).to_string(),
+        plain: format!("Alpha\n{body}"),
+    };
+    let saves = h.cx.update(|cx| Models::get(cx).saves.clone());
+    // The note is briefly unwritable (moved away behind the app), so the write of "typed first" fails.
+    trash(&h).delete(&alpha.parse().unwrap(), DeleteMode::Duragon).expect("delete behind the app");
+    h.cx.update(|cx| saves.update(cx, |s, cx| assert!(s.put(alpha.clone(), doc("typed first"), cx))));
+    // Tick only the background write, so its failure is not handled until after close.
+    let dispatcher = h.cx.background_executor.dispatcher().clone();
+    while dispatcher.as_test().expect("test dispatcher").tick(true) {}
+    trash(&h).restore(&alpha.parse().unwrap()).expect("note back");
+    h.cx.update(|cx| saves.update(cx, |s, cx| s.store_all_now(Some((alpha.clone(), doc("typed last"))), cx)));
+    assert_eq!(plain(&h, &alpha), "Alpha\ntyped last");
+    h.settle();
+    h.advance(Duration::from_millis(3500));
+    h.settle();
+    assert_eq!(plain(&h, &alpha), "Alpha\ntyped last", "older words overwrote what close stored");
+}
+
 /// The document range of each note link, with its target.
 fn note_links(doc: &Node) -> Vec<(std::ops::Range<duragon_editor::Pos>, String)> {
     fn walk(node: &Node, base: u32, out: &mut Vec<(std::ops::Range<duragon_editor::Pos>, String)>) {

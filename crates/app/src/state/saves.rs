@@ -383,7 +383,7 @@ impl Saves {
         });
         cx.spawn(async move |this, cx| {
             let result = task.await;
-            let _ = this.update(cx, |saves, cx| saves.landed(note_id, pending, result, cx));
+            let _ = this.update(cx, |saves, cx| saves.landed(note_id, pending, generation, result, cx));
         })
         .detach();
     }
@@ -392,6 +392,7 @@ impl Saves {
         &mut self,
         note_id: String,
         pending: PendingSave,
+        generation: u64,
         result: Result<Option<duragon_core::model::NoteMeta>, Failure>,
         cx: &mut Context<Self>,
     ) {
@@ -421,6 +422,10 @@ impl Saves {
                 self.kick(note_id, cx);
             }
             Ok(None) => self.kick(note_id, cx),
+            // Overtaken: close stored words at least as new, so this copy must not come back.
+            Err(_) if self.write_gate.lock().unwrap_or_else(|e| e.into_inner()).get(&note_id).copied().unwrap_or(0) != generation => {
+                self.kick(note_id, cx)
+            }
             // Newer words came in meanwhile: they are the ones to try.
             Err(_) if slot.pending.is_some() => self.kick(note_id, cx),
             Err(_) => {
