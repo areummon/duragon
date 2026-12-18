@@ -25,11 +25,123 @@ pub struct SaveDoc {
     pub plain: String,
 }
 
+#[derive(Clone)]
+enum PendingSave {
+    Ready(SaveDoc),
+    Node(duragon_editor::Node),
+}
+
+impl PendingSave {
+    fn materialize(&self) -> SaveDoc {
+        match self {
+            Self::Ready(doc) => doc.clone(),
+            Self::Node(doc) => serialize_save_doc(doc),
+        }
+    }
+}
+
+fn push_opaque_inline(v: &serde_json::Value, out: &mut String) {
+    if let Some(t) = v.get("text").and_then(serde_json::Value::as_str) {
+        out.push_str(t);
+    }
+    match v.get("type").and_then(serde_json::Value::as_str) {
+        Some("hardBreak") => out.push('\n'),
+        Some("noteLink") => {
+            if let Some(title) = v.get("attrs").and_then(|a| a.get("title")).and_then(serde_json::Value::as_str) {
+                out.push_str(title);
+            }
+        }
+        _ => {}
+    }
+    for c in duragon_core::doc::children(v) {
+        push_opaque_inline(c, out);
+    }
+}
+
+fn push_node_inline(n: &duragon_editor::Node, out: &mut String) {
+    use duragon_editor::NodeType;
+    if let Some(t) = n.text() {
+        out.push_str(t);
+    }
+    match n.ty() {
+        NodeType::HardBreak => out.push('\n'),
+        NodeType::NoteLink { title, .. } => out.push_str(title),
+        NodeType::Opaque(v) => {
+            push_opaque_inline(v, out);
+            return;
+        }
+        _ => {}
+    }
+    for c in n.children() {
+        push_node_inline(c, out);
+    }
+}
+
+/// Serializes `doc` directly into `{ title, json, plain }` on the caller's thread (intended for background
+/// threads in `Saves`), matching `to_saved_json` + `duragon_core::doc::blocks` + `serde_json::to_string`
+/// byte-for-byte without building an intermediate `serde_json::Value` DOM.
+pub fn serialize_save_doc(doc: &duragon_editor::Node) -> SaveDoc {
+    use duragon_editor::NodeType;
+
+    let skip_last = doc.child_count() > 2
+        && matches!(doc.child(doc.child_count() - 1).ty(), NodeType::Paragraph)
+        && doc.child(doc.child_count() - 1).child_count() == 0;
+    let top_children = if skip_last {
+        &doc.children()[..doc.child_count() - 1]
+    } else {
+        doc.children()
+    };
+
+    let mut title = String::new();
+    let mut plain = String::with_capacity(doc.content_size() as usize);
+    let mut first = true;
+
+    fn walk(n: &duragon_editor::Node, title: &mut String, plain: &mut String, first: &mut bool) {
+        match n.ty() {
+            NodeType::Title | NodeType::Paragraph | NodeType::Heading(_) | NodeType::CodeBlock { .. } => {
+                if !*first {
+                    plain.push('\n');
+                }
+                let start = plain.len();
+                push_node_inline(n, plain);
+                if *first {
+                    title.push_str(&plain[start..]);
+                    *first = false;
+                }
+            }
+            NodeType::Opaque(v) => {
+                for b in duragon_core::doc::blocks(v) {
+                    if !*first {
+                        plain.push('\n');
+                    }
+                    if *first {
+                        title.push_str(&b.text);
+                        *first = false;
+                    }
+                    plain.push_str(&b.text);
+                }
+            }
+            _ => {
+                for c in n.children() {
+                    walk(c, title, plain, first);
+                }
+            }
+        }
+    }
+
+    for child in top_children {
+        walk(child, &mut title, &mut plain, &mut first);
+    }
+
+    let json = duragon_editor::to_saved_json_string(doc);
+    SaveDoc { title, json, plain }
+}
+
 /// One note's writes and holds. Dropped once nothing waits on it.
 #[derive(Default)]
 struct Slot {
     /// The newest words not yet written.
-    pending: Option<SaveDoc>,
+    pending: Option<PendingSave>,
     in_flight: bool,
     /// Dropping it cancels the retry.
     retry: Option<Task<()>>,
@@ -77,11 +189,21 @@ impl Saves {
     /// Queues `doc` for `note_id` (last write wins) and starts a write if none is in flight.
     /// Returns false, keeping nothing, while a hold refuses writes to the note.
     pub fn put(&mut self, note_id: String, doc: SaveDoc, cx: &mut Context<Self>) -> bool {
+        self.put_pending(note_id, PendingSave::Ready(doc), cx)
+    }
+
+    /// Queues an immutable `Node` snapshot for `note_id` so JSON and plain-text serialization runs on the
+    /// background DB worker instead of blocking the UI thread.
+    pub fn put_node(&mut self, note_id: String, doc: duragon_editor::Node, cx: &mut Context<Self>) -> bool {
+        self.put_pending(note_id, PendingSave::Node(doc), cx)
+    }
+
+    fn put_pending(&mut self, note_id: String, pending: PendingSave, cx: &mut Context<Self>) -> bool {
         let slot = self.notes.entry(note_id.clone()).or_default();
         if slot.refusing {
             return false;
         }
-        slot.pending = Some(doc);
+        slot.pending = Some(pending);
         if !slot.in_flight {
             self.kick(note_id, cx);
         }
@@ -160,10 +282,19 @@ impl Saves {
     /// straight to the database. A write queued on the background executor might not finish before the process exits.
     /// A write already out is not waited for.
     pub fn store_all_now(&mut self, last: Option<(String, SaveDoc)>, cx: &mut Context<Self>) {
-        if let Some((note_id, doc)) = last {
+        self.store_all_now_pending(last.map(|(id, doc)| (id, PendingSave::Ready(doc))), cx);
+    }
+
+    /// Like [`Self::store_all_now`], taking an unserialized `Node` snapshot for the open editor.
+    pub fn store_all_now_node(&mut self, last: Option<(String, duragon_editor::Node)>, cx: &mut Context<Self>) {
+        self.store_all_now_pending(last.map(|(id, doc)| (id, PendingSave::Node(doc))), cx);
+    }
+
+    fn store_all_now_pending(&mut self, last: Option<(String, PendingSave)>, cx: &mut Context<Self>) {
+        if let Some((note_id, pending)) = last {
             let slot = self.notes.entry(note_id).or_default();
             if !slot.refusing {
-                slot.pending = Some(doc);
+                slot.pending = Some(pending);
             }
         }
         let Some(services) = cx.try_global::<Services>() else { return };
@@ -173,7 +304,8 @@ impl Saves {
                 continue;
             }
             slot.retry = None;
-            if let Some(doc) = slot.pending.take() {
+            if let Some(pending) = slot.pending.take() {
+                let doc = pending.materialize();
                 *gate.entry(note_id.clone()).or_insert(0) += 1;
                 let _ = services.db.save_note_raw(note_id, &doc.title, &doc.json, &doc.plain);
             }
@@ -231,26 +363,27 @@ impl Saves {
     fn kick(&mut self, note_id: String, cx: &mut Context<Self>) {
         let Some(slot) = self.notes.get_mut(&note_id) else { return };
         slot.retry = None;
-        let Some(doc) = slot.pending.take() else {
+        let Some(pending) = slot.pending.take() else {
             slot.tell_flushed(true);
             self.tidy(&note_id);
             return;
         };
         slot.in_flight = true;
         let id_for_db = note_id.clone();
-        let doc_for_db = doc.clone();
+        let pending_for_db = pending.clone();
         let write_gate = self.write_gate.clone();
         let generation = write_gate.lock().unwrap_or_else(|e| e.into_inner()).get(&note_id).copied().unwrap_or(0);
         let task = Services::query(cx, move |s| {
+            let doc = pending_for_db.materialize();
             let gate = write_gate.lock().unwrap_or_else(|e| e.into_inner());
             if gate.get(&id_for_db).copied().unwrap_or(0) != generation {
                 return Ok(None);
             }
-            s.db.save_note_raw(&id_for_db, &doc_for_db.title, &doc_for_db.json, &doc_for_db.plain).map(Some)
+            s.db.save_note_raw(&id_for_db, &doc.title, &doc.json, &doc.plain).map(Some)
         });
         cx.spawn(async move |this, cx| {
             let result = task.await;
-            let _ = this.update(cx, |saves, cx| saves.landed(note_id, doc, result, cx));
+            let _ = this.update(cx, |saves, cx| saves.landed(note_id, pending, result, cx));
         })
         .detach();
     }
@@ -258,7 +391,7 @@ impl Saves {
     fn landed(
         &mut self,
         note_id: String,
-        doc: SaveDoc,
+        pending: PendingSave,
         result: Result<Option<duragon_core::model::NoteMeta>, Failure>,
         cx: &mut Context<Self>,
     ) {
@@ -275,8 +408,13 @@ impl Saves {
                 if let Some(scope) = models.session.read(cx).scope().cloned() {
                     if scope.id == note_id {
                         scope.note.update(cx, |open, cx| {
+                            let displayed_changed = open.note.meta.title != meta.title
+                                || open.note.meta.folder_id != meta.folder_id
+                                || open.note.meta.has_open_question != meta.has_open_question;
                             open.note.meta = meta;
-                            cx.notify();
+                            if displayed_changed {
+                                cx.notify();
+                            }
                         });
                     }
                 }
@@ -286,7 +424,7 @@ impl Saves {
             // Newer words came in meanwhile: they are the ones to try.
             Err(_) if slot.pending.is_some() => self.kick(note_id, cx),
             Err(_) => {
-                slot.pending = Some(doc);
+                slot.pending = Some(pending);
                 slot.tell_flushed(false);
                 let retry_id = note_id.clone();
                 slot.retry = Some(cx.spawn(async move |this, cx| {
@@ -307,6 +445,80 @@ impl Saves {
                     Models::cloned(cx).toasts.update(cx, |t, cx| t.show(SAVE_FAIL_TOAST, None, cx));
                 }
             }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use duragon_editor::{parse_doc, to_saved_json};
+    use serde_json::json;
+
+    fn reference_save_doc(doc: &duragon_editor::Node) -> SaveDoc {
+        let saved = to_saved_json(doc);
+        let blocks = duragon_core::doc::blocks(&saved);
+        let title = blocks.first().map(|b| b.text.clone()).unwrap_or_default();
+        let plain = blocks.into_iter().map(|b| b.text).collect::<Vec<_>>().join("\n");
+        let json = serde_json::to_string(&saved).unwrap_or_else(|_| "{}".into());
+        SaveDoc { title, json, plain }
+    }
+
+    #[test]
+    fn serialize_save_doc_matches_reference_byte_for_byte() {
+        let cases = [
+            json!({
+                "type": "doc",
+                "content": [{ "type": "title" }, { "type": "paragraph" }]
+            }),
+            json!({
+                "type": "doc",
+                "content": [
+                    { "type": "title", "content": [{ "type": "text", "text": "Hello" }] },
+                    { "type": "paragraph", "content": [{ "type": "text", "text": "Body" }] },
+                    { "type": "paragraph" }
+                ]
+            }),
+            json!({
+                "type": "doc",
+                "content": [
+                    { "type": "title", "content": [{ "type": "text", "text": "Title \"quoted\" 日本語" }] },
+                    { "type": "heading", "attrs": { "level": 2 }, "content": [{ "type": "text", "text": "Heading" }] },
+                    {
+                        "type": "paragraph",
+                        "content": [
+                            { "type": "text", "text": "Bold", "marks": [{ "type": "bold" }] },
+                            { "type": "hardBreak" },
+                            { "type": "noteLink", "attrs": { "id": "n1", "title": "Linked Note" } },
+                            { "type": "text", "text": " tail" }
+                        ]
+                    },
+                    {
+                        "type": "blockquote",
+                        "content": [{ "type": "paragraph", "content": [{ "type": "text", "text": "Quoted" }] }]
+                    },
+                    {
+                        "type": "orderedList",
+                        "attrs": { "start": 2, "type": null },
+                        "content": [
+                            { "type": "listItem", "content": [{ "type": "paragraph", "content": [{ "type": "text", "text": "Item 1" }] }] }
+                        ]
+                    },
+                    { "type": "codeBlock", "attrs": { "language": "rust" }, "content": [{ "type": "text", "text": "fn f() {}\n" }] },
+                    { "type": "horizontalRule" },
+                    { "type": "unknownBlock", "content": [{ "type": "paragraph", "content": [{ "type": "text", "text": "Inside opaque" }] }] },
+                    { "type": "paragraph" }
+                ]
+            }),
+        ];
+
+        for raw in cases {
+            let doc = parse_doc(&raw, "fallback").expect("parse doc");
+            let expected = reference_save_doc(&doc);
+            let actual = serialize_save_doc(&doc);
+            assert_eq!(actual.title, expected.title);
+            assert_eq!(actual.plain, expected.plain);
+            assert_eq!(actual.json, expected.json);
         }
     }
 }

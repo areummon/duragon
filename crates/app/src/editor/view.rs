@@ -15,9 +15,9 @@ use duragon_editor::clipboard::{self, Copied};
 use duragon_editor::commands::{self, Key};
 use duragon_editor::find::FindState;
 use duragon_editor::keymap::{self, EditorAction, Outcome};
-use duragon_editor::menus::{apply_note_link, apply_slash_item};
+use duragon_editor::menus::{apply_note_link, apply_slash_item, MenuKind};
 use duragon_editor::vim::{Vim, VimMode};
-use duragon_editor::{to_saved_json, BlockKey, EditorState, HeadingLevel, Mark, Node, NodeType, Pos, Selection, Transaction};
+use duragon_editor::{BlockKey, EditorState, HeadingLevel, Mark, Node, NodeType, Pos, Selection, Transaction};
 use gpui_kit::base::text::editor_host::{FlowPosition, RenderContext};
 use gpui_kit::base::text::TextViewStyle;
 use gpui_kit::base::{Scrollbar, ScrollbarMode};
@@ -30,7 +30,7 @@ use super::geometry::FrameGeometry;
 use super::layout::{estimate, gap, Ctx, ITEM_GAP, LINE_HEIGHT};
 use super::project::{heading_metrics, Container, Leaf, Projected, Projection, Style, TextRole, TITLE_SIZE};
 use crate::services::Failure;
-use crate::state::saves::{SaveDoc, SAVE_DEBOUNCE_MS};
+use crate::state::saves::SAVE_DEBOUNCE_MS;
 use crate::state::Models;
 use crate::theme::{theme, Theme};
 
@@ -118,13 +118,36 @@ impl std::hash::Hasher for KeyHasher {
 
 type KeyMap<V> = HashMap<BlockKey, V, std::hash::BuildHasherDefault<KeyHasher>>;
 
+#[derive(Clone, Copy)]
+struct BlockSpan {
+    top: f32,
+    height: f32,
+}
+
+struct CachedLayout {
+    doc: Node,
+    width_bits: u32,
+    size_bits: u32,
+    heights_gen: u64,
+    spans: Vec<BlockSpan>,
+    total: f32,
+}
+
+fn empty_reply_counts() -> &'static HashMap<String, usize> {
+    static EMPTY: std::sync::OnceLock<HashMap<String, usize>> = std::sync::OnceLock::new();
+    EMPTY.get_or_init(HashMap::new)
+}
+
 pub struct NoteEditor {
     note_id: Option<String>,
     pub(crate) state: EditorState,
     projection: Projection,
     pub(crate) geometry: Rc<RefCell<FrameGeometry>>,
     heights: KeyMap<f32>,
-    estimates: KeyMap<((u32, u32), f32)>,
+    heights_gen: u64,
+    estimates: RefCell<KeyMap<((u32, u32), f32)>>,
+    layout_cache: RefCell<Option<CachedLayout>>,
+    last_view_h: f32,
     /// Per-code-block horizontal scroll handles, keyed by leaf key.
     code_scrolls: HashMap<u64, ScrollHandle>,
     /// The blocks the last render laid out, and what the last prepaint measured for them.
@@ -222,7 +245,10 @@ impl NoteEditor {
             projection: Projection::default(),
             geometry: Rc::default(),
             heights: KeyMap::default(),
-            estimates: KeyMap::default(),
+            heights_gen: 0,
+            estimates: RefCell::new(KeyMap::default()),
+            layout_cache: RefCell::new(None),
+            last_view_h: 0.0,
             code_scrolls: HashMap::new(),
             rendered: Vec::new(),
             measured: Rc::default(),
@@ -374,46 +400,70 @@ impl NoteEditor {
         self.riddle.anchors.range(thread_id)
     }
 
-    fn cached_block_height(&self, block: &Node, width: f32, size: f32) -> f32 {
-        if let Some(&h) = self.heights.get(&block.key()) {
-            return h;
-        }
-        let key = (width.to_bits(), size.to_bits());
-        if let Some((k, e)) = self.estimates.get(&block.key()) {
-            if *k == key {
-                return *e;
+    fn ensure_layout(&self, width: f32, size: f32) -> std::cell::Ref<'_, CachedLayout> {
+        let width_bits = width.to_bits();
+        let size_bits = size.to_bits();
+        let hit = self.layout_cache.borrow().as_ref().is_some_and(|c| {
+            c.doc.ptr_eq(&self.state.doc)
+                && c.width_bits == width_bits
+                && c.size_bits == size_bits
+                && c.heights_gen == self.heights_gen
+        });
+        if !hit {
+            let blocks = self.state.doc.children();
+            let mut spans = Vec::with_capacity(blocks.len());
+            let mut estimates = self.estimates.borrow_mut();
+            let key = (width_bits, size_bits);
+            let mut y = 0.0f32;
+            let mut prev: Option<Container> = None;
+            for (i, b) in blocks.iter().enumerate() {
+                let h = match self.heights.get(&b.key()) {
+                    Some(&h) => h,
+                    None => match estimates.get(&b.key()) {
+                        Some((k, e)) if *k == key => *e,
+                        _ => {
+                            let e = estimate(b, width, size);
+                            estimates.insert(b.key(), (key, e));
+                            e
+                        }
+                    },
+                };
+                let kind = container_of(b);
+                y += match (&prev, i) {
+                    (_, 0) => super::layout::margin_top(&kind, Ctx::Top),
+                    (Some(p), _) => gap(p, &kind, Ctx::Top),
+                    _ => 0.0,
+                };
+                spans.push(BlockSpan { top: y, height: h });
+                y += h;
+                prev = Some(kind);
             }
+            *self.layout_cache.borrow_mut() = Some(CachedLayout {
+                doc: self.state.doc.clone(),
+                width_bits,
+                size_bits,
+                heights_gen: self.heights_gen,
+                spans,
+                total: y,
+            });
         }
-        estimate(block, width, size)
+        std::cell::Ref::map(self.layout_cache.borrow(), |opt| opt.as_ref().unwrap())
     }
 
     /// Top-of-block `(BlockKey, y)` in editor-local pixels for the top-level block containing `pos`,
-    /// using measured heights where available and estimates elsewhere (matching `NoteEditor::layout`).
+    /// using measured heights where available and estimates elsewhere (matching `NoteEditor::ensure_layout`).
     pub fn block_top_for_pos(&self, pos: Pos, width: f32, size: f32) -> Option<(BlockKey, f32)> {
         let blocks = self.state.doc.children();
         if blocks.is_empty() {
             return None;
         }
-        let mut y = 0.0f32;
-        let mut prev: Option<Container> = None;
-        let mut cur = 0u32;
-        for (i, block) in blocks.iter().enumerate() {
-            let c = container_of(block);
-            y += match (&prev, i) {
-                (_, 0) => super::layout::margin_top(&c, Ctx::Top),
-                (Some(p), _) => gap(p, &c, Ctx::Top),
-                _ => 0.0,
-            };
-            let end = cur + block.size();
-            if pos.get() <= end {
-                return Some((block.key(), y));
-            }
-            let h = self.cached_block_height(block, width, size);
-            y += h;
-            prev = Some(c);
-            cur = end;
+        let layout = self.ensure_layout(width, size);
+        let (idx, _) = self.state.doc.content().find_index(pos.get().saturating_sub(1));
+        if idx < blocks.len() {
+            Some((blocks[idx].key(), layout.spans[idx].top))
+        } else {
+            blocks.last().map(|b| (b.key(), layout.total))
         }
-        blocks.last().map(|b| (b.key(), y))
     }
 
     /// Estimated y in editor-local pixels for `pos` (block top plus intra-block line offset), used
@@ -423,28 +473,16 @@ impl NoteEditor {
         if blocks.is_empty() {
             return None;
         }
-        let mut y = 0.0f32;
-        let mut prev: Option<Container> = None;
-        let mut cur = 0u32;
-        for (i, block) in blocks.iter().enumerate() {
-            let c = container_of(block);
-            y += match (&prev, i) {
-                (_, 0) => super::layout::margin_top(&c, Ctx::Top),
-                (Some(p), _) => gap(p, &c, Ctx::Top),
-                _ => 0.0,
-            };
-            let end = cur + block.size();
-            let h = self.cached_block_height(block, width, size);
-            if pos.get() <= end {
-                let local = pos.get().saturating_sub(cur + 1);
-                let intra = super::layout::estimate_pos_offset(block, local, width, size).min((h - size).max(0.0));
-                return Some(y + intra);
-            }
-            y += h;
-            prev = Some(c);
-            cur = end;
+        let layout = self.ensure_layout(width, size);
+        let (idx, cur) = self.state.doc.content().find_index(pos.get().saturating_sub(1));
+        if idx < blocks.len() {
+            let BlockSpan { top: y, height: h } = layout.spans[idx];
+            let local = pos.get().saturating_sub(cur + 1);
+            let intra = super::layout::estimate_pos_offset(&blocks[idx], local, width, size).min((h - size).max(0.0));
+            Some(y + intra)
+        } else {
+            Some(layout.total)
         }
-        Some(y)
     }
 
     fn dispatch_riddle_reactions(&mut self, reactions: Vec<duragon_editor::changes::Reaction>, cx: &mut Context<Self>) {
@@ -490,15 +528,14 @@ impl NoteEditor {
                     .riddle
                     .threads
                     .as_ref()
-                    .map(|t| t.read(cx).reply_counts_by_quote())
-                    .unwrap_or_default();
+                    .map(|t| t.read(cx).reply_counts_by_quote());
                 let reactions = editor.riddle.changes.settle(
                     &editor.state,
                     &mind,
                     reading,
                     just_my_words,
                     &open_blocks,
-                    &reply_counts,
+                    reply_counts.as_deref().unwrap_or_else(|| empty_reply_counts()),
                 );
                 editor.dispatch_riddle_reactions(reactions, cx);
             });
@@ -600,7 +637,33 @@ impl NoteEditor {
     }
 
     pub fn set_scroll_y(&mut self, y: f32, cx: &mut Context<Self>) {
-        self.scroll_y = y.max(0.0);
+        let next = y.max(0.0);
+        if (self.scroll_y - next).abs() < 0.01 {
+            return;
+        }
+        if self.embedded
+            && !self.render_all
+            && self.scroll_find.get().is_none()
+            && self.measured.borrow().is_empty()
+            && self.last_view_h > 0.0
+        {
+            if let Some(cache) = self.layout_cache.borrow().as_ref() {
+                if cache.doc.ptr_eq(&self.state.doc) && cache.heights_gen == self.heights_gen {
+                    let (lo, hi) = (next - OVERSCAN, next + self.last_view_h + OVERSCAN);
+                    let first = cache.spans.partition_point(|s| s.top + s.height < lo);
+                    let end = first + cache.spans[first..].partition_point(|s| s.top <= hi);
+                    let stats = self.stats.borrow();
+                    if stats.blocks == cache.spans.len()
+                        && stats.rendered.first == first
+                        && stats.rendered.end == end
+                    {
+                        self.scroll_y = next;
+                        return;
+                    }
+                }
+            }
+        }
+        self.scroll_y = next;
         cx.notify();
     }
 
@@ -643,9 +706,13 @@ impl NoteEditor {
                     .riddle
                     .threads
                     .as_ref()
-                    .map(|t| t.read(cx).reply_counts_by_quote())
-                    .unwrap_or_default();
-                let reactions = self.riddle.changes.on_edit(&self.state, &mind, just_my_words, &reply_counts);
+                    .map(|t| t.read(cx).reply_counts_by_quote());
+                let reactions = self.riddle.changes.on_edit(
+                    &self.state,
+                    &mind,
+                    just_my_words,
+                    reply_counts.as_deref().unwrap_or_else(|| empty_reply_counts()),
+                );
                 self.dispatch_riddle_reactions(reactions, cx);
                 self.schedule_riddle_settle(cx);
                 cx.emit(EditorEvent::Typed);
@@ -670,15 +737,6 @@ impl NoteEditor {
         self.goal_x = saved_goal;
     }
 
-    fn build_save_doc(&self) -> SaveDoc {
-        let saved = to_saved_json(&self.state.doc);
-        let blocks = duragon_core::doc::blocks(&saved);
-        let title = blocks.first().map(|b| b.text.clone()).unwrap_or_default();
-        let plain = blocks.into_iter().map(|b| b.text).collect::<Vec<_>>().join("\n");
-        let json = serde_json::to_string(&saved).unwrap_or_else(|_| "{}".into());
-        SaveDoc { title, json, plain }
-    }
-
     fn schedule_save(&mut self, cx: &mut Context<Self>) {
         if self.note_id.is_none() || cx.try_global::<Models>().is_none() {
             return;
@@ -700,8 +758,8 @@ impl NoteEditor {
         if cx.try_global::<Models>().is_none() {
             return;
         }
-        let doc = self.build_save_doc();
-        if Models::cloned(cx).saves.update(cx, |saves, cx| saves.put(note_id, doc, cx)) {
+        let doc = self.state.doc.clone();
+        if Models::cloned(cx).saves.update(cx, |saves, cx| saves.put_node(note_id, doc, cx)) {
             self.dirty = false;
         } else {
             // A hold on the note refused the words: they stay dirty and are offered again.
@@ -723,12 +781,12 @@ impl NoteEditor {
     pub fn flush_sync(&mut self, cx: &mut Context<Self>) {
         self.save_debounce = None;
         let last = match self.note_id.clone() {
-            Some(note_id) if self.dirty => Some((note_id, self.build_save_doc())),
+            Some(note_id) if self.dirty => Some((note_id, self.state.doc.clone())),
             _ => None,
         };
         self.dirty = false;
         if cx.try_global::<Models>().is_some() {
-            Models::cloned(cx).saves.update(cx, |saves, cx| saves.store_all_now(last, cx));
+            Models::cloned(cx).saves.update(cx, |saves, cx| saves.store_all_now_node(last, cx));
         }
     }
 
@@ -911,7 +969,7 @@ impl NoteEditor {
                 if doc.child_count() == 2 && index == 1 {
                     return Some(("Just start writing.".to_string(), 1.0));
                 }
-                let origin: u32 = doc.children()[..index].iter().map(Node::size).sum();
+                let origin: u32 = doc.content().offset_of(index);
                 let anchor = self.state.selection.anchor().get();
                 let has_anchor = anchor >= origin && anchor <= origin + block.size();
                 if has_anchor {
@@ -1045,16 +1103,22 @@ impl NoteEditor {
         let Some(mode) = self.dragging else {
             if !super::riddle::is_just_my_words(cx) {
                 if let Some(threads) = self.riddle.threads.clone() {
-                    let hit = self
-                        .geometry
-                        .borrow()
-                        .pos_at(e.position)
-                        .and_then(|pos| self.question_anchor_at(pos, &threads, cx));
-                    threads.update(cx, |th, cx| {
-                        if th.hover != hit {
-                            th.set_hover(hit, cx);
-                        }
-                    });
+                    let check_hover = {
+                        let th = threads.read(cx);
+                        th.hover.is_some() || th.has_open_question_thread()
+                    };
+                    if check_hover {
+                        let hit = self
+                            .geometry
+                            .borrow()
+                            .pos_at(e.position)
+                            .and_then(|pos| self.question_anchor_at(pos, &threads, cx));
+                        threads.update(cx, |th, cx| {
+                            if th.hover != hit {
+                                th.set_hover(hit, cx);
+                            }
+                        });
+                    }
                 }
             }
             return;
@@ -1086,53 +1150,11 @@ impl NoteEditor {
         self.set_selection(sel, false, cx);
     }
 
-    /// The pixel offset of the top of block `i` from the top of the note, and the total, from remembered heights.
-    fn layout(&mut self, width: f32, size: f32) -> (Vec<f32>, Vec<f32>, f32) {
-        let blocks = self.state.doc.children();
-        let mut tops = Vec::with_capacity(blocks.len());
-        let mut heights = Vec::with_capacity(blocks.len());
-        let mut y = 0.0;
-        let mut prev: Option<Container> = None;
-        for (i, b) in blocks.iter().enumerate() {
-            let h = match self.heights.get(&b.key()) {
-                Some(h) => *h,
-                None => {
-                    let key = (width.to_bits(), size.to_bits());
-                    match self.estimates.get(&b.key()) {
-                        Some((k, e)) if *k == key => *e,
-                        _ => {
-                            let e = estimate(b, width, size);
-                            self.estimates.insert(b.key(), (key, e));
-                            e
-                        }
-                    }
-                }
-            };
-            let kind = container_of(b);
-            y += match (&prev, i) {
-                (_, 0) => super::layout::margin_top(&kind, Ctx::Top),
-                (Some(p), _) => gap(p, &kind, Ctx::Top),
-                _ => 0.0,
-            };
-            tops.push(y);
-            heights.push(h);
-            y += h;
-            prev = Some(kind);
-        }
-        (tops, heights, y)
-    }
-
     // --- E5 editor surfaces ---
 
     fn block_index_at(&self, pos: Pos) -> usize {
-        let mut start = 0;
-        for (i, b) in self.state.doc.children().iter().enumerate() {
-            start += b.size();
-            if pos.get() < start {
-                return i;
-            }
-        }
-        self.state.doc.children().len().saturating_sub(1)
+        let (idx, _) = self.state.doc.content().find_index(pos.get());
+        idx.min(self.state.doc.child_count().saturating_sub(1))
     }
 
     pub fn find_state(&self) -> &FindState {
@@ -1200,9 +1222,10 @@ impl NoteEditor {
     }
 
     pub fn sync_inline_menu(&mut self, cx: &App) {
-        let notes = super::menus::library_candidates(cx);
         let allow_menus = !self.vim_blocks_text_input(cx);
-        self.inline_menu.sync(&self.state, allow_menus, self.note_id.as_deref(), &notes);
+        self.inline_menu.sync(&self.state, allow_menus, self.note_id.as_deref(), || {
+            super::menus::library_candidates(cx)
+        });
     }
 
     pub fn set_inline_menu_index(&mut self, idx: usize, cx: &mut Context<Self>) {
@@ -1237,7 +1260,11 @@ impl NoteEditor {
 
     fn handle_inline_menu_nav(&mut self, delta: i32, cx: &mut Context<Self>) -> bool {
         let Some(m) = self.inline_menu.active.clone() else { return false };
-        let notes = super::menus::library_candidates(cx);
+        let notes = if m.kind == MenuKind::NoteLink {
+            super::menus::library_candidates(cx)
+        } else {
+            Vec::new()
+        };
         let count = super::menus::display_items(&m, self.note_id.as_deref(), &notes).len();
         if count == 0 {
             return false;
@@ -1249,7 +1276,11 @@ impl NoteEditor {
 
     fn handle_inline_menu_accept(&mut self, cx: &mut Context<Self>) -> bool {
         let Some(m) = self.inline_menu.active.clone() else { return false };
-        let notes = super::menus::library_candidates(cx);
+        let notes = if m.kind == MenuKind::NoteLink {
+            super::menus::library_candidates(cx)
+        } else {
+            Vec::new()
+        };
         let items = super::menus::display_items(&m, self.note_id.as_deref(), &notes);
         let Some(item) = items.get(self.inline_menu.index).or_else(|| items.first()) else {
             return false;
@@ -1339,20 +1370,23 @@ impl NoteEditor {
     /// The target of the note link drawn under `at`, if any.
     fn note_link_at(&self, at: Point<Pixels>) -> Option<String> {
         let geometry = self.geometry.borrow();
-        let mut hit = None;
-        let mut origin = 0;
-        for block in self.state.doc.children() {
-            for_each_note_link(block, Pos::new(origin), &mut |range, id| {
-                if hit.is_none() && geometry.line_rects(range).iter().any(|r| r.contains(&at)) {
-                    hit = Some(id.to_string());
+        let pos = geometry.pos_at(at)?;
+        let candidates = if pos.get() > 0 {
+            [Some(pos), Some(Pos::new(pos.get() - 1))]
+        } else {
+            [Some(pos), None]
+        };
+        for cand in candidates.into_iter().flatten() {
+            if let Some(node) = self.state.doc.node_at(cand) {
+                if let NodeType::NoteLink { id, .. } = node.ty() {
+                    let range = cand..Pos::new(cand.get() + node.size());
+                    if geometry.line_rects(range).iter().any(|r| r.contains(&at)) {
+                        return Some(id.to_string());
+                    }
                 }
-            });
-            if hit.is_some() {
-                break;
             }
-            origin += block.size();
         }
-        hit
+        None
     }
 
     fn on_mouse_up(&mut self, e: &MouseUpEvent, _: &mut Window, cx: &mut Context<Self>) {
@@ -1798,6 +1832,7 @@ impl Draw<'_, '_> {
 
 impl Render for NoteEditor {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        #[cfg(any(test, feature = "test-support"))]
         let started = Instant::now();
         let t = theme(cx);
         let focused = self.focus.is_focused(window);
@@ -1808,31 +1843,42 @@ impl Render for NoteEditor {
         let vp = self.viewport.get().unwrap_or_else(|| window.viewport_size());
         let width = f32::from(vp.width);
         let view_h = if self.embedded { f32::from(window.viewport_size().height) } else { f32::from(vp.height) };
+        self.last_view_h = view_h;
 
         // Heights the last prepaint measured replace estimates. Anchor scroll to the first visible
         // block so measuring a block above the viewport never shifts what is on screen (V7).
         let batch: Vec<(BlockKey, f32)> = self.measured.borrow_mut().drain(..).collect();
-        let (tops, hs, total) = if batch.is_empty() {
-            self.layout(width, size)
-        } else {
+        if !batch.is_empty() {
             let anchor = if self.scroll_y > 0.0 {
-                let (old_tops, old_hs, _) = self.layout(width, size);
-                (0..old_tops.len())
-                    .find(|&i| old_tops[i] >= self.scroll_y)
-                    .or_else(|| (0..old_tops.len()).find(|&i| old_tops[i] + old_hs[i] > self.scroll_y))
-                    .map(|i| (i, old_tops[i]))
+                let layout = self.ensure_layout(width, size);
+                let spans = &layout.spans;
+                let idx = spans.partition_point(|s| s.top < self.scroll_y);
+                if idx < spans.len() {
+                    Some((idx, spans[idx].top))
+                } else {
+                    let idx2 = spans.partition_point(|s| s.top + s.height <= self.scroll_y);
+                    (idx2 < spans.len()).then(|| (idx2, spans[idx2].top))
+                }
             } else {
                 None
             };
             let mut moved = false;
+            let mut changed = false;
             for (k, h) in batch {
-                if self.heights.insert(k, h).is_none_or(|old| (old - h).abs() > 0.5) {
+                let prev = self.heights.insert(k, h);
+                if prev != Some(h) {
+                    changed = true;
+                }
+                if prev.is_none_or(|old| (old - h).abs() > 0.5) {
                     moved = true;
                 }
             }
-            let (tops, hs, total) = self.layout(width, size);
+            if changed {
+                self.heights_gen += 1;
+            }
             if let Some((i, old_top)) = anchor {
-                let delta = tops[i] - old_top;
+                let new_top = self.ensure_layout(width, size).spans[i].top;
+                let delta = new_top - old_top;
                 if delta.abs() > 0.01 {
                     self.scroll_y = (self.scroll_y + delta).max(0.0);
                     if self.embedded {
@@ -1843,33 +1889,57 @@ impl Render for NoteEditor {
             if moved {
                 cx.notify();
             }
-            (tops, hs, total)
-        };
-        if self.embedded {
-            self.scroll_y = self.scroll_y.max(0.0);
-        } else {
-            let max_scroll = (total + self.pad_bottom_vh * view_h - view_h).max(0.0);
-            self.scroll_y = self.scroll_y.clamp(0.0, max_scroll);
         }
-        let (lo, hi) = (self.scroll_y - OVERSCAN, self.scroll_y + view_h + OVERSCAN);
-        let n = tops.len();
-        let first = (0..n).find(|&i| tops[i] + hs[i] >= lo).unwrap_or(n);
-        let end = (first..n).find(|&i| tops[i] > hi).unwrap_or(n);
-        let (first, end) = if self.render_all { (0, n) } else { (first, end) };
-        let mut find_target_unrendered = false;
-        if let Some(target) = self.scroll_find.get() {
-            let block = self.block_index_at(target);
-            if !(first..end).contains(&block) {
-                find_target_unrendered = true;
-                // Not laid out yet: aim at the block from remembered heights, and the scroll lands near enough for it to render.
-                let top = tops[block] - self.scroll_y;
-                self.caret_bounds.set(Some(Bounds::new(point(px(0.), px(top)), gpui_kit::size(px(1.), px(hs[block].min(24.))))));
+
+        let (n, total, scroll_y, first, end, first_top, vis_gaps, find_target_unrendered) = {
+            let layout = self.ensure_layout(width, size);
+            let spans = &layout.spans;
+            let n = spans.len();
+            let total = layout.total;
+            let scroll_y = if self.embedded {
+                self.scroll_y.max(0.0)
+            } else {
+                let max_scroll = (total + self.pad_bottom_vh * view_h - view_h).max(0.0);
+                self.scroll_y.clamp(0.0, max_scroll)
+            };
+            let (lo, hi) = (scroll_y - OVERSCAN, scroll_y + view_h + OVERSCAN);
+            let (first, end) = if self.render_all {
+                (0, n)
+            } else {
+                let first = spans.partition_point(|s| s.top + s.height < lo);
+                let end = first + spans[first..].partition_point(|s| s.top <= hi);
+                (first, end)
+            };
+            let mut find_target_unrendered = false;
+            if let Some(target) = self.scroll_find.get() {
+                let block = self.block_index_at(target);
+                if !(first..end).contains(&block) && block < n {
+                    find_target_unrendered = true;
+                    // Not laid out yet: aim at the block from remembered heights, and the scroll lands near enough for it to render.
+                    let BlockSpan { top: btop, height: bh } = spans[block];
+                    let top = btop - scroll_y;
+                    self.caret_bounds.set(Some(Bounds::new(point(px(0.), px(top)), gpui_kit::size(px(1.), px(bh.min(24.))))));
+                }
             }
-        }
+            let first_top = spans.get(first).map_or(0.0, |s| s.top);
+            let mut vis_gaps = Vec::with_capacity(end.saturating_sub(first));
+            for k in 0..end.saturating_sub(first) {
+                let i = first + k;
+                let top_gap = if k == 0 {
+                    0.0
+                } else {
+                    let prev = spans[i - 1];
+                    spans[i].top - (prev.top + prev.height)
+                };
+                vis_gaps.push(top_gap);
+            }
+            (n, total, scroll_y, first, end, first_top, vis_gaps, find_target_unrendered)
+        };
+        self.scroll_y = scroll_y;
 
         let blocks: Vec<Node> = self.state.doc.children()[first..end].to_vec();
         let mut origins = Vec::with_capacity(blocks.len());
-        let mut pos: u32 = self.state.doc.children()[..first].iter().map(Node::size).sum();
+        let mut pos: u32 = self.state.doc.content().offset_of(first);
         for b in &blocks {
             origins.push(Pos::new(pos));
             pos += b.size();
@@ -1891,7 +1961,10 @@ impl Render for NoteEditor {
         } else {
             self.widgets.clear();
         }
-        self.riddle.last_widgets = decos.widgets.iter().map(|w| w.key.snap_name()).collect();
+        #[cfg(any(test, feature = "test-support", feature = "driver"))]
+        {
+            self.riddle.last_widgets = decos.widgets.iter().map(|w| w.key.snap_name()).collect();
+        }
 
         let mut after_block_widgets: HashMap<usize, Vec<AnyView>> = HashMap::new();
         let mut inline_widgets: Vec<(Pos, AnyView)> = Vec::new();
@@ -1950,7 +2023,7 @@ impl Render for NoteEditor {
         let mut items: Vec<AnyElement> = Vec::with_capacity(blocks.len());
         for (k, (b, p)) in blocks.iter().zip(&projected).enumerate() {
             let i = first + k;
-            let top_gap = if k == 0 { 0.0 } else { tops[i] - (tops[i - 1] + hs[i - 1]) };
+            let top_gap = vis_gaps[k];
             for l in &p.leaves {
                 for a in &l.math_atoms {
                     self.math_atoms_frame.push((
@@ -1995,12 +2068,16 @@ impl Render for NoteEditor {
         let limit = 2 * self.state.doc.children().len() + 64;
         if self.projection.len() + self.code_scrolls.len() > limit
             || self.heights.len() > limit
-            || self.estimates.len() > limit
+            || self.estimates.borrow().len() > limit
         {
             let live: std::collections::HashSet<BlockKey> = self.state.doc.children().iter().map(Node::key).collect();
             self.projection.retain(|k| live.contains(&k));
+            let before_h = self.heights.len();
             self.heights.retain(|k, _| live.contains(k));
-            self.estimates.retain(|k, _| live.contains(k));
+            if self.heights.len() != before_h {
+                self.heights_gen += 1;
+            }
+            self.estimates.borrow_mut().retain(|k, _| live.contains(k));
             let mut code_keys = Vec::new();
             collect_code_keys(&self.state.doc, &mut code_keys);
             let live_code: std::collections::HashSet<u64> = code_keys.into_iter().collect();
@@ -2067,9 +2144,9 @@ impl Render for NoteEditor {
         let measured = self.measured.clone();
         let geometry = self.geometry.clone();
         let offset = if self.embedded {
-            tops.get(first).copied().unwrap_or(0.0)
+            first_top
         } else {
-            tops.get(first).copied().unwrap_or(0.0) - self.scroll_y
+            first_top - self.scroll_y
         };
         let mut flow = div().w_full().flex().flex_col();
         // In embedded mode `offset >= 0` is applied as top padding so `flow` has zero outer margin
@@ -2094,9 +2171,6 @@ impl Render for NoteEditor {
         for &(from, to, _) in &self.math_atoms_frame {
             hand_ranges.push(from..to);
         }
-        for d in &dotted_underlines {
-            hand_ranges.push(d.range.clone());
-        }
 
         let mut el = EditorElement::new(flow.into_any_element(), leaf_infos, self.geometry.clone()).with_decorations(decorations);
         el.flow_offset_y = flow_offset_y;
@@ -2119,14 +2193,17 @@ impl Render for NoteEditor {
             let target = self.scroll_find.get().unwrap_or_else(|| sel.head(&self.state.doc));
             el.caret_bounds_out = Some((target, self.caret_bounds.clone()));
         }
-        let stats = self.stats.clone();
-        el.frame_done = Some(Rc::new(move || {
-            let mut s = stats.borrow_mut();
-            s.frames.push(started.elapsed());
-            if s.frames.len() > 4000 {
-                s.frames.drain(..2000);
-            }
-        }));
+        #[cfg(any(test, feature = "test-support"))]
+        {
+            let stats = self.stats.clone();
+            el.frame_done = Some(Rc::new(move || {
+                let mut s = stats.borrow_mut();
+                s.frames.push(started.elapsed());
+                if s.frames.len() > 4000 {
+                    s.frames.drain(..2000);
+                }
+            }));
+        }
 
         let editor_cursor = if self.vim_block_caret(cx) { crate::cursors::default() } else { crate::cursors::text() };
         let viewport = self.viewport.clone();

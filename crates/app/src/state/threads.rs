@@ -76,6 +76,9 @@ pub struct Threads {
     pub hover: Option<String>,
     pub quiet: Vec<QuietEntry>,
     seq: u64,
+    anchor_requests_cache: Arc<Vec<AnchorRequest>>,
+    reply_counts_cache: Arc<HashMap<String, usize>>,
+    has_open_question_kind: bool,
 }
 
 impl Threads {
@@ -104,6 +107,7 @@ impl Threads {
                             threads.list.push(t);
                         }
                     }
+                    threads.rebuild_caches();
                     threads.refresh_open_flag(cx);
                     cx.emit(ThreadsEvent::Changed);
                     cx.notify();
@@ -124,7 +128,42 @@ impl Threads {
             hover: None,
             quiet: Vec::new(),
             seq: 0,
+            anchor_requests_cache: Arc::new(Vec::new()),
+            reply_counts_cache: Arc::new(HashMap::new()),
+            has_open_question_kind: false,
         }
+    }
+
+    fn rebuild_caches(&mut self) {
+        let mut anchors = Vec::new();
+        let mut counts: HashMap<String, usize> = HashMap::new();
+        let mut has_open_q = false;
+        for t in &self.list {
+            if t.kind == ThreadKind::Reply {
+                *counts.entry(t.quote.clone()).or_insert(0) += 1;
+            }
+            if t.status == ThreadStatus::Open {
+                if t.kind == ThreadKind::Question {
+                    has_open_q = true;
+                }
+                anchors.push(AnchorRequest {
+                    thread: Arc::from(t.id.as_str()),
+                    quote: Arc::from(t.quote.as_str()),
+                    kind: match t.kind {
+                        ThreadKind::Question => AnchorKind::Question,
+                        ThreadKind::Reply => AnchorKind::Reply,
+                    },
+                    status: AnchorStatus::Open,
+                });
+            }
+        }
+        self.anchor_requests_cache = Arc::new(anchors);
+        self.reply_counts_cache = Arc::new(counts);
+        self.has_open_question_kind = has_open_q;
+    }
+
+    pub fn has_open_question_thread(&self) -> bool {
+        self.has_open_question_kind
     }
 
     pub fn note_id(&self) -> &str {
@@ -147,24 +186,8 @@ impl Threads {
         self.list.iter().any(|t| t.status == ThreadStatus::Open)
     }
 
-    pub fn anchor_requests(&self) -> Vec<AnchorRequest> {
-        self.list
-            .iter()
-            .filter(|t| t.status == ThreadStatus::Open)
-            .map(|t| AnchorRequest {
-                thread: Arc::from(t.id.as_str()),
-                quote: Arc::from(t.quote.as_str()),
-                kind: match t.kind {
-                    ThreadKind::Question => AnchorKind::Question,
-                    ThreadKind::Reply => AnchorKind::Reply,
-                },
-                status: match t.status {
-                    ThreadStatus::Open => AnchorStatus::Open,
-                    ThreadStatus::Resolved => AnchorStatus::Resolved,
-                    ThreadStatus::Dismissed => AnchorStatus::Dismissed,
-                },
-            })
-            .collect()
+    pub fn anchor_requests(&self) -> Arc<Vec<AnchorRequest>> {
+        Arc::clone(&self.anchor_requests_cache)
     }
 
     pub fn fresh_anchor_ids(&self, cx: &App) -> Vec<Arc<str>> {
@@ -281,6 +304,7 @@ impl Threads {
             }
             self.list.push(thread);
         }
+        self.rebuild_caches();
         self.refresh_open_flag(cx);
         cx.emit(ThreadsEvent::Changed);
         cx.notify();
@@ -314,14 +338,8 @@ impl Threads {
         cx.background_executor().now().saturating_duration_since(win.started) < win.duration
     }
 
-    pub fn reply_counts_by_quote(&self) -> HashMap<String, usize> {
-        let mut counts = HashMap::new();
-        for t in &self.list {
-            if t.kind == ThreadKind::Reply {
-                *counts.entry(t.quote.clone()).or_insert(0) += 1;
-            }
-        }
-        counts
+    pub fn reply_counts_by_quote(&self) -> Arc<HashMap<String, usize>> {
+        Arc::clone(&self.reply_counts_cache)
     }
 
     pub fn open_thread(&mut self, id: Option<String>, cx: &mut Context<Self>) {
@@ -364,6 +382,7 @@ impl Threads {
             self.open = None;
         }
         Self::drop_layers(cx, |l| is_layer_of(l, Some(&id)));
+        self.rebuild_caches();
         self.refresh_open_flag(cx);
         cx.emit(ThreadsEvent::Changed);
         cx.notify();
@@ -391,6 +410,7 @@ impl Threads {
             self.open = None;
         }
         Self::drop_layers(cx, |l| is_layer_of(l, Some(&id)));
+        self.rebuild_caches();
         cx.emit(ThreadsEvent::Changed);
         cx.notify();
 
@@ -520,6 +540,7 @@ impl Threads {
                     self.list.push(thread);
                 }
                 self.drop_thinking(|t| ASKING_TASKS.contains(&t.task));
+                self.rebuild_caches();
                 self.refresh_open_flag(cx);
                 cx.emit(ThreadsEvent::Arrived(thread_id));
                 for (message_id, text) in new_riddled {

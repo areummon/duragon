@@ -39,6 +39,19 @@ impl Library {
 
     /// Inserts or updates a note's metadata and keeps `notes` sorted newest first.
     pub fn upsert(&mut self, meta: NoteMeta, cx: &mut Context<Self>) {
+        if let Some(first) = self.notes.first().filter(|n| n.id == meta.id) {
+            let stays_first = self.notes.get(1).is_none_or(|second| meta.updated_at >= second.updated_at);
+            if stays_first {
+                let displayed_same = first.title == meta.title
+                    && first.folder_id == meta.folder_id
+                    && first.has_open_question == meta.has_open_question;
+                self.notes[0] = meta;
+                if !displayed_same {
+                    cx.notify();
+                }
+                return;
+            }
+        }
         self.notes.retain(|n| n.id != meta.id);
         self.notes.push(meta);
         sort_notes(&mut self.notes);

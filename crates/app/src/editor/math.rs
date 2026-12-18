@@ -4,7 +4,9 @@
 //! glyph outlines), rasterizes with `resvg` at 2x scale, and recolors black ink to the active
 //! theme's `ink` or `graphite` color in BGRA `RenderImage` format. Invalid LaTeX returns `Err`
 //! without panicking so the editor can show red source text.
+use std::borrow::Borrow;
 use std::collections::{BTreeMap, HashMap};
+use std::hash::{Hash, Hasher};
 use std::sync::{Arc, LazyLock, Mutex};
 
 use gpui_kit::base::text::{InlineElement, InlineRenderContext, MarkdownExtensions, MarkdownNode, MarkdownPlugin};
@@ -22,7 +24,6 @@ const RASTER_SCALE: f32 = 2.0;
 /// Maximum cached rendered formulas before eviction.
 const MAX_CACHE_ENTRIES: usize = 512;
 
-/// Heap the cached rasters and SVGs may hold before the least recently used are evicted.
 const MAX_CACHE_BYTES: usize = 32 << 20;
 
 /// Default SVG padding in logical pixels.
@@ -43,10 +44,9 @@ pub struct SymbolBox {
     pub height: f32,
 }
 
-/// Rendered math SVG + rasterized GPUI `RenderImage` + layout metrics.
+/// Rasterized GPUI `RenderImage` + layout metrics for a LaTeX formula.
 #[derive(Clone)]
 pub struct RenderedMath {
-    pub svg: String,
     pub image: Arc<RenderImage>,
     /// Logical width in pixels.
     pub width: f32,
@@ -79,11 +79,18 @@ pub struct MathSvg {
     pub symbol_boxes: Vec<SymbolBox>,
 }
 
-/// Parses and lays out `tex` with RaTeX, returning the embedded-glyph SVG, logical dimensions,
-/// baseline ascent/depth, and any `\color` symbol bounding boxes.
-pub fn render_math_svg(tex: &str, display: bool, font_size: f32) -> Result<MathSvg, String> {
+struct LaidOutMath {
+    svg: String,
+    width: f32,
+    height: f32,
+    ascent: f32,
+    depth: f32,
+    has_markers: bool,
+}
+
+fn layout_math_svg(tex: &str, display: bool, font_size: f32) -> Result<LaidOutMath, String> {
     let tex_owned = tex.to_string();
-    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || -> Result<MathSvg, String> {
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || -> Result<LaidOutMath, String> {
         let nodes = parse(&tex_owned).map_err(|e| format!("{e:?}"))?;
         let style = if display { MathStyle::Display } else { MathStyle::Text };
         let lbox = layout(&nodes, &LayoutOptions::default().with_style(style));
@@ -99,13 +106,33 @@ pub fn render_math_svg(tex: &str, display: bool, font_size: f32) -> Result<MathS
         let ascent = (dl.height as f32) * font_size + SVG_PADDING;
         let depth = (dl.depth as f32) * font_size + SVG_PADDING;
         let height = (ascent + depth).max(1.0);
-        let symbol_boxes = if dl.items.iter().any(|it| marker_tag(item_color(it)).is_some()) { locate_symbol_boxes(&svg)? } else { Vec::new() };
-        Ok(MathSvg { svg, width: width.max(1.0), height, ascent, depth, symbol_boxes })
+        let has_markers = dl.items.iter().any(|it| marker_tag(item_color(it)).is_some());
+        Ok(LaidOutMath { svg, width: width.max(1.0), height, ascent, depth, has_markers })
     }));
     match result {
         Ok(inner) => inner,
         Err(_) => Err("LaTeX layout panicked".to_string()),
     }
+}
+
+/// Parses and lays out `tex` with RaTeX, returning the embedded-glyph SVG, logical dimensions,
+/// baseline ascent/depth, and any `\color` symbol bounding boxes.
+pub fn render_math_svg(tex: &str, display: bool, font_size: f32) -> Result<MathSvg, String> {
+    let laid = layout_math_svg(tex, display, font_size)?;
+    let symbol_boxes = if laid.has_markers {
+        let tree = resvg::usvg::Tree::from_str(&laid.svg, &resvg::usvg::Options::default()).map_err(|e| e.to_string())?;
+        locate_symbol_boxes_from_tree(&tree)?
+    } else {
+        Vec::new()
+    };
+    Ok(MathSvg {
+        svg: laid.svg,
+        width: laid.width,
+        height: laid.height,
+        ascent: laid.ascent,
+        depth: laid.depth,
+        symbol_boxes,
+    })
 }
 
 /// Red channel of a marker colour `#fe00XX`: `XX` tags a symbol group so its ink can be found in the raster.
@@ -125,14 +152,11 @@ fn item_color(it: &DisplayItem) -> &ratex_types::color::Color {
     }
 }
 
-/// Ink bounding box of every marker-coloured group, measured on the raster of `svg` so each box sits on the pixels
-/// that are painted, in the logical pixels the image is drawn in.
-fn locate_symbol_boxes(svg: &str) -> Result<Vec<SymbolBox>, String> {
-    let tree = resvg::usvg::Tree::from_str(svg, &resvg::usvg::Options::default()).map_err(|e| e.to_string())?;
+fn locate_symbol_boxes_from_tree(tree: &resvg::usvg::Tree) -> Result<Vec<SymbolBox>, String> {
     let sz = tree.size();
     let (pw, ph) = ((sz.width() * INK_SCALE).ceil().max(1.0) as u32, (sz.height() * INK_SCALE).ceil().max(1.0) as u32);
     let mut pm = resvg::tiny_skia::Pixmap::new(pw, ph).ok_or_else(|| "pixmap allocation failed".to_string())?;
-    resvg::render(&tree, resvg::tiny_skia::Transform::from_scale(INK_SCALE, INK_SCALE), &mut pm.as_mut());
+    resvg::render(tree, resvg::tiny_skia::Transform::from_scale(INK_SCALE, INK_SCALE), &mut pm.as_mut());
     let mut ink: BTreeMap<u8, (u32, u32, u32, u32)> = BTreeMap::new();
     for (i, px) in pm.data().as_chunks::<4>().0.iter().enumerate() {
         if px[3] != 255 || px[0] != MARKER_RED || px[1] != 0 || px[2] == 0 {
@@ -154,17 +178,14 @@ fn locate_symbol_boxes(svg: &str) -> Result<Vec<SymbolBox>, String> {
         .collect())
 }
 
-/// Rasterizes an embedded-glyph SVG into a BGRA `RenderImage`, recoloring black ink pixels to `ink`.
-fn rasterize_svg(svg: &str, ink: Rgba) -> Result<(Arc<RenderImage>, f32, f32), String> {
-    let opt = resvg::usvg::Options::default();
-    let tree = resvg::usvg::Tree::from_str(svg, &opt).map_err(|e| e.to_string())?;
+fn rasterize_tree(tree: &resvg::usvg::Tree, ink: Rgba) -> Result<(Arc<RenderImage>, f32, f32), String> {
     let sz = tree.size();
     let logical_w = sz.width().max(1.0);
     let logical_h = sz.height().max(1.0);
     let pw = (logical_w * RASTER_SCALE).ceil().max(1.0) as u32;
     let ph = (logical_h * RASTER_SCALE).ceil().max(1.0) as u32;
     let mut pm = resvg::tiny_skia::Pixmap::new(pw, ph).ok_or_else(|| "pixmap allocation failed".to_string())?;
-    resvg::render(&tree, resvg::tiny_skia::Transform::from_scale(RASTER_SCALE, RASTER_SCALE), &mut pm.as_mut());
+    resvg::render(tree, resvg::tiny_skia::Transform::from_scale(RASTER_SCALE, RASTER_SCALE), &mut pm.as_mut());
 
     let tr = (ink.r * 255.0).round().clamp(0.0, 255.0) as u8;
     let tg = (ink.g * 255.0).round().clamp(0.0, 255.0) as u8;
@@ -201,12 +222,90 @@ fn rasterize_svg(svg: &str, ink: Rgba) -> Result<(Arc<RenderImage>, f32, f32), S
     Ok((render_img, logical_w, logical_h))
 }
 
-#[derive(Clone, PartialEq, Eq, Hash)]
+fn render_math_uncached(tex: &str, display: bool, font_size: f32, ink: Rgba) -> Result<Arc<RenderedMath>, String> {
+    let laid = layout_math_svg(tex, display, font_size)?;
+    let tree = resvg::usvg::Tree::from_str(&laid.svg, &resvg::usvg::Options::default()).map_err(|e| e.to_string())?;
+    let symbol_boxes = if laid.has_markers { locate_symbol_boxes_from_tree(&tree)? } else { Vec::new() };
+    let (image, width, height) = rasterize_tree(&tree, ink)?;
+    Ok(Arc::new(RenderedMath {
+        image,
+        width,
+        height,
+        ascent: laid.ascent.min(height),
+        depth: laid.depth,
+        symbol_boxes,
+    }))
+}
+
+trait CacheKeyRef {
+    fn parts(&self) -> (&str, bool, u32, [u8; 4]);
+}
+
+impl PartialEq for dyn CacheKeyRef + '_ {
+    fn eq(&self, other: &Self) -> bool {
+        self.parts() == other.parts()
+    }
+}
+
+impl Eq for dyn CacheKeyRef + '_ {}
+
+impl Hash for dyn CacheKeyRef + '_ {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        self.parts().hash(state);
+    }
+}
+
+#[derive(Clone)]
 struct CacheKey {
-    tex: String,
+    tex: Arc<str>,
     display: bool,
     font_size_bits: u32,
     ink_rgba: [u8; 4],
+}
+
+struct LookupKey<'a> {
+    tex: &'a str,
+    display: bool,
+    font_size_bits: u32,
+    ink_rgba: [u8; 4],
+}
+
+impl CacheKeyRef for CacheKey {
+    fn parts(&self) -> (&str, bool, u32, [u8; 4]) {
+        (&self.tex, self.display, self.font_size_bits, self.ink_rgba)
+    }
+}
+
+impl CacheKeyRef for LookupKey<'_> {
+    fn parts(&self) -> (&str, bool, u32, [u8; 4]) {
+        (self.tex, self.display, self.font_size_bits, self.ink_rgba)
+    }
+}
+
+impl PartialEq for CacheKey {
+    fn eq(&self, other: &Self) -> bool {
+        self.parts() == other.parts()
+    }
+}
+
+impl Eq for CacheKey {}
+
+impl Hash for CacheKey {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        self.parts().hash(state);
+    }
+}
+
+impl<'a> Borrow<dyn CacheKeyRef + 'a> for CacheKey {
+    fn borrow(&self) -> &(dyn CacheKeyRef + 'a) {
+        self
+    }
+}
+
+struct MathCacheEntry {
+    value: Result<Arc<RenderedMath>, String>,
+    bytes: usize,
+    last_used: u64,
 }
 
 fn rgba_key(c: Rgba) -> [u8; 4] {
@@ -221,8 +320,8 @@ fn rgba_key(c: Rgba) -> [u8; 4] {
 /// Bounded cache of rendered RaTeX formulas, safe to share across editor leaves and `InkText`.
 #[derive(Default)]
 pub struct MathCache {
-    entries: HashMap<CacheKey, Result<Arc<RenderedMath>, String>>,
-    order: std::collections::VecDeque<CacheKey>,
+    entries: HashMap<CacheKey, MathCacheEntry>,
+    tick: u64,
     bytes: usize,
     /// Images evicted but not yet removed from the sprite atlas, which only a window can do.
     evicted: Vec<Arc<RenderImage>>,
@@ -231,58 +330,57 @@ pub struct MathCache {
 impl RenderedMath {
     fn heap_bytes(&self) -> usize {
         let pixels = (self.width * RASTER_SCALE).ceil() as usize * (self.height * RASTER_SCALE).ceil() as usize;
-        pixels * 4 + self.svg.len()
+        pixels * 4 + self.symbol_boxes.len() * std::mem::size_of::<SymbolBox>()
     }
 }
 
 impl MathCache {
-    /// Heap held by the cached rasters and SVGs.
+    /// Heap held by the cached rasters.
     pub fn bytes(&self) -> usize {
         self.bytes
     }
 
     pub fn get_or_render(&mut self, tex: &str, display: bool, font_size: f32, ink: Rgba) -> Result<Arc<RenderedMath>, String> {
-        let key = CacheKey {
-            tex: tex.to_string(),
-            display,
-            font_size_bits: font_size.to_bits(),
-            ink_rgba: rgba_key(ink),
-        };
-        if let Some(hit) = self.entries.get(&key) {
-            if let Some(at) = self.order.iter().position(|k| k == &key) {
-                self.order.remove(at);
-                self.order.push_back(key);
-            }
-            return hit.clone();
+        let font_size_bits = font_size.to_bits();
+        let ink_rgba = rgba_key(ink);
+        let lookup = LookupKey { tex, display, font_size_bits, ink_rgba };
+        if let Some(entry) = self.entries.get_mut(&lookup as &dyn CacheKeyRef) {
+            entry.last_used = self.tick;
+            self.tick += 1;
+            return entry.value.clone();
         }
-        let res = render_math_svg(tex, display, font_size).and_then(|svg_out| {
-            let (image, width, height) = rasterize_svg(&svg_out.svg, ink)?;
-            Ok(Arc::new(RenderedMath {
-                svg: svg_out.svg,
-                image,
-                width,
-                height,
-                ascent: svg_out.ascent.min(height),
-                depth: svg_out.depth,
-                symbol_boxes: svg_out.symbol_boxes,
-            }))
-        });
+        let res = render_math_uncached(tex, display, font_size, ink);
         #[cfg(feature = "test-support")]
         if let (Ok(m), Some(log)) = (&res, TRACKED_IMAGES.lock().unwrap_or_else(|e| e.into_inner()).as_mut()) {
             log.push(m.image.clone());
         }
         let size = res.as_ref().map_or(0, |m| m.heap_bytes());
-        while !self.order.is_empty() && (self.entries.len() >= MAX_CACHE_ENTRIES || self.bytes + size > MAX_CACHE_BYTES) {
-            if let Some(old) = self.order.pop_front().and_then(|k| self.entries.remove(&k)) {
-                self.bytes -= old.as_ref().map_or(0, |m| m.heap_bytes());
-                if let Ok(m) = old {
+        while !self.entries.is_empty() && (self.entries.len() >= MAX_CACHE_ENTRIES || self.bytes + size > MAX_CACHE_BYTES) {
+            let Some(oldest_key) = self
+                .entries
+                .iter()
+                .min_by_key(|(_, e)| e.last_used)
+                .map(|(k, _)| k.clone())
+            else {
+                break;
+            };
+            if let Some(old) = self.entries.remove(&oldest_key) {
+                self.bytes -= old.bytes;
+                if let Ok(m) = old.value {
                     self.evicted.push(m.image.clone());
                 }
             }
         }
+        let last_used = self.tick;
+        self.tick += 1;
         self.bytes += size;
-        self.order.push_back(key.clone());
-        self.entries.insert(key, res.clone());
+        let key = CacheKey {
+            tex: Arc::from(tex),
+            display,
+            font_size_bits,
+            ink_rgba,
+        };
+        self.entries.insert(key, MathCacheEntry { value: res.clone(), bytes: size, last_used });
         res
     }
 }
@@ -307,7 +405,7 @@ pub fn tracked_images() -> Vec<Arc<RenderImage>> {
 #[cfg(feature = "test-support")]
 pub fn cached_images() -> Vec<Arc<RenderImage>> {
     let guard = GLOBAL_MATH_CACHE.lock().unwrap_or_else(|e| e.into_inner());
-    guard.entries.values().filter_map(|r| r.as_ref().ok().map(|m| m.image.clone())).collect()
+    guard.entries.values().filter_map(|e| e.value.as_ref().ok().map(|m| m.image.clone())).collect()
 }
 
 /// Heap held by the process-wide cache.
@@ -455,7 +553,8 @@ mod tests {
         let ink = rgb(0x1d1c1a);
         let inline = render_math("E = mc^2", false, 19.36, ink).expect("inline math");
         assert!(inline.width > 10.0 && inline.height > 8.0);
-        assert!(inline.svg.contains("<svg"));
+        let inline_svg = render_math_svg("E = mc^2", false, 19.36).expect("inline svg");
+        assert!(inline_svg.svg.contains("<svg"));
 
         let display = render_math(r"\int_0^1 x^2 \, dx = \frac{1}{3}", true, 19.36, ink).expect("display math");
         assert!(display.width > 20.0 && display.height > 20.0);

@@ -4,6 +4,7 @@
 //! highlight.js, names a language by its own name or an alias (`js`, `py`) and falls back to
 //! auto-detection for an unlabeled or unknown-language block. Here a label resolves through `LANGUAGES`, and `detect` stands in
 //! for `highlightAuto` on the rest. bat has no grammar for vbnet or wasm: 35 of the 37.
+use std::cell::RefCell;
 use std::collections::{HashMap, VecDeque};
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::ops::Range;
@@ -231,6 +232,10 @@ pub fn highlight(label: Option<&str>, code: &str) -> Vec<(Range<usize>, Role)> {
     out
 }
 
+thread_local! {
+    static SCOPE_ROLES: RefCell<HashMap<Scope, Option<Option<Role>>>> = RefCell::new(HashMap::new());
+}
+
 fn highlight_uncached(label: Option<&str>, code: &str) -> Vec<(Range<usize>, Role)> {
     let Some(syntax) = label.and_then(syntax_for).or_else(|| (!names_a_language(label)).then(|| detect(code)).flatten()) else {
         return Vec::new();
@@ -238,32 +243,34 @@ fn highlight_uncached(label: Option<&str>, code: &str) -> Vec<(Range<usize>, Rol
     let mut parser = ParseState::new(syntax);
     let mut scopes = ScopeStack::new();
     let mut out: Vec<(Range<usize>, Role)> = Vec::new();
-    let mut cache: std::collections::HashMap<Scope, Option<Option<Role>>> = std::collections::HashMap::new();
-    let mut offset = 0;
-    let mut push = |range: Range<usize>, scopes: &ScopeStack, out: &mut Vec<(Range<usize>, Role)>| {
-        if range.is_empty() {
-            return;
-        }
-        let role = scopes.scopes.iter().rev().find_map(|s| *cache.entry(*s).or_insert_with(|| decide(*s)));
-        if let Some(Some(role)) = role {
-            match out.last_mut() {
-                Some((last, r)) if last.end == range.start && *r == role => last.end = range.end,
-                _ => out.push((range, role)),
+    SCOPE_ROLES.with(|cell| {
+        let mut cache = cell.borrow_mut();
+        let mut offset = 0;
+        let mut push = |range: Range<usize>, scopes: &ScopeStack, out: &mut Vec<(Range<usize>, Role)>| {
+            if range.is_empty() {
+                return;
             }
-        }
-    };
-    for line in LinesWithEndings::from(code) {
-        if let Ok(ops) = parser.parse_line(line, &SYNTAXES) {
-            let mut cursor = 0;
-            for (index, op) in ops {
-                push(offset + cursor..offset + index, &scopes, &mut out);
-                let _ = scopes.apply(&op);
-                cursor = index;
+            let role = scopes.scopes.iter().rev().find_map(|s| *cache.entry(*s).or_insert_with(|| decide(*s)));
+            if let Some(Some(role)) = role {
+                match out.last_mut() {
+                    Some((last, r)) if last.end == range.start && *r == role => last.end = range.end,
+                    _ => out.push((range, role)),
+                }
             }
-            push(offset + cursor..offset + line.len(), &scopes, &mut out);
+        };
+        for line in LinesWithEndings::from(code) {
+            if let Ok(ops) = parser.parse_line(line, &SYNTAXES) {
+                let mut cursor = 0;
+                for (index, op) in ops {
+                    push(offset + cursor..offset + index, &scopes, &mut out);
+                    let _ = scopes.apply(&op);
+                    cursor = index;
+                }
+                push(offset + cursor..offset + line.len(), &scopes, &mut out);
+            }
+            offset += line.len();
         }
-        offset += line.len();
-    }
+    });
     out
 }
 

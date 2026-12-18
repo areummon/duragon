@@ -240,13 +240,14 @@ pub struct Keymap {
     overrides: BTreeMap<AppAction, Chord>,
     /// The chord in force per `APP_ACTIONS` entry, rebuilt whenever `overrides` changes so matching a keystroke parses nothing.
     effective: Vec<(AppAction, Chord)>,
+    has_bare_bindings: bool,
     last_dispatched: Option<AppAction>,
     capturing: bool,
 }
 
 impl Default for Keymap {
     fn default() -> Self {
-        let mut keymap = Self { overrides: BTreeMap::new(), effective: Vec::new(), last_dispatched: None, capturing: false };
+        let mut keymap = Self { overrides: BTreeMap::new(), effective: Vec::new(), has_bare_bindings: false, last_dispatched: None, capturing: false };
         keymap.rebuild();
         keymap
     }
@@ -284,6 +285,7 @@ impl Keymap {
             .iter()
             .map(|spec| (spec.action, self.overrides.get(&spec.action).cloned().unwrap_or_else(|| default_chord(spec.action))))
             .collect();
+        self.has_bare_bindings = self.effective.iter().any(|(_, c)| !c.mod_key && !c.alt);
     }
 
     pub fn chord_for(&self, action: AppAction) -> Chord {
@@ -295,6 +297,15 @@ impl Keymap {
     }
 
     pub fn match_keystroke(&self, keystroke: &Keystroke) -> Option<AppAction> {
+        let has_mod_or_alt = keystroke.modifiers.control || keystroke.modifiers.platform || keystroke.modifiers.alt;
+        if !has_mod_or_alt {
+            if !self.has_bare_bindings {
+                return None;
+            }
+            if !self.effective.iter().any(|(_, c)| !c.mod_key && !c.alt && c.key.eq_ignore_ascii_case(&keystroke.key)) {
+                return None;
+            }
+        }
         let chord = Chord::from_keystroke(keystroke);
         self.effective.iter().find(|(_, c)| *c == chord).map(|(a, _)| *a)
     }

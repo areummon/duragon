@@ -392,8 +392,25 @@ impl Render for MarginLayer {
         let editor = scope.editor.clone();
         let editor_id = editor.as_ref().map(Entity::entity_id);
         if self.observed_editor.as_ref().map(|(id, _)| *id) != editor_id {
+            let threads_obs = threads.clone();
             self.observed_editor = editor.as_ref().map(|ed| {
-                let sub = cx.observe(ed, |_, _, cx| cx.notify());
+                let sub = cx.observe(ed, move |this, _, cx| {
+                    if Models::get(cx).settings.read(cx).value().just_my_words {
+                        return;
+                    }
+                    let has_active_threads = {
+                        let th = threads_obs.read(cx);
+                        th.has_open_question_thread() || !th.thinking.is_empty() || !th.quiet.is_empty()
+                    };
+                    if has_active_threads
+                        || !this.cards.is_empty()
+                        || !this.pencil_started.is_empty()
+                        || !this.pencil_fading.is_empty()
+                        || !this.blot_spots.borrow().is_empty()
+                    {
+                        cx.notify();
+                    }
+                });
                 (ed.entity_id(), sub)
             });
         }
@@ -502,8 +519,10 @@ impl Render for MarginLayer {
         }
 
         // Compute margin slot layout when not in marks mode and margin room exists.
+        let mut anchor_ranges: HashMap<&str, std::ops::Range<duragon_editor::Pos>> = HashMap::new();
         let placed: Vec<PlacedSlot> = if !use_marks && margin_w > 0.0 && !question_threads.is_empty() {
             let geo = geo_rc.borrow();
+            let ed = editor.read(cx);
             let geo_origin_y = geo.origin.map(|o| f32::from(o.y));
             let editor_offset_y = self
                 .editor_bounds
@@ -515,10 +534,13 @@ impl Render for MarginLayer {
             let mut had_any_geo = false;
             let mut inputs = Vec::with_capacity(question_threads.len());
             for (tid, created_at) in &question_threads {
-                let anchor_range = editor.read(cx).anchor_range(tid);
+                let anchor_range = ed.anchor_range(tid);
+                if let Some(r) = &anchor_range {
+                    anchor_ranges.insert(tid.as_str(), r.clone());
+                }
                 let block_top = anchor_range
                     .as_ref()
-                    .and_then(|r| editor.read(cx).block_top_for_pos(r.start, page_width, note_size));
+                    .and_then(|r| ed.block_top_for_pos(r.start, page_width, note_size));
                 let live_top = anchor_range
                     .clone()
                     .and_then(|r| geo.anchor_geometry(r))
@@ -555,7 +577,7 @@ impl Render for MarginLayer {
                             }
                         }
                     }
-                    let est = editor.read(cx).estimated_y_for_pos(r.start, page_width, note_size)?;
+                    let est = ed.estimated_y_for_pos(r.start, page_width, note_size)?;
                     Some(eoff + est)
                 });
                 inputs.push(SlotInput {
@@ -626,7 +648,7 @@ impl Render for MarginLayer {
             .or(arrived_id.as_deref())
             .and_then(|id| {
                 let slot = placed.iter().find(|p| p.id == id && !p.orphan)?;
-                let range = editor.read(cx).anchor_range(id)?;
+                let range = anchor_ranges.get(id).cloned().or_else(|| editor.read(cx).anchor_range(id))?;
                 let faint = open_id.as_deref() != Some(id) && arrived_id.as_deref() != Some(id);
                 Some((slot.id.clone(), slot.side, slot.y, range, faint))
             });
@@ -635,14 +657,27 @@ impl Render for MarginLayer {
             tether_progress(SharedString::from(format!("tether-{id}-{faint}")), *faint, window, cx)
         });
 
-        // Request frames while reading pencil is actively drawing or fading out.
         let reduced = t.reduced_motion;
+        let mut blot_spots: Vec<Point<Pixels>> = Vec::new();
         if !reading_ranges.is_empty() {
-            let drawn_by = |r: &ReadingRange| -> f32 {
-                let Some(origin) = origin_rc.get() else { return f32::INFINITY };
-                pencil_draw_seconds(&measure_pencil_lines(&geo_rc.borrow().line_rects(r.range.clone()), origin))
-            };
-            let still_drawing = reading_ranges.iter().any(|r| !r.reading || (!reduced && r.elapsed_s < drawn_by(r)));
+            let mut still_drawing = false;
+            if let Some(page_origin) = origin_rc.get() {
+                let geo = geo_rc.borrow();
+                for r in &reading_ranges {
+                    let rects = geo.line_rects(r.range.clone());
+                    let lines = measure_pencil_lines(&rects, page_origin);
+                    if !r.reading || (!reduced && r.elapsed_s < pencil_draw_seconds(&lines)) {
+                        still_drawing = true;
+                    }
+                    if r.reading {
+                        if let Some(last) = lines.last() {
+                            blot_spots.push(point(px(last.x2 + 10.0), px(last.mid - 5.5)));
+                        }
+                    }
+                }
+            } else {
+                still_drawing = reading_ranges.iter().any(|r| !r.reading || !reduced);
+            }
             if still_drawing {
                 window.request_animation_frame();
             }
@@ -732,42 +767,34 @@ impl Render for MarginLayer {
             .inset_0(),
         );
 
-        // 2. Breathing 11px `reading` blot past the last line of each active reading target.
-        let mut blot_spots: Vec<Point<Pixels>> = Vec::new();
-        if let Some(page_origin) = origin_rc.get() {
-            let geo = geo_rc.borrow();
-            for ReadingRange { range, .. } in reading_ranges.iter().filter(|r| r.reading) {
-                let rects = geo.line_rects(range.clone());
-                let lines = measure_pencil_lines(&rects, page_origin);
-                if let Some(last) = lines.last() {
-                    blot_spots.push(point(px(last.x2 + 10.0), px(last.mid - 5.5)));
-                }
-            }
-
-            // Quiet marks ("Nothing to add.") fading over 2400ms.
-            for (_qid, target, at) in &quiet_marks {
-                if let Some(range) = editor.read(cx).quote_range(target) {
-                    let rects = geo.line_rects(range);
-                    let lines = measure_pencil_lines(&rects, page_origin);
-                    if let Some(last) = lines.last() {
-                        let elapsed = now.saturating_duration_since(*at).as_secs_f32() / (QUIET_MS as f32 / 1000.0);
-                        let (op, dx) = effects::quiet_mark(elapsed, reduced);
-                        if !reduced && elapsed < 1.0 {
-                            window.request_animation_frame();
+        if !quiet_marks.is_empty() {
+            if let Some(page_origin) = origin_rc.get() {
+                let geo = geo_rc.borrow();
+                let ed = editor.read(cx);
+                for (_qid, target, at) in &quiet_marks {
+                    if let Some(range) = ed.quote_range(target) {
+                        let rects = geo.line_rects(range);
+                        let lines = measure_pencil_lines(&rects, page_origin);
+                        if let Some(last) = lines.last() {
+                            let elapsed = now.saturating_duration_since(*at).as_secs_f32() / (QUIET_MS as f32 / 1000.0);
+                            let (op, dx) = effects::quiet_mark(elapsed, reduced);
+                            if !reduced && elapsed < 1.0 {
+                                window.request_animation_frame();
+                            }
+                            layer = layer.child(
+                                div()
+                                    .absolute()
+                                    .left(px(last.x2 + 10.0 + dx))
+                                    .top(px(last.y - 19.0))
+                                    .opacity(op)
+                                    .font_family(t.font.serif)
+                                    .text_size(px((f32::from(t.size.note) * 0.875).round()))
+                                    .line_height(relative(1.35))
+                                    .whitespace_nowrap()
+                                    .text_color(t.c.graphite)
+                                    .child("Nothing to add."),
+                            );
                         }
-                        layer = layer.child(
-                            div()
-                                .absolute()
-                                .left(px(last.x2 + 10.0 + dx))
-                                .top(px(last.y - 19.0))
-                                .opacity(op)
-                                .font_family(t.font.serif)
-                                .text_size(px((f32::from(t.size.note) * 0.875).round()))
-                                .line_height(relative(1.35))
-                                .whitespace_nowrap()
-                                .text_color(t.c.graphite)
-                                .child("Nothing to add."),
-                        );
                     }
                 }
             }
