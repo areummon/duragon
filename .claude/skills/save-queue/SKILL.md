@@ -25,12 +25,12 @@ Each is a rule in the model. The harm is what the user would see if it broke.
 Run the check when a change touches any file in the coverage table, or adds code that writes a note's `doc` or calls `Saves`. To see what changed since the model was last confirmed:
 
 ```sh
-git diff --stat 6bf80f1 -- crates/app/src/state/saves.rs crates/app/src/editor/view.rs crates/app/src/state/session.rs crates/app/src/boot.rs crates/core/src/db/notes.rs
+git diff --stat f0043bd -- crates/app/src/state/saves.rs crates/app/src/editor/view.rs crates/app/src/state/session.rs crates/app/src/boot.rs crates/core/src/db/notes.rs
 ```
 
-### Coverage (sync commit `6bf80f1`, 2026-12-17)
+### Coverage (sync commit `f0043bd`, 2026-12-17)
 
-The model was confirmed to describe this code at commit `6bf80f1`. Each action in the model is one indivisible step in the code: one `Saves` method or one `this.update` closure on the UI thread, or the one background write in `Saves::kick`, which runs under the `write_gate` lock.
+The model was confirmed to describe this code at commit `f0043bd`, the fix from PR #10. Each action in the model is one indivisible step in the code: one `Saves` method or one `this.update` closure on the UI thread, or the one background write in `Saves::kick`, which runs under the `write_gate` lock.
 
 | Model action | Code |
 |---|---|
@@ -38,7 +38,7 @@ The model was confirmed to describe this code at commit `6bf80f1`. Each action i
 | `EditorFlush`, `Flushed` | `EditorView::flush` → `Saves::flushed` |
 | `Kick` | `Saves::kick`: takes `pending`, reads the `write_gate` generation, spawns the write |
 | `DbWrite` | The `Services::query` closure in `kick`: skips when the generation moved, else `Db::save_note_raw` (fails with "note not found" for a deleted note) |
-| `Landed` | `Saves::landed`: ignores a slot not in flight; Ok → kick; Err with newer words → kick; Err → put the failed copy back, tell waiters false, arm the retry |
+| `Landed`, `Overtaken` | `Saves::landed`: ignores a slot not in flight; Ok, skipped, or a failure whose `write_gate` generation close moved past → kick; Err with newer words → kick; Err → put the failed copy back, tell waiters false, arm the retry |
 | `RetryFire` | The retry task in `landed`, after `RETRY_MS` |
 | `StartHold`, `Drain`, `FlushAnswered` | `Saves::hold`, `Saves::drain` (sets `refusing` in the same turn it finds nothing waiting) |
 | `Work`, `Show` | `Db::restore_revision` then `s.show(note)` in `Session::restore_revision`; `trash.delete` in `Session::leave_and_delete` |
@@ -65,7 +65,7 @@ Read every result with the `/statechart` skill. It turns each broken rule into i
 ### Bounds and assumptions
 
 - One note. Notes do not share a slot, so the queue's races are within one note; `write_gate` is per note.
-- `MaxV = 4` versions (edits plus restored drafts), `MaxFails = 1` failed write, `MaxHolds = 2` holds queued at once. Raising them to `MaxV = 6`, `MaxFails = 2` takes under a second and found nothing new.
+- `MaxV = 4` versions (edits plus restored drafts), `MaxFails = 1` failed write, `MaxHolds = 2` holds queued at once. Raising them to `MaxV = 6`, `MaxFails = 2` (169,887 states) takes under a second and finds nothing.
 - Words are versions: each edit and each restored draft gets a larger number, so "older words" means a smaller number.
 - After window close the model lets every already-started step keep running. That is what happens on macOS, where GPUI's default `QuitMode::Explicit` keeps the app alive after its window closes. On Linux the process quits when the window closes.
 - `EditorFlush` may run as a separate step after `Commit`. In the code they run in one call, so the model allows more orders than the code, never fewer.
@@ -80,35 +80,33 @@ Read every result with the `/statechart` skill. It turns each broken rule into i
 
 ## Findings
 
-### Close, then the retry of a failed older write overwrites what close stored (open)
+### Close, then the retry of a failed older write overwrote what close stored (fixed in PR #10, `f0043bd`)
 
-`./check.sh` fails today on `CloseStoresWords`. With that rule removed it fails on `AtRestEverythingStored`, `FlushTellsTruth` and `HoldSeesEveryWord`, all from the same cause. With `MaxFails = 0` every rule holds.
+This model found it on `CloseStoresWords`, and from the same cause on `AtRestEverythingStored`, `FlushTellsTruth` and `HoldSeesEveryWord`:
 
 1. The writer types "typed first". `commit_save` → `put` → `kick` spawns a write with `write_gate` generation 0.
 2. The writer types "typed last".
 3. The background write of "typed first" fails (the database is busy, or the disk is full).
 4. The window closes. `store_all_now` writes "typed last" straight to SQLite and bumps the generation to 1.
-5. `landed` handles the failure from step 3: nothing newer is pending, so it puts "typed first" back as pending and arms the retry.
-6. Three seconds later the retry fires. `kick` reads the generation now, 1, so the gate lets the write through.
-7. "typed first" overwrites "typed last" in SQLite.
+5. `landed` handled the failure from step 3: nothing newer was pending, so it put "typed first" back as pending and armed the retry.
+6. Three seconds later the retry fired. `kick` read the generation then, 1, so the gate let the write through.
+7. "typed first" overwrote "typed last" in SQLite.
 
-Harm: on macOS, where closing the window does not quit the app, the last words before closing are replaced by older ones after one failed write. Commit `099c185` (2026-12-13, "close-flush race") added `write_gate` so an in-flight write cannot land over what close stored. It left out this path: the failed copy that `landed` puts back is never checked against the generation, and the retry's `kick` reads the new one.
+Harm: on macOS, where closing the window does not quit the app, the last words before closing were replaced by older ones after one failed write. Commit `099c185` (2026-12-13, "close-flush race") added `write_gate` for writes in flight and left this path out.
 
-Reproduced on the real code with a headless test (not committed): delete the note behind the app so the write fails, run only the background task, restore the note, `store_all_now` with newer words, then `settle` and advance 3.5 s. SQLite ends with "Alpha\ntyped first". A model change in which `landed` drops a failed copy whose generation was overtaken makes all seven rules hold at both bounds (up to 169,887 states). That is a candidate fix, not applied.
-
-When this is fixed, `./check.sh` should exit 0. Update this section and the first line of `model/SaveQueue.cfg`.
+The fix passes each write's generation to `landed`, which drops a failed copy whose generation was overtaken (`Overtaken` in the model). The break `noOvertakenCheck` removes that check again and must fail on `CloseStoresWords`. Regression test: `lifecycle_races::a_failed_write_retried_after_close_cannot_overwrite_what_close_stored`.
 
 ## When the check fails
 
 1. Read the trace (`/statechart`, or `trace.mjs`'s output) as steps in the code: each action name maps to the coverage table.
 2. Replay each step against the current code. If one cannot happen there, the model is wrong: fix the model and say what was wrong. If every step can happen, it is a bug in the code. Report it in those steps with the harm in one sentence, and name the commit that introduced it.
-3. Never weaken a rule or remove an action to get a pass. The known finding above is the only expected failure; anything else is new.
+3. Never weaken a rule or remove an action to get a pass. `check.sh` passes on the code at the sync commit, so any failure is new.
 
 ## When you change the covered code
 
 1. Update the model from the code before you rerun: keep one indivisible step in the code as one action, add a branch or a new path to the guarded state as a new action, and keep the code pointers in the comments and the coverage table true.
 2. Change a rule only when the promise changed on purpose, with evidence (the doc comment, a test, the commit message). Write the old wording, the new wording and the evidence in your report.
-3. Rerun `check.sh` and `check.sh mutations`. A pass on new code should still fail on a break of the new code: remove the new check or reorder the new step and confirm a rule breaks. `Mutation` in the model holds the standing breaks; each `model/SaveQueue.<mutation>.cfg` names the one rule its break must break, and runs with `MaxFails = 0` or stops at close (`CONSTRAINT NotClosed`) so the known finding cannot be what catches it.
+3. Rerun `check.sh` and `check.sh mutations`. A pass on new code should still fail on a break of the new code: remove the new check or reorder the new step and confirm a rule breaks. `Mutation` in the model holds the standing breaks; each `model/SaveQueue.<mutation>.cfg` names the one rule its break must break, and passes with `Mutation = "none"`.
 4. Move the sync commit forward.
 
 For bringing the model back in line after changes that skipped this skill, use `/maintain-formal-verification-skill`.

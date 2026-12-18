@@ -32,7 +32,7 @@ VARIABLES
     retry,                 \* Slot.retry is set
     waiters,               \* Slot.flushed: [need, hold]; need = newest words given to Saves at the call
     writes,                \* background writes spawned by kick, not yet run: [v, gen]
-    landings,              \* background results not yet handled by `landed`: [v, res]
+    landings,              \* background results not yet handled by `landed`: [v, gen, res]
     gate,                  \* write_gate generation for the note
     hq, hp,                \* holds queued (first runs) and the running hold's phase
     flushRes,              \* what the running hold's `flushed` told it: "none", "true", "false"
@@ -118,27 +118,31 @@ DbWrite ==
     \E w \in writes :
         /\ writes' = writes \ {w}
         /\ IF w.gen # gate /\ Mutation # "noGate"
-           THEN /\ landings' = landings \cup {[v |-> w.v, res |-> "skip"]}
+           THEN /\ landings' = landings \cup {[v |-> w.v, gen |-> w.gen, res |-> "skip"]}
                 /\ UNCHANGED <<db, fails>>
            ELSE IF deleted     \* save_note_raw: "note not found"
-           THEN /\ landings' = landings \cup {[v |-> w.v, res |-> "err"]}
+           THEN /\ landings' = landings \cup {[v |-> w.v, gen |-> w.gen, res |-> "err"]}
                 /\ UNCHANGED <<db, fails>>
            ELSE \/ /\ db' = w.v
-                   /\ landings' = landings \cup {[v |-> w.v, res |-> "ok"]}
+                   /\ landings' = landings \cup {[v |-> w.v, gen |-> w.gen, res |-> "ok"]}
                    /\ UNCHANGED fails
                 \/ /\ fails < MaxFails /\ fails' = fails + 1
-                   /\ landings' = landings \cup {[v |-> w.v, res |-> "err"]}
+                   /\ landings' = landings \cup {[v |-> w.v, gen |-> w.gen, res |-> "err"]}
                    /\ UNCHANGED db
     /\ UNCHANGED <<edVars, pending, inFlight, retry, waiters, gate, holdVars, flushRes, accepted, lie,
                    closed, closeNeed, deleted, toForget>>
 
-(* Saves::landed on the UI thread. A slot not in flight (forgotten) ignores the result. *)
+(* A failed write whose generation close has moved past: close stored words at least as new. *)
+Overtaken(l) == l.gen # gate /\ Mutation # "noOvertakenCheck"
+
+(* Saves::landed on the UI thread. A slot not in flight (forgotten) ignores the result.
+   Ok, skipped, overtaken, or newer words waiting -> kick; else put the failed copy back and retry. *)
 Landed ==
     \E l \in landings :
         /\ landings' = landings \ {l}
         /\ IF ~inFlight
            THEN UNCHANGED kickVars
-           ELSE IF l.res # "err" \/ pending # 0
+           ELSE IF l.res # "err" \/ Overtaken(l) \/ pending # 0
            THEN Kick(pending, waiters)
            ELSE /\ pending' = IF Mutation = "dropFailedWrite" THEN 0 ELSE l.v
                 /\ inFlight' = FALSE /\ retry' = TRUE /\ writes' = writes
@@ -253,10 +257,6 @@ Next ==
     \/ Work \/ Show \/ Release \/ Forget \/ Leave \/ Reopen \/ Close
 
 Spec == Init /\ [][Next]_vars
-
-\* Used only by mutation configs: stop exploring once the window closed, so the known
-\* close-then-retry bug (see SKILL.md, Findings) cannot be what catches a mutation.
-NotClosed == ~closed
 
 ----------------------------------------------------------------------------
 TypeOK ==
