@@ -84,6 +84,11 @@ impl McpLaunch {
         tools
     }
 
+    pub(super) fn web_env_for_engine(engine: crate::model::SearchEngine) -> Option<(&'static str, String)> {
+        let var = engine.env_var();
+        env_key(var).map(|val| (var, val))
+    }
+
     fn web_env(&self) -> Option<(&'static str, String)> {
         if !self.web {
             return None;
@@ -98,8 +103,7 @@ impl McpLaunch {
             .parent()
             .map(|dir| CredentialsStore::new(dir.join("credentials.json")));
         let client = SearchClient::resolve(pinned, creds.as_ref())?;
-        let var = client.engine().env_var();
-        env_key(var).map(|val| (var, val))
+        Self::web_env_for_engine(client.engine())
     }
 
     fn command(&self) -> (std::ffi::OsString, Vec<String>) {
@@ -108,12 +112,16 @@ impl McpLaunch {
 
     /// Inline `--mcp-config` JSON for Claude CLI.
     pub fn claude_mcp_config(&self) -> String {
+        self.claude_mcp_config_with_env(self.web_env())
+    }
+
+    pub(super) fn claude_mcp_config_with_env(&self, web_env: Option<(&'static str, String)>) -> String {
         let (command, args) = self.command();
         let mut server = json!({
             "command": command.to_string_lossy(),
             "args": args,
         });
-        if let Some((var, val)) = self.web_env() {
+        if let Some((var, val)) = web_env {
             server["env"] = json!({ var: val });
         }
         json!({ "mcpServers": { SERVER_NAME: server } }).to_string()
@@ -121,9 +129,12 @@ impl McpLaunch {
 
     /// Server descriptor entry for ACP `session/new` `mcpServers`.
     pub fn acp_server_entry(&self) -> Value {
+        self.acp_server_entry_with_env(self.web_env())
+    }
+
+    pub(super) fn acp_server_entry_with_env(&self, web_env: Option<(&'static str, String)>) -> Value {
         let (command, args) = self.command();
-        let env: Vec<Value> = self
-            .web_env()
+        let env: Vec<Value> = web_env
             .into_iter()
             .map(|(name, value)| json!({ "name": name, "value": value }))
             .collect();

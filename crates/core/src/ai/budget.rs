@@ -112,11 +112,37 @@ pub fn fit(sections: &[Section], budget_tokens: usize) -> (String, BTreeSet<Stag
 }
 
 fn render(sections: &[Section], cuts: &[Cut]) -> String {
-    let mut out = String::new();
+    use std::fmt::Write as _;
+
+    let cap: usize = sections
+        .iter()
+        .zip(cuts)
+        .map(|(s, cut)| match cut {
+            Cut::Whole => s.text.len(),
+            Cut::Short => s.shorten.as_ref().map_or(0, |(_, t)| t.len()),
+            Cut::Gone => 32,
+        })
+        .sum();
+    let mut out = String::with_capacity(cap);
     let mut run: Option<(Unit, usize, bool)> = None;
     let flush = |out: &mut String, run: &mut Option<(Unit, usize, bool)>| {
         if let Some((unit, n, newline)) = run.take() {
-            out.push_str(&marker(unit, n, newline));
+            if n == 0 {
+                return;
+            }
+            let s = if n == 1 { "" } else { "s" };
+            let tail = if newline { "\n" } else { " " };
+            match unit {
+                Unit::Words => {
+                    let _ = write!(out, "[… {n} word{s} omitted …]{tail}");
+                }
+                Unit::Messages => {
+                    let _ = write!(out, "[… {n} earlier message{s} omitted …]{tail}");
+                }
+                Unit::Threads => {
+                    let _ = write!(out, "[… {n} thread{s} omitted …]{tail}");
+                }
+            }
         }
     };
     for (s, cut) in sections.iter().zip(cuts) {
@@ -147,17 +173,4 @@ fn render(sections: &[Section], cuts: &[Cut]) -> String {
     }
     flush(&mut out, &mut run);
     out
-}
-
-fn marker(unit: Unit, n: usize, newline: bool) -> String {
-    if n == 0 {
-        return String::new();
-    }
-    let plural = |word: &str| if n == 1 { word.to_string() } else { format!("{word}s") };
-    let what = match unit {
-        Unit::Words => plural("word"),
-        Unit::Messages => format!("earlier {}", plural("message")),
-        Unit::Threads => plural("thread"),
-    };
-    format!("[… {n} {what} omitted …]{}", if newline { "\n" } else { " " })
 }

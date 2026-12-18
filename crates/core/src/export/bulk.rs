@@ -17,7 +17,6 @@ const MAX_NAME_BYTES: usize = 180;
 /// subfolders (when `Some(id)`) into `dir` as `.md` files, preserving folder hierarchy safely.
 pub fn export_notebook_markdown(db: &Db, dir: &Path, folder_id: Option<&str>) -> Result<usize> {
     let folders = db.list_folders()?;
-    let notes = db.list_notes_for_export()?;
 
     let folder_map: HashMap<&str, &Folder> = folders.iter().map(|f| (f.id.as_str(), f)).collect();
     if let Some(root_id) = folder_id {
@@ -52,17 +51,21 @@ pub fn export_notebook_markdown(db: &Db, dir: &Path, folder_id: Option<&str>) ->
         &mut folder_dirs,
     )?;
 
+    let filter_ids: Option<Vec<String>> = folder_id.map(|_| {
+        folder_dirs.keys().map(|s| (*s).to_string()).collect()
+    });
+
     let mut exported = 0usize;
-    for note in &notes {
+    db.for_each_export_note(filter_ids.as_deref(), |note| {
         let target_dir = match note.folder_id.as_deref() {
             Some(fid) => match folder_dirs.get(fid) {
                 Some(p) => p.as_path(),
-                None if folder_id.is_some() => continue,
+                None if folder_id.is_some() => return Ok(()),
                 None => canon_root.as_path(),
             },
             None => {
                 if folder_id.is_some() {
-                    continue;
+                    return Ok(());
                 }
                 canon_root.as_path()
             }
@@ -85,7 +88,8 @@ pub fn export_notebook_markdown(db: &Db, dir: &Path, folder_id: Option<&str>) ->
             }
         }
         exported += 1;
-    }
+        Ok(())
+    })?;
 
     Ok(exported)
 }
@@ -215,32 +219,13 @@ fn sanitize_name(raw: &str, fallback: &str) -> String {
 }
 
 fn is_windows_reserved(name: &str) -> bool {
+    const RESERVED: &[&str] = &[
+        "CON", "PRN", "AUX", "NUL",
+        "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8", "COM9",
+        "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9",
+    ];
     let stem = name.split('.').next().unwrap_or(name);
-    matches!(
-        stem.to_ascii_uppercase().as_str(),
-        "CON"
-            | "PRN"
-            | "AUX"
-            | "NUL"
-            | "COM1"
-            | "COM2"
-            | "COM3"
-            | "COM4"
-            | "COM5"
-            | "COM6"
-            | "COM7"
-            | "COM8"
-            | "COM9"
-            | "LPT1"
-            | "LPT2"
-            | "LPT3"
-            | "LPT4"
-            | "LPT5"
-            | "LPT6"
-            | "LPT7"
-            | "LPT8"
-            | "LPT9"
-    )
+    RESERVED.iter().any(|r| stem.eq_ignore_ascii_case(r))
 }
 
 fn unique_entry(used: &mut HashSet<String>, base: &str, ext: &str) -> String {

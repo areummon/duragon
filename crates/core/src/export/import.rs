@@ -355,13 +355,17 @@ enum Mark {
 }
 
 impl Mark {
-    fn to_value(&self) -> Value {
+    fn as_str(&self) -> &'static str {
         match self {
-            Mark::Bold => json!({ "type": "bold" }),
-            Mark::Italic => json!({ "type": "italic" }),
-            Mark::Strike => json!({ "type": "strike" }),
-            Mark::Code => json!({ "type": "code" }),
+            Mark::Bold => "bold",
+            Mark::Italic => "italic",
+            Mark::Strike => "strike",
+            Mark::Code => "code",
         }
+    }
+
+    fn to_value(&self) -> Value {
+        json!({ "type": self.as_str() })
     }
 }
 
@@ -371,27 +375,36 @@ fn parse_inline(text: &str) -> Vec<Value> {
     out
 }
 
+fn marks_equal(val: Option<&Value>, marks: &[Mark]) -> bool {
+    match (val, marks.is_empty()) {
+        (None, true) => true,
+        (Some(Value::Array(arr)), false) if arr.len() == marks.len() => arr
+            .iter()
+            .zip(marks.iter())
+            .all(|(v, m)| v.get("type").and_then(Value::as_str) == Some(m.as_str())),
+        _ => false,
+    }
+}
+
 fn push_text(out: &mut Vec<Value>, s: &str, marks: &[Mark]) {
     if s.is_empty() {
         return;
     }
-    let mark_vals: Option<Value> = if marks.is_empty() {
-        None
-    } else {
-        Some(Value::Array(marks.iter().map(Mark::to_value).collect()))
-    };
     if let Some(last) = out.last_mut() {
-        if last.get("type").and_then(Value::as_str) == Some("text") && last.get("marks") == mark_vals.as_ref() {
-            if let Some(prev) = last.get("text").and_then(Value::as_str) {
-                let merged = format!("{prev}{s}");
-                last["text"] = Value::String(merged);
+        if last.get("type").and_then(Value::as_str) == Some("text")
+            && marks_equal(last.get("marks"), marks)
+        {
+            if let Some(Value::String(prev)) = last.get_mut("text") {
+                prev.push_str(s);
                 return;
             }
         }
     }
-    match mark_vals {
-        None => out.push(doc::text_node(s)),
-        Some(mv) => out.push(json!({ "type": "text", "text": s, "marks": mv })),
+    if marks.is_empty() {
+        out.push(doc::text_node(s));
+    } else {
+        let mv = Value::Array(marks.iter().map(Mark::to_value).collect());
+        out.push(json!({ "type": "text", "text": s, "marks": mv }));
     }
 }
 

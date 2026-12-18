@@ -13,7 +13,7 @@ use tokio::sync::Notify;
 use super::acp::run_acp;
 use super::codex::run_codex;
 use super::http::{run_anthropic, run_gemini, run_openai};
-use super::local::run_local;
+use super::local::run_local_with_window;
 use super::notes_mcp::{McpLaunch, NotesSearch};
 use super::quiet::cli_command;
 use super::search::SearchClient;
@@ -173,7 +173,11 @@ impl Drop for Registration {
     }
 }
 
-fn args(req: &ClaudeRequest, thinking: ThinkingLevel) -> Vec<String> {
+fn args(
+    req: &ClaudeRequest,
+    thinking: ThinkingLevel,
+    web_env_override: Option<&Option<(&'static str, String)>>,
+) -> Vec<String> {
     let use_builtin_web = req.web && !req.mcp.as_ref().is_some_and(|m| m.web);
     let tools = if use_builtin_web { "WebSearch,WebFetch" } else { "" };
     let mut a: Vec<String> = [
@@ -206,7 +210,11 @@ fn args(req: &ClaudeRequest, thinking: ThinkingLevel) -> Vec<String> {
     }
     if let Some(mcp) = &req.mcp {
         a.push("--mcp-config".into());
-        a.push(mcp.claude_mcp_config());
+        let cfg = match web_env_override {
+            Some(env) => mcp.claude_mcp_config_with_env(env.clone()),
+            None => mcp.claude_mcp_config(),
+        };
+        a.push(cfg);
         allowed.extend(mcp.allowed_tools());
     }
     // Print mode has no one to ask, so a tool that is not pre-approved is denied.
@@ -218,10 +226,17 @@ fn args(req: &ClaudeRequest, thinking: ThinkingLevel) -> Vec<String> {
 }
 
 /// Retries while the binary is briefly busy (it was just written or is being replaced by an update).
-async fn spawn(bin: &Path, cwd: &Path, req: &ClaudeRequest, thinking: ThinkingLevel) -> Result<tokio::process::Child, AiError> {
+async fn spawn(
+    bin: &Path,
+    cwd: &Path,
+    req: &ClaudeRequest,
+    thinking: ThinkingLevel,
+    web_env_override: Option<&Option<(&'static str, String)>>,
+) -> Result<tokio::process::Child, AiError> {
     let mut attempts = 0;
+    let cli_args = args(req, thinking, web_env_override);
     loop {
-        let spawned = cli_command(bin, ProviderKind::ClaudeCli, cwd, args(req, thinking))
+        let spawned = cli_command(bin, ProviderKind::ClaudeCli, cwd, &cli_args)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
@@ -245,10 +260,14 @@ fn tail(s: &str, n: usize) -> String {
 }
 
 pub async fn run_claude(req: ClaudeRequest) -> Result<Value, AiError> {
-    run_claude_with_thinking(req, ThinkingLevel::Default).await
+    run_claude_with_thinking(req, ThinkingLevel::Default, None).await
 }
 
-async fn run_claude_with_thinking(req: ClaudeRequest, thinking: ThinkingLevel) -> Result<Value, AiError> {
+async fn run_claude_with_thinking(
+    req: ClaudeRequest,
+    thinking: ThinkingLevel,
+    web_env_override: Option<Option<(&'static str, String)>>,
+) -> Result<Value, AiError> {
     let bin = req
         .bin
         .clone()
@@ -260,10 +279,11 @@ async fn run_claude_with_thinking(req: ClaudeRequest, thinking: ThinkingLevel) -
     // Claude is told the folder it runs in, and the writer's own would name them.
     let cwd = WorkDir::new().map_err(|e| AiError::Failed(format!("could not make a folder for Claude: {e}")))?;
 
-    let mut child = spawn(&bin, cwd.path(), &req, thinking).await?;
+    let mut child = spawn(&bin, cwd.path(), &req, thinking, web_env_override.as_ref()).await?;
 
+    let timeout = req.timeout;
     if let Some(mut stdin) = child.stdin.take() {
-        let payload = req.payload.clone();
+        let payload = req.payload;
         tokio::spawn(async move {
             let _ = stdin.write_all(payload.as_bytes()).await;
             let _ = stdin.shutdown().await;
@@ -280,8 +300,8 @@ async fn run_claude_with_thinking(req: ClaudeRequest, thinking: ThinkingLevel) -
     let output = tokio::select! {
         out = wait => out.map_err(|e| AiError::Failed(format!("claude failed: {e}")))?,
         _ = cancelled => return Err(AiError::Cancelled),
-        _ = tokio::time::sleep(req.timeout) => {
-            return fail(format!("claude timed out after {}s", req.timeout.as_secs()));
+        _ = tokio::time::sleep(timeout) => {
+            return fail(format!("claude timed out after {}s", timeout.as_secs()));
         }
     };
 
@@ -290,15 +310,15 @@ async fn run_claude_with_thinking(req: ClaudeRequest, thinking: ThinkingLevel) -
     if !output.status.success() {
         return fail(format!("claude exited with {}: {}", output.status, tail(&stderr, 400)));
     }
-    let parsed: Value = serde_json::from_str(stdout.trim()).map_err(|e| {
+    let mut parsed: Value = serde_json::from_str(stdout.trim()).map_err(|e| {
         AiError::Failed(format!("claude returned invalid JSON ({e}): {}", tail(&stdout, 200)))
     })?;
     if parsed.get("is_error").and_then(Value::as_bool) == Some(true) {
         let msg = parsed.get("result").and_then(Value::as_str).unwrap_or("unknown error");
         return fail(format!("claude reported an error: {msg} {}", tail(&stderr, 200)));
     }
-    match parsed.get("structured_output") {
-        Some(v) if !v.is_null() => Ok(v.clone()),
+    match parsed.as_object_mut().and_then(|o| o.remove("structured_output")) {
+        Some(v) if !v.is_null() => Ok(v),
         _ => fail(format!("claude returned no structured_output. stderr: {}", tail(&stderr, 400))),
     }
 }
@@ -320,19 +340,23 @@ pub(super) async fn cancellable<T>(key: Option<CancelKey>, call: impl Future<Out
 
 /// Runs an AI request against whichever provider is configured, with shared cancellation & timeout handling.
 /// Emails and keys in what is sent are masked, and whole again in the answer.
-pub async fn run_ai(mut req: AiRequest) -> Result<Value, AiError> {
+pub async fn run_ai(req: AiRequest) -> Result<Value, AiError> {
+    run_ai_with_window(req, None).await
+}
+
+pub(super) async fn run_ai_with_window(mut req: AiRequest, local_window: Option<usize>) -> Result<Value, AiError> {
     let mut veil = Veil::new(
         [req.api_key.as_deref(), req.web.custom().map(SearchClient::api_key)]
             .into_iter()
             .flatten(),
     );
-    req.system_prompt = veil.cover(&req.system_prompt);
-    req.payload = veil.cover(&req.payload);
+    req.system_prompt = veil.cover_owned(req.system_prompt);
+    req.payload = veil.cover_owned(req.payload);
     req.system_prompt.push_str(veil.note());
-    run_provider(req).await.map(|answer| veil.uncover(answer))
+    run_provider(req, local_window).await.map(|answer| veil.uncover(answer))
 }
 
-async fn run_provider(req: AiRequest) -> Result<Value, AiError> {
+async fn run_provider(req: AiRequest, local_window: Option<usize>) -> Result<Value, AiError> {
     if req.provider.kind == ProviderKind::ClaudeCli {
         let bin = req
             .bin
@@ -340,6 +364,7 @@ async fn run_provider(req: AiRequest) -> Result<Value, AiError> {
             .or_else(|| std::env::var_os("DURAGON_CLAUDE_BIN").map(PathBuf::from))
             .or_else(|| req.provider.command.as_deref().filter(|s| !s.trim().is_empty()).map(PathBuf::from));
         let mcp = req.mcp_launch();
+        let web_env = req.web.custom().and_then(|c| McpLaunch::web_env_for_engine(c.engine()));
         return run_claude_with_thinking(
             ClaudeRequest {
                 model: req.model,
@@ -353,6 +378,7 @@ async fn run_provider(req: AiRequest) -> Result<Value, AiError> {
                 mcp,
             },
             req.thinking,
+            Some(web_env),
         )
         .await;
     }
@@ -368,7 +394,7 @@ async fn run_provider(req: AiRequest) -> Result<Value, AiError> {
             ProviderKind::OpenAi => run_openai(&req).await,
             ProviderKind::Anthropic => run_anthropic(&req).await,
             ProviderKind::Gemini => run_gemini(&req).await,
-            ProviderKind::Ollama | ProviderKind::Local => run_local(&req).await,
+            ProviderKind::Ollama | ProviderKind::Local => run_local_with_window(&req, local_window).await,
         }
     };
 

@@ -28,20 +28,37 @@ fn escape(s: &str, out: &mut String) {
     }
 }
 
-fn unsafe_value(v: &str) -> bool {
-    let v = v.to_ascii_lowercase();
-    ["url(", "expression", "javascript:", "@import", "-moz-binding", "behavior"]
-        .iter()
-        .any(|bad| v.contains(bad))
+fn contains_ascii_ci(haystack: &str, needle: &[u8]) -> bool {
+    haystack
+        .as_bytes()
+        .windows(needle.len())
+        .any(|w| w.eq_ignore_ascii_case(needle))
 }
 
-fn clean_style(style: &str) -> String {
-    style
-        .split(';')
-        .map(str::trim)
-        .filter(|d| !d.is_empty() && !unsafe_value(d))
-        .collect::<Vec<_>>()
-        .join(";")
+fn unsafe_value(v: &str) -> bool {
+    const BAD: [&[u8]; 6] = [
+        b"url(",
+        b"expression",
+        b"javascript:",
+        b"@import",
+        b"-moz-binding",
+        b"behavior",
+    ];
+    BAD.iter().any(|bad| contains_ascii_ci(v, bad))
+}
+
+fn write_clean_style(style: &str, out: &mut String) {
+    let mut first = true;
+    for decl in style.split(';').map(str::trim) {
+        if decl.is_empty() || unsafe_value(decl) {
+            continue;
+        }
+        if !first {
+            out.push(';');
+        }
+        first = false;
+        escape(decl, out);
+    }
 }
 
 fn write(node: Node, out: &mut String, root: bool) {
@@ -60,23 +77,26 @@ fn write(node: Node, out: &mut String, root: bool) {
         if a.namespace().is_some() || !ATTRIBUTES.contains(&a.name()) {
             continue;
         }
-        let value = if a.name() == "style" {
-            clean_style(a.value())
-        } else if a.name().starts_with("marker-") {
+        let attr_name = a.name();
+        let attr_val = a.value();
+        if attr_name == "style" {
+            out.push_str(" style=\"");
+            write_clean_style(attr_val, out);
+            out.push('"');
+            continue;
+        }
+        if attr_name.starts_with("marker-") {
             // The only markers are the arrowheads the renderer supplies; any other reference is dropped.
-            if !ARROWS.contains(&a.value()) {
+            if !ARROWS.contains(&attr_val) {
                 continue;
             }
-            a.value().to_string()
-        } else if unsafe_value(a.value()) {
+        } else if unsafe_value(attr_val) {
             continue;
-        } else {
-            a.value().to_string()
-        };
+        }
         out.push(' ');
-        out.push_str(a.name());
+        out.push_str(attr_name);
         out.push_str("=\"");
-        escape(&value, out);
+        escape(attr_val, out);
         out.push('"');
     }
     out.push('>');
@@ -143,7 +163,7 @@ pub fn sanitize(input: &str) -> Result<String, String> {
     if root.tag_name().name() != "svg" {
         return Err("root element is not <svg>".into());
     }
-    let mut out = String::new();
+    let mut out = String::with_capacity(input.len());
     write(root, &mut out, true);
     Ok(out)
 }

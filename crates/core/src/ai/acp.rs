@@ -8,7 +8,7 @@ use std::time::Duration;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 
 use super::all_but::all_but;
-use super::notes_mcp::{ACP_NOTES_TOOL_NAMES, ACP_WEB_TOOL_NAMES};
+use super::notes_mcp::{McpLaunch, ACP_NOTES_TOOL_NAMES, ACP_WEB_TOOL_NAMES};
 use super::quiet::{cli_command, AGY_OFF};
 use super::runner::{AiError, AiRequest};
 use super::schema_util::{extract_json, json_instruction};
@@ -117,7 +117,11 @@ pub async fn run_acp(req: &AiRequest) -> Result<Value, AiError> {
     let _init = wait_for_response(&mut reader, &mut stdin, init_id, grants, None).await?;
 
     // 2. session/new
-    let mcp_servers: Vec<Value> = mcp.into_iter().map(|m| m.acp_server_entry()).collect();
+    let web_env = req.web.custom().and_then(|c| McpLaunch::web_env_for_engine(c.engine()));
+    let mcp_servers: Vec<Value> = mcp
+        .into_iter()
+        .map(|m| m.acp_server_entry_with_env(web_env.clone()))
+        .collect();
     let new_id = next_id;
     next_id += 1;
     send_rpc(

@@ -19,13 +19,24 @@ pub(crate) struct BundledRevision {
     pub created_at: i64,
 }
 
-fn latest_revision(conn: &Connection, note_id: &str) -> rusqlite::Result<Option<(String, String, i64)>> {
+fn latest_revision_created_at(conn: &Connection, note_id: &str) -> rusqlite::Result<Option<i64>> {
     conn.prepare_cached(
-        "SELECT title, doc_json, created_at FROM note_revisions
+        "SELECT created_at FROM note_revisions
          WHERE note_id=?1 ORDER BY created_at DESC, rowid DESC LIMIT 1",
     )?
-    .query_row([note_id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+    .query_row([note_id], |r| r.get(0))
     .optional()
+}
+
+fn latest_revision_matches(conn: &Connection, note_id: &str, title: &str, doc_json: &str) -> rusqlite::Result<bool> {
+    Ok(conn
+        .prepare_cached(
+            "SELECT title = ?2 AND doc_json = ?3 FROM note_revisions
+             WHERE note_id=?1 ORDER BY created_at DESC, rowid DESC LIMIT 1",
+        )?
+        .query_row(params![note_id, title, doc_json], |r| r.get(0))
+        .optional()?
+        .unwrap_or(false))
 }
 
 fn insert_and_prune(
@@ -64,11 +75,11 @@ pub(super) fn maybe_snapshot_conn(
     plain: &str,
     now: i64,
 ) -> rusqlite::Result<()> {
-    if let Some((last_title, last_doc_json, last_created_at)) = latest_revision(conn, note_id)? {
-        if last_title == title && last_doc_json == doc_json {
+    if let Some(last_created_at) = latest_revision_created_at(conn, note_id)? {
+        if last_created_at > now - REVISION_INTERVAL_MS {
             return Ok(());
         }
-        if last_created_at > now - REVISION_INTERVAL_MS {
+        if latest_revision_matches(conn, note_id, title, doc_json)? {
             return Ok(());
         }
     }
@@ -81,10 +92,8 @@ pub(super) fn force_snapshot_conn(conn: &Connection, note_id: &str, now: i64) ->
         .query_row([note_id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
         .optional()?
         .ok_or_else(|| anyhow!("note not found: {note_id}"))?;
-    if let Some((last_title, last_doc_json, _)) = latest_revision(conn, note_id)? {
-        if last_title == title && last_doc_json == doc_json {
-            return Ok(());
-        }
+    if latest_revision_matches(conn, note_id, &title, &doc_json)? {
+        return Ok(());
     }
     insert_and_prune(conn, note_id, &title, &doc_json, &plain, now)?;
     Ok(())

@@ -6,6 +6,7 @@ use std::collections::BTreeMap;
 use std::io::{ErrorKind, Write};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
+use std::time::SystemTime;
 
 use crate::ai::search::resolve_search;
 use crate::consent::{asks, Asks};
@@ -15,37 +16,88 @@ use crate::model::{
 };
 use crate::private;
 
-#[derive(Debug, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct FileData {
     keys: BTreeMap<String, String>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct FileStamp {
+    modified: Option<SystemTime>,
+    len: u64,
+    #[cfg(unix)]
+    unix: (u64, u32, i64, i64),
+}
+
+fn file_stamp(meta: &std::fs::Metadata) -> FileStamp {
+    #[cfg(unix)]
+    use std::os::unix::fs::MetadataExt;
+    FileStamp {
+        modified: meta.modified().ok(),
+        len: meta.len(),
+        #[cfg(unix)]
+        unix: (meta.ino(), meta.mode(), meta.ctime(), meta.ctime_nsec()),
+    }
+}
+
 #[derive(Clone)]
 pub struct CredentialsStore {
     path: PathBuf,
-    lock: Arc<Mutex<()>>,
+    cache: Arc<Mutex<Option<(FileStamp, FileData)>>>,
 }
 
 impl CredentialsStore {
     pub fn new(path: PathBuf) -> Self {
-        Self { path, lock: Arc::new(Mutex::new(())) }
+        Self { path, cache: Arc::new(Mutex::new(None)) }
     }
 
     /// Only a missing file holds no keys. The parser's own message is left out, because it can quote a key.
-    fn read_file(&self) -> Result<FileData> {
+    fn read_file(&self, cache: &mut Option<(FileStamp, FileData)>) -> Result<FileData> {
         let unreadable = |why: String| anyhow!("The saved API keys in {} can't be read: {why}", self.path.display());
+        let meta = match std::fs::metadata(&self.path) {
+            Ok(m) => m,
+            Err(e) if e.kind() == ErrorKind::NotFound => {
+                *cache = None;
+                return Ok(FileData::default());
+            }
+            Err(e) => {
+                *cache = None;
+                return Err(unreadable(e.to_string()));
+            }
+        };
+        let stamp = file_stamp(&meta);
+        if let Some((cached_stamp, cached_data)) = cache.as_ref() {
+            if *cached_stamp == stamp {
+                return Ok(cached_data.clone());
+            }
+        }
         let raw = match std::fs::read(&self.path) {
             Ok(raw) => raw,
-            Err(e) if e.kind() == ErrorKind::NotFound => return Ok(FileData::default()),
-            Err(e) => return Err(unreadable(e.to_string())),
+            Err(e) if e.kind() == ErrorKind::NotFound => {
+                *cache = None;
+                return Ok(FileData::default());
+            }
+            Err(e) => {
+                *cache = None;
+                return Err(unreadable(e.to_string()));
+            }
         };
         private::file(&self.path);
-        serde_json::from_slice(&raw)
-            .map_err(|_| unreadable("the file is damaged. Repair it, or delete it and add the keys again.".into()))
+        let data: FileData = serde_json::from_slice(&raw).map_err(|_| {
+            *cache = None;
+            unreadable("the file is damaged. Repair it, or delete it and add the keys again.".into())
+        })?;
+        if let Ok(after) = std::fs::metadata(&self.path) {
+            *cache = Some((file_stamp(&after), data.clone()));
+        } else {
+            *cache = None;
+        }
+        Ok(data)
     }
 
-    fn write_file(&self, data: &FileData) -> Result<()> {
+    fn write_file(&self, cache: &mut Option<(FileStamp, FileData)>, data: &FileData) -> Result<()> {
+        *cache = None;
         if let Some(parent) = self.path.parent() {
             private::dir(parent)?;
         }
@@ -58,14 +110,17 @@ impl CredentialsStore {
         }
         std::fs::rename(&tmp, &self.path)?;
         private::file(&self.path);
+        if let Ok(meta) = std::fs::metadata(&self.path) {
+            *cache = Some((file_stamp(&meta), data.clone()));
+        }
         Ok(())
     }
 
     /// Resolves an API key: stored key in `credentials.json` first, then `env_var` fallback.
     /// An unreadable file may hold a key that outranks the environment's, so it is an error.
     pub fn resolve(&self, provider_id: &str, env_var: Option<&str>) -> Result<Option<String>> {
-        let _guard = self.lock.lock().unwrap_or_else(|e| e.into_inner());
-        let data = self.read_file()?;
+        let mut cache = self.cache.lock().unwrap_or_else(|e| e.into_inner());
+        let data = self.read_file(&mut cache)?;
         if let Some(k) = data.keys.get(provider_id).map(|s| s.trim()).filter(|s| !s.is_empty()) {
             return Ok(Some(k.to_string()));
         }
@@ -86,15 +141,15 @@ impl CredentialsStore {
 
     /// Stores or clears a key for `provider_id`.
     pub fn set_key(&self, provider_id: &str, key: &str) -> Result<()> {
-        let _guard = self.lock.lock().unwrap_or_else(|e| e.into_inner());
-        let mut data = self.read_file()?;
+        let mut cache = self.cache.lock().unwrap_or_else(|e| e.into_inner());
+        let mut data = self.read_file(&mut cache)?;
         let trimmed = key.trim();
         if trimmed.is_empty() {
             data.keys.remove(provider_id);
         } else {
             data.keys.insert(provider_id.to_string(), trimmed.to_string());
         }
-        self.write_file(&data)
+        self.write_file(&mut cache, &data)
     }
 
     pub fn delete_key(&self, provider_id: &str) -> Result<()> {
@@ -105,25 +160,25 @@ impl CredentialsStore {
         if provider_ids.is_empty() {
             return Ok(());
         }
-        let _guard = self.lock.lock().unwrap_or_else(|e| e.into_inner());
-        let mut data = self.read_file()?;
+        let mut cache = self.cache.lock().unwrap_or_else(|e| e.into_inner());
+        let mut data = self.read_file(&mut cache)?;
         let before = data.keys.len();
         data.keys.retain(|id, _| !provider_ids.contains(id));
         if data.keys.len() == before {
             return Ok(());
         }
-        self.write_file(&data)
+        self.write_file(&mut cache, &data)
     }
 
     pub fn status_for(&self, provider: &ProviderConfig) -> ProviderCredentialStatus {
-        let _guard = self.lock.lock().unwrap_or_else(|e| e.into_inner());
-        let data = self.read_file().map_err(|e| format!("{e:#}"));
+        let mut cache = self.cache.lock().unwrap_or_else(|e| e.into_inner());
+        let data = self.read_file(&mut cache).map_err(|e| format!("{e:#}"));
         status_from_data(&data, provider)
     }
 
     pub fn statuses(&self, providers: &[ProviderConfig]) -> Vec<ProviderCredentialStatus> {
-        let _guard = self.lock.lock().unwrap_or_else(|e| e.into_inner());
-        let data = self.read_file().map_err(|e| format!("{e:#}"));
+        let mut cache = self.cache.lock().unwrap_or_else(|e| e.into_inner());
+        let data = self.read_file(&mut cache).map_err(|e| format!("{e:#}"));
         providers.iter().map(|p| status_from_data(&data, p)).collect()
     }
 
@@ -133,14 +188,14 @@ impl CredentialsStore {
 
     /// Resolves all search engine keys under one lock and one `credentials.json` read.
     pub fn resolve_search_keys(&self) -> Result<Vec<(SearchEngine, Option<String>)>> {
-        let _guard = self.lock.lock().unwrap_or_else(|e| e.into_inner());
-        let data = self.read_file()?;
+        let mut cache = self.cache.lock().unwrap_or_else(|e| e.into_inner());
+        let data = self.read_file(&mut cache)?;
         Ok(search_keys_from_data(&data))
     }
 
     pub fn search_statuses(&self) -> Vec<SearchEngineCredentialStatus> {
-        let _guard = self.lock.lock().unwrap_or_else(|e| e.into_inner());
-        let data = self.read_file().map_err(|e| format!("{e:#}"));
+        let mut cache = self.cache.lock().unwrap_or_else(|e| e.into_inner());
+        let data = self.read_file(&mut cache).map_err(|e| format!("{e:#}"));
         SearchEngine::ALL
             .into_iter()
             .map(|engine| search_status_from_data(&data, engine))
@@ -150,8 +205,8 @@ impl CredentialsStore {
     fn search_statuses_and_keys(
         &self,
     ) -> (Vec<SearchEngineCredentialStatus>, Vec<(SearchEngine, Option<String>)>) {
-        let _guard = self.lock.lock().unwrap_or_else(|e| e.into_inner());
-        let data = self.read_file().map_err(|e| format!("{e:#}"));
+        let mut cache = self.cache.lock().unwrap_or_else(|e| e.into_inner());
+        let data = self.read_file(&mut cache).map_err(|e| format!("{e:#}"));
         let engines = SearchEngine::ALL
             .into_iter()
             .map(|engine| search_status_from_data(&data, engine))
