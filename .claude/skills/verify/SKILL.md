@@ -37,17 +37,19 @@ Read-only. Checks the PID is alive and is this checkout's `target/debug/duragon`
 
 ## Drive
 
-`$S/drive.sh <command>` is `duragon-drive` aimed at the current run. Commands (from `crates/app/src/verify/drive.rs` and `bin/duragon-drive.rs`):
+`$S/drive.sh <command>` is `duragon-drive` aimed at the current run. Commands come from `crates/app/src/verify/drive.rs` and `bin/duragon-drive.rs`. Snapshot fields are built in `verify/snapshot.rs`.
 
 - `snapshot` returns JSON state: `ready`, `failure`, `open_note_id`, `open_note_title`, `notes[]` (id, title, folder_id, has_open_question), `folders[]`, `minds[]`, `layers[]` (what is open, such as `modal:customize:general`, `chat`, `modal:palette`, `find-bar`, `sidebar:pinned`), `sidebar`, `toast`, `just_my_words`, `last_action`, `theme`, `threads` (count, open_count, open_id, thinking), `editor` (blocks, widgets such as `inline-answer:<id>`, scroll_y).
-- `keys "ctrl-n"` sends space-separated gpui keystrokes straight to the window (no focus needed). `type "text"` types characters. `Mod` is `ctrl` on Linux.
+- `keys "ctrl-n"` sends space-separated gpui keystrokes straight to the window (no focus needed). `type "text"` types characters. `Mod` is `ctrl` on Linux. It sends key-down only. GPUI presses a focused button on key-up of Enter or Space (`ClickEvent::Keyboard`), so `tab` moves the focus ring through a dialog, but `enter` or `space` on a focused button does nothing live (proven 2026-12-17 in Customize).
 - `wait ready [ms]` and `wait note_drawn [ms]`. Any other predicate errors.
 - `action open_note '{"id":"<id>"}'`, `action scroll_note '{"y":300}'`, `action scroll_code '{"index":0,"x":50}'`.
 - `click` and `hover` are accepted but always answer `error: there is nothing to act on yet`. The `TestId` names (`NoteRow`, `SidebarTrash`, ...) exist in `verify/test_id.rs` and are used by headless tests, not by the live driver.
 
 Default chords (`state/keymap.rs`): `ctrl-k` find or start a note, `ctrl-n` new note, `ctrl-j` chat, `ctrl-,` settings, `ctrl-f` find in note, `ctrl-shift-c` copy note, `ctrl-shift-e` export, `ctrl-shift-.` just my words, `ctrl-enter` ask Mind about selection, `escape` closes the newest open surface.
 
-Drive limits. The live driver cannot click, so the sidebar (no chord), Trash, History, and any dialog control reached by mouse are not live-drivable. Prove those headless: `nix develop --command cargo test -p duragon-app --features test-support --test <file> -- --test-threads=1` (`lifecycle.rs` trash and history, `shell_polish.rs` sidebar, `settings_customize.rs` and `p2_customize.rs` settings). Say in the report which entry points you could not reach live.
+Drive limits. The live driver cannot click or press a focused button, so the sidebar (no chord), Trash, History, and every control inside a dialog are not live-drivable. Prove those headless: `nix develop --command cargo test -p duragon-app --features test-support --test <file> -- --test-threads=1` (`lifecycle.rs` trash and history, `shell.rs` folders, `p2_focusnav.rs` sidebar and dialog focus, `settings_customize.rs` and `p2_customize.rs` settings). Copy note (`ctrl-shift-c`) writes the user's system clipboard and export (`ctrl-shift-e`) opens a native save dialog, so prove both headless too (`lifecycle.rs`, `lifecycle_races.rs`). Say in the report which entry points you could not reach live.
+
+The machine has no `python3`, `jq` or `sqlite3`. `snapshot` prints pretty JSON, so read fields with `grep '"open_note_title"'`, or flatten with `tr -d '\n '` and `grep -o '"layers":\[[^]]*\]'`. Count notes with `grep -c '"has_open_question"'`. Write the snapshot to a file before grepping it: piping into a reader that exits early panics `duragon-drive` with a broken pipe.
 
 Pause 0.5 to 1 s after a key that opens a surface or a new note before typing, or the text is lost. Poll `snapshot` for AI results instead of sleeping long.
 
@@ -118,6 +120,6 @@ Idle CPU: start the release binary with `--data-dir <temp>` on a live Wayland wi
 
 ## Gotchas
 
-- AI features need a `claude` CLI. The app runs `$DURAGON_CLAUDE_BIN`, else `claude` from PATH, and the default provider is the Claude CLI. With no CLI installed, an addressed line or a chat message fails with no reply. `launch.sh --fake-claude` sets `DURAGON_CLAUDE_BIN` to a script that returns one canned answer in the reply shape to every call, logging calls to `$RUN/claude.calls` and stdin to `$RUN/claude.stdin`. Margin questions (`kind: question`, with `said` and `quote`) need a different JSON shape, so the canned answer does not exercise them live. Prove those with the real CLI (`cargo test -p duragon-core --test real_cli -- --ignored --nocapture <test>`) or the headless `e7_riddle.rs` and `p8_margin.rs` tests.
+- AI features need a `claude` CLI. The app runs `$DURAGON_CLAUDE_BIN`, else `claude` from PATH, and the default provider is the Claude CLI. With no CLI installed, an addressed line or a chat message fails with no reply. `launch.sh --fake-claude` sets `DURAGON_CLAUDE_BIN` to a script that returns one canned answer to every call, logging calls to `$RUN/claude.calls` and stdin to `$RUN/claude.stdin` (each request's `TARGET` line says which passage it was about). The answer parses as an addressed-line or chat reply, a margin question and a selection question alike (`said: true`, `kind: question`, `quote: "monad"`, `message`, `drawing: false`). A margin question therefore lands only on a line containing "monad". A drawn reply cannot be shown live: `drawing: true` chains a Draw call that needs `{svg}`, which the fake does not return. Prove answer quality with the real CLI (`cargo test -p duragon-core --test real_cli -- --ignored --nocapture <test>`) and drawings with headless `p7_chat_drawings.rs`.
 - The window theme follows the system. The test machine is dark.
 - `target/` is per worktree. A first build in a new worktree takes minutes and gigabytes. Clean the worktree's target dir when finished with it.
