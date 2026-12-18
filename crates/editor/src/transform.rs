@@ -95,7 +95,7 @@ impl Transaction {
         }
         let (mut from, mut to) = (from, to);
         let rf = self.doc().resolve(from).map_err(|e| StepError(e.to_string()))?;
-        let rt = self.doc().resolve(to).map_err(|e| StepError(e.to_string()))?;
+        let rt = if from == to { rf.clone() } else { self.doc().resolve(to).map_err(|e| StepError(e.to_string()))? };
         if fits_trivially(&rf, &rt, &slice) {
             return self.step(Step::replace(from, to, slice));
         }
@@ -192,7 +192,12 @@ impl Transaction {
                 to = point;
             }
         }
-        self.replace_range(from, to, Slice::from_nodes(vec![node]))
+        let slice = if node.is_text() && node.text().is_none_or(str::is_empty) {
+            Slice::empty()
+        } else {
+            Slice::from_fragment(Fragment::from_node(node))
+        };
+        self.replace_range(from, to, slice)
     }
 
     /// `Transform.deleteRange`: deletes a range, widening it to whole nodes where that keeps the doc valid.
@@ -200,7 +205,7 @@ impl Transaction {
         let (mut from, mut to) = (from, to);
         let doc = self.doc().clone();
         let mut rf = doc.resolve(from).map_err(|e| StepError(e.to_string()))?;
-        let mut rt = doc.resolve(to).map_err(|e| StepError(e.to_string()))?;
+        let mut rt = if from == to { rf.clone() } else { doc.resolve(to).map_err(|e| StepError(e.to_string()))? };
         if rf.parent().is_textblock() && rt.parent().is_textblock() && rf.start(rf.depth()) != rt.start(rt.depth()) && rf.parent_offset == 0 && rt.parent_offset == 0 {
             let shared = rf.shared_depth(to);
             let isolated = (shared + 1..=rf.depth()).any(|d| rf.node(d).ty().is_isolating()) || (shared + 1..=rt.depth()).any(|d| rt.node(d).ty().is_isolating());
@@ -377,9 +382,8 @@ impl Transaction {
             let m = before.parent().content_match_at(before.index(before.depth())).need("content match before the cut")?;
             self.clear_incompatible(at, &before_type, Some(m), convert.is_none())?;
         }
-        let mapping = self.mapping().slice_from(map_from);
-        let start = mapping.map(Pos::new(pos.get() - depth), Assoc::After);
-        let end = mapping.map(Pos::new(pos.get() + depth), Assoc::Before);
+        let start = self.mapping().map_from(map_from, Pos::new(pos.get() - depth), Assoc::After);
+        let end = self.mapping().map_from(map_from, Pos::new(pos.get() + depth), Assoc::Before);
         self.step(Step::Replace { from: start, to: end, slice: Slice::empty(), structure: true })?;
         if convert == Some(true) {
             let full = self.doc().resolve(start).map_err(|e| StepError(e.to_string()))?;
@@ -395,7 +399,7 @@ impl Transaction {
         for child in node.children() {
             if let Some(t) = child.text() {
                 for (i, _) in newlines(t) {
-                    let start = self.mapping().slice_from(map_from).map(Pos::new(pos.get() + 1 + offset + i as u32), Assoc::After);
+                    let start = self.mapping().map_from(map_from, Pos::new(pos.get() + 1 + offset + i as u32), Assoc::After);
                     self.replace_with(start, Pos::new(start.get() + 1), vec![Node::leaf(NodeType::HardBreak)])?;
                 }
             }
@@ -408,7 +412,7 @@ impl Transaction {
         let mut offset = 0;
         for child in node.children() {
             if child.ty().kind() == Kind::HardBreak {
-                let start = self.mapping().slice_from(map_from).map(Pos::new(pos.get() + 1 + offset), Assoc::After);
+                let start = self.mapping().map_from(map_from, Pos::new(pos.get() + 1 + offset), Assoc::After);
                 self.replace_with(start, Pos::new(start.get() + 1), vec![Node::new_text("\n", MarkSet::new())])?;
             }
             offset += child.size();

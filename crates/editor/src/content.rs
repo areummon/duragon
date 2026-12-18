@@ -101,25 +101,36 @@ impl ContentMatch {
         Some(cur)
     }
 
-    /// The creatable child kinds that can come next, with where each leads (ProseMirror's `next` edges).
-    pub fn edges(&self) -> Vec<(Kind, ContentMatch)> {
+    fn edge_kinds(&self) -> &'static [Kind] {
         let s = spec(self.parent);
         if self.state == 0 {
-            return s.prefix.map(|p| (p, Self { state: 1, ..*self })).into_iter().collect();
+            return match s.prefix {
+                Some(Kind::Title) => &[Kind::Title],
+                Some(Kind::Paragraph) => &[Kind::Paragraph],
+                _ => &[],
+            };
         }
-        match s.rest {
-            Some(set) => set.members().iter().map(|&k| (k, Self { state: 2, ..*self })).collect(),
-            None => Vec::new(),
-        }
+        s.rest.map_or(&[], Set::members)
+    }
+
+    /// The creatable child kinds that can come next, with where each leads (ProseMirror's `next` edges).
+    pub fn edges(&self) -> Vec<(Kind, ContentMatch)> {
+        let next_state = if self.state == 0 { 1 } else { 2 };
+        self.edge_kinds().iter().map(|&k| (k, Self { state: next_state, ..*self })).collect()
     }
 
     /// First creatable non-text child kind: ProseMirror's `defaultType`.
     pub fn default_type(&self) -> Option<NodeType> {
-        self.edges().into_iter().find(|(k, _)| *k != Kind::Text).and_then(|(k, _)| k.default_type())
+        self.edge_kinds().iter().copied().find(|&k| k != Kind::Text).and_then(Kind::default_type)
     }
 
     /// ProseMirror's `fillBefore`: the shortest run of nodes to insert so `after` (from `start_index`) fits.
     pub fn fill_before(&self, after: &Fragment, to_end: bool, start_index: usize) -> Option<Fragment> {
+        if let Some(done) = self.match_fragment(after, start_index, after.len()) {
+            if !to_end || done.valid_end() {
+                return Some(Fragment::empty());
+            }
+        }
         fn search(m: ContentMatch, after: &Fragment, to_end: bool, start: usize, seen: &mut Vec<ContentMatch>, types: &mut Vec<Kind>) -> Option<Fragment> {
             if let Some(done) = m.match_fragment(after, start, after.len()) {
                 if !to_end || done.valid_end() {
@@ -127,7 +138,9 @@ impl ContentMatch {
                     return Some(Fragment::from_vec(nodes?));
                 }
             }
-            for (k, next) in m.edges() {
+            let next_state = if m.state == 0 { 1 } else { 2 };
+            for &k in m.edge_kinds() {
+                let next = ContentMatch { state: next_state, ..m };
                 if k != Kind::Text && !seen.contains(&next) {
                     seen.push(next);
                     types.push(k);
@@ -168,7 +181,9 @@ impl ContentMatch {
                 return Some(out);
             }
             let from_type = arena[here].kind.is_some();
-            for (k, next) in m.edges() {
+            let next_state = if m.state == 0 { 1 } else { 2 };
+            for &k in m.edge_kinds() {
+                let next = ContentMatch { state: next_state, ..m };
                 if !k.is_leaf() && !seen.contains(&k) && (!from_type || next.valid_end()) {
                     seen.push(k);
                     arena.push(Active { m: ContentMatch::start(k), kind: Some(k), via: Some(here) });
@@ -213,8 +228,9 @@ impl NodeType {
     /// ProseMirror's `compatibleContent`: two parents whose content can start with a common child may be joined.
     pub fn compatible_content(&self, other: &NodeType) -> bool {
         self.kind() == other.kind() || {
-            let (a, b) = (self.content_match().edges(), other.content_match().edges());
-            a.iter().any(|(x, _)| b.iter().any(|(y, _)| x == y))
+            let a = self.content_match().edge_kinds();
+            let b = other.content_match().edge_kinds();
+            a.iter().any(|x| b.contains(x))
         }
     }
 }

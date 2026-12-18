@@ -44,10 +44,10 @@ impl ResolvedPos {
         if pos.get() > doc.content_size() {
             return Err(PosError(format!("position {} out of range", pos.get())));
         }
-        let mut path = Vec::new();
+        let mut path = Vec::with_capacity(4);
         let mut start = 0;
         let mut parent_offset = pos.get();
-        let mut node = doc.clone();
+        let mut node = doc;
         loop {
             let (index, offset) = node.content().find_index(parent_offset);
             let rem = parent_offset - offset;
@@ -55,7 +55,7 @@ impl ResolvedPos {
             if rem == 0 {
                 break;
             }
-            let child = node.child(index).clone();
+            let child = node.child(index);
             if child.is_text() {
                 if !child.text().unwrap_or("").is_char_boundary(rem as usize) {
                     return Err(PosError(format!("position {} splits a character", pos.get())));
@@ -139,6 +139,32 @@ impl ResolvedPos {
             return Some(self.parent().child(i).cut(0, off));
         }
         (i > 0).then(|| self.parent().child(i - 1).clone())
+    }
+    /// Zero-allocation slice of the text child immediately before this position, if any.
+    pub fn text_before(&self) -> Option<&str> {
+        let (i, off) = (self.index(self.depth()), self.text_offset());
+        if off > 0 {
+            let t = self.parent().child(i).text()?;
+            return Some(&t[..off as usize]);
+        }
+        if i > 0 {
+            return self.parent().child(i - 1).text();
+        }
+        None
+    }
+    /// Zero-allocation slice of the text child immediately after this position, if any.
+    pub fn text_after(&self) -> Option<&str> {
+        let parent = self.parent();
+        let (i, off) = (self.index(self.depth()), self.text_offset());
+        if i >= parent.child_count() {
+            return None;
+        }
+        let t = parent.child(i).text()?;
+        if off > 0 {
+            Some(&t[off as usize..])
+        } else {
+            Some(t)
+        }
     }
     /// Deepest depth at which this position and `other` share an ancestor.
     pub fn shared_depth(&self, other: Pos) -> u32 {

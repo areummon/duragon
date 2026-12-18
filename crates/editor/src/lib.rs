@@ -33,7 +33,7 @@ pub(crate) mod transform;
 pub mod tx;
 pub mod vim;
 
-pub use json::{parse_doc, to_json, to_saved_json};
+pub use json::{parse_doc, to_json, to_json_string, to_saved_json, to_saved_json_string};
 pub use mapping::{Assoc, MapResult, Mapping, StepMap};
 pub use node::{BlockKey, Fragment, Node};
 pub use pos::{NodeRange, Pos, ResolvedPos};

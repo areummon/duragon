@@ -1,4 +1,5 @@
 //! Pure slash and note-link inline menu triggers, filtering, and command execution.
+use std::borrow::Cow;
 use std::ops::Range;
 use std::sync::Arc;
 
@@ -163,8 +164,17 @@ fn has_code_mark(resolved: &crate::pos::ResolvedPos) -> bool {
     resolved.marks().contains(&Mark::Code)
 }
 
-fn text_before_caret(parent: &Node, parent_offset: u32) -> String {
-    let mut out = String::new();
+fn text_before_caret<'a>(parent: &'a Node, parent_offset: u32) -> Cow<'a, str> {
+    if parent_offset == 0 {
+        return Cow::Borrowed("");
+    }
+    if let Some(t) = parent.first_child().and_then(Node::text) {
+        let need = parent_offset as usize;
+        if need <= t.len() && t.is_char_boundary(need) {
+            return Cow::Borrowed(&t[..need]);
+        }
+    }
+    let mut out = String::with_capacity(parent_offset as usize);
     let mut acc = 0u32;
     for child in parent.children() {
         if acc >= parent_offset {
@@ -181,7 +191,7 @@ fn text_before_caret(parent: &Node, parent_offset: u32) -> String {
         }
         acc = next;
     }
-    out
+    Cow::Owned(out)
 }
 
 /// Matches `\[\[([^\]\n\u{FFFC}]*)$` against `before`.

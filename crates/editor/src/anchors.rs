@@ -78,11 +78,28 @@ fn collect_textblocks(node: &Node, base_pos: u32, first: &mut bool, text: &mut S
 
 /// Indexes every textblock in `doc`, joined by `"\n"`, recording each text node's document position.
 pub fn index_text(doc: &Node) -> TextIndex {
-    let mut text = String::new();
-    let mut runs = Vec::new();
+    let mut text = String::with_capacity(doc.content_size() as usize);
+    let mut runs = Vec::with_capacity(doc.child_count());
     let mut first = true;
     let mut cur = 0u32;
     for child in doc.children() {
+        collect_textblocks(child, cur, &mut first, &mut text, &mut runs);
+        cur += child.size();
+    }
+    TextIndex { text, runs }
+}
+
+fn index_text_blocks(doc: &Node, range: std::ops::RangeInclusive<usize>) -> TextIndex {
+    let start = *range.start();
+    let end = (*range.end()).min(doc.child_count().saturating_sub(1));
+    if start > end || doc.child_count() == 0 {
+        return TextIndex::default();
+    }
+    let mut text = String::new();
+    let mut runs = Vec::with_capacity(end - start + 1);
+    let mut first = true;
+    let mut cur = doc.content().offset_of(start);
+    for child in &doc.children()[start..=end] {
         collect_textblocks(child, cur, &mut first, &mut text, &mut runs);
         cur += child.size();
     }
@@ -180,41 +197,61 @@ pub fn locate_line(index: &TextIndex, line: &str, taken: &HashSet<Pos>) -> Optio
     last
 }
 
+struct NormalizedIndex {
+    norm_text: String,
+    orig_start: Vec<u32>,
+    orig_end: Vec<u32>,
+}
+
+impl NormalizedIndex {
+    fn build(index: &TextIndex) -> Self {
+        let mut norm_text = String::with_capacity(index.text.len());
+        let mut orig_start: Vec<u32> = Vec::with_capacity(index.text.len());
+        let mut orig_end: Vec<u32> = Vec::with_capacity(index.text.len());
+        let mut in_ws = false;
+        for (idx, ch) in index.text.char_indices() {
+            let idx32 = idx as u32;
+            let len = ch.len_utf8();
+            let end32 = (idx + len) as u32;
+            if ch.is_whitespace() {
+                if !in_ws && !norm_text.is_empty() {
+                    norm_text.push(' ');
+                    orig_start.push(idx32);
+                    orig_end.push(end32);
+                    in_ws = true;
+                }
+            } else {
+                in_ws = false;
+                norm_text.push(ch);
+                for _ in 0..len {
+                    orig_start.push(idx32);
+                    orig_end.push(end32);
+                }
+            }
+        }
+        Self { norm_text, orig_start, orig_end }
+    }
+
+    fn locate(&self, index: &TextIndex, quote: &str) -> Option<Range<Pos>> {
+        let norm_quote = normalize_ws(quote);
+        if norm_quote.is_empty() {
+            return None;
+        }
+        let match_at = self.norm_text.find(&norm_quote)?;
+        let match_end = match_at + norm_quote.len();
+        let raw_start = *self.orig_start.get(match_at)? as usize;
+        let raw_end = *self.orig_end.get(match_end.checked_sub(1)?)? as usize;
+        range_from_bytes(index, raw_start, raw_end.saturating_sub(raw_start))
+    }
+}
+
 /// Whitespace-normalized fallback: collapses runs of whitespace to a single ASCII space and maps the
 /// matched span back to the original document range.
 pub fn locate_normalized(index: &TextIndex, quote: &str) -> Option<Range<Pos>> {
-    let norm_quote = normalize_ws(quote);
-    if norm_quote.is_empty() {
+    if quote.trim().is_empty() {
         return None;
     }
-    let mut norm_text = String::with_capacity(index.text.len());
-    // `orig_offsets[i]` is the byte offset in `index.text` of the character starting at byte `i` of `norm_text`.
-    let mut orig_start: Vec<usize> = Vec::with_capacity(index.text.len());
-    let mut orig_end: Vec<usize> = Vec::with_capacity(index.text.len());
-    let mut in_ws = false;
-    for (idx, ch) in index.text.char_indices() {
-        if ch.is_whitespace() {
-            if !in_ws && !norm_text.is_empty() {
-                norm_text.push(' ');
-                orig_start.push(idx);
-                orig_end.push(idx + ch.len_utf8());
-                in_ws = true;
-            }
-        } else {
-            in_ws = false;
-            let len = ch.len_utf8();
-            norm_text.push(ch);
-            for _ in 0..len {
-                orig_start.push(idx);
-                orig_end.push(idx + len);
-            }
-        }
-    }
-    let match_at = norm_text.find(&norm_quote)?;
-    let match_end = match_at + norm_quote.len();
-    let raw_start = *orig_start.get(match_at)?;
-    let raw_end = *orig_end.get(match_end.checked_sub(1)?)?;
-    range_from_bytes(index, raw_start, raw_end.saturating_sub(raw_start))
+    NormalizedIndex::build(index).locate(index, quote)
 }
 
 fn normalize_ws(s: &str) -> String {
@@ -271,12 +308,89 @@ pub fn doc_text_between(doc: &Node, from: Pos, to: Pos) -> String {
     out
 }
 
+fn doc_text_equals(doc: &Node, from: Pos, to: Pos, quote: &str) -> bool {
+    if from >= to || to.get() > doc.content_size() {
+        return quote.is_empty();
+    }
+    let target = quote.as_bytes();
+    let mut matched = 0usize;
+    let mut ok = true;
+    let mut separated = true;
+    let mut visit = |node: &Node, pos: u32, _parent: Option<&Node>, _idx: usize| -> bool {
+        if !ok {
+            return false;
+        }
+        if let Some(t) = node.text() {
+            let start = from.get().saturating_sub(pos) as usize;
+            let end = (to.get() - pos).min(node.size()) as usize;
+            if start < end && end <= t.len() && t.is_char_boundary(start) && t.is_char_boundary(end) {
+                let slice = &t.as_bytes()[start..end];
+                if matched + slice.len() > target.len() || &target[matched..matched + slice.len()] != slice {
+                    ok = false;
+                    return false;
+                }
+                matched += slice.len();
+                separated = false;
+            }
+            return false;
+        }
+        if matches!(node.ty(), NodeType::NoteLink { .. }) {
+            return false;
+        }
+        if node.is_textblock() && !separated && pos >= from.get() {
+            if matched >= target.len() || target[matched] != b'\n' {
+                ok = false;
+                return false;
+            }
+            matched += 1;
+            separated = true;
+        }
+        true
+    };
+    doc.content().nodes_between(from.get(), to.get(), &mut visit, 0, Some(doc));
+    ok && matched == target.len()
+}
+
+struct MappedRange {
+    from: Pos,
+    to: Pos,
+    untouched: bool,
+}
+
+fn map_anchor_range(mapping: &crate::mapping::Mapping, r: &Range<Pos>) -> MappedRange {
+    if mapping.is_empty() {
+        return MappedRange { from: r.start, to: r.end, untouched: true };
+    }
+    if mapping.has_mirrors() {
+        let from = mapping.map(r.start, Assoc::After);
+        let to = mapping.map(r.end, Assoc::Before);
+        return MappedRange { from, to, untouched: false };
+    }
+    let mut cur_start = r.start;
+    let mut cur_end = r.end;
+    let mut touched = false;
+    for sm in mapping.maps() {
+        if !touched {
+            sm.for_each(|old_start, old_end, _, _| {
+                if old_end >= cur_start.get() && old_start <= cur_end.get() {
+                    touched = true;
+                }
+            });
+        }
+        cur_start = sm.map(cur_start, Assoc::After);
+        cur_end = sm.map(cur_end, Assoc::Before);
+    }
+    MappedRange { from: cur_start, to: cur_end, untouched: !touched }
+}
+
 /// Tracks placed document ranges for every open thread, mapping them through transactions and
 /// re-placing any that were newly added or whose words were edited away.
 #[derive(Clone, Debug, Default)]
 pub struct Anchors {
     placed: HashMap<Arc<str>, Range<Pos>>,
+    placed_quotes: HashMap<Arc<str>, Arc<str>>,
     last_known: HashMap<Arc<str>, Pos>,
+    checked_unplaced: HashSet<(Arc<str>, Arc<str>)>,
 }
 
 impl Anchors {
@@ -294,40 +408,114 @@ impl Anchors {
 
     pub fn clear(&mut self) {
         self.placed.clear();
+        self.placed_quotes.clear();
         self.last_known.clear();
+        self.checked_unplaced.clear();
     }
 
     /// Maps existing placements through `applied.mapping`, keeps each placement whose text still
     /// matches its quote, and re-places the rest against `applied.state.doc`.
     pub fn update(&mut self, requests: &[AnchorRequest], applied: &Applied) {
-        let mut kept: HashMap<Arc<str>, Range<Pos>> = HashMap::with_capacity(self.placed.len());
-        for (id, r) in &self.placed {
-            let from = applied.mapping.map(r.start, Assoc::After);
-            let to = applied.mapping.map(r.end, Assoc::Before);
-            if from < to {
-                kept.insert(id.clone(), from..to);
-            }
-            self.last_known.insert(id.clone(), from);
+        if requests.is_empty() && self.placed.is_empty() && self.last_known.is_empty() && self.checked_unplaced.is_empty() {
+            return;
         }
-        self.place_with_kept(&applied.state.doc, requests, &kept);
+        if requests.is_empty() {
+            self.clear();
+            return;
+        }
+        let doc = &applied.state.doc;
+        let doc_size = doc.content_size();
+        let mut ranges: HashMap<Arc<str>, Range<Pos>> = HashMap::with_capacity(requests.len());
+        let mut quotes: HashMap<Arc<str>, Arc<str>> = HashMap::with_capacity(requests.len());
+        let mut needs_full: Vec<&AnchorRequest> = Vec::new();
+        let mut previously_unplaced: Vec<&AnchorRequest> = Vec::new();
+
+        for req in requests {
+            if let Some(old_r) = self.placed.get(&req.thread) {
+                let MappedRange { from, to, untouched } = map_anchor_range(&applied.mapping, old_r);
+                self.last_known.insert(req.thread.clone(), from);
+                if from < to && to.get() <= doc_size {
+                    let quote_same = self.placed_quotes.get(&req.thread).is_some_and(|q| q == &req.quote);
+                    let still_valid = if untouched && quote_same && (to.get() - from.get() == old_r.end.get() - old_r.start.get()) {
+                        true
+                    } else {
+                        doc_text_equals(doc, from, to, &req.quote)
+                    };
+                    if still_valid {
+                        ranges.insert(req.thread.clone(), from..to);
+                        quotes.insert(req.thread.clone(), req.quote.clone());
+                        continue;
+                    }
+                }
+                needs_full.push(req);
+            } else if self.checked_unplaced.contains(&(req.thread.clone(), req.quote.clone())) {
+                previously_unplaced.push(req);
+            } else {
+                needs_full.push(req);
+            }
+        }
+
+        if !needs_full.is_empty() {
+            let index = index_text(doc);
+            let mut norm_index: Option<NormalizedIndex> = None;
+            let search_prev = applied.doc_changed && !previously_unplaced.is_empty();
+            let iter = needs_full.into_iter().chain(if search_prev { previously_unplaced.into_iter() } else { Vec::new().into_iter() });
+            self.search_requests(requests, iter, &index, &mut norm_index, &mut ranges, &mut quotes);
+        } else if applied.doc_changed && !previously_unplaced.is_empty() {
+            let maps = applied.mapping.maps();
+            let mut min_pos = u32::MAX;
+            let mut max_pos = 0u32;
+            for (idx, sm) in maps.iter().enumerate() {
+                sm.for_each(|_, _, ns, ne| {
+                    let s = applied.mapping.map_from(idx + 1, Pos::new(ns), Assoc::Before).get();
+                    let e = applied.mapping.map_from(idx + 1, Pos::new(ne), Assoc::After).get();
+                    min_pos = min_pos.min(s);
+                    max_pos = max_pos.max(e);
+                });
+            }
+            if min_pos <= max_pos {
+                let max_quote_bytes = previously_unplaced.iter().map(|r| r.quote.len()).max().unwrap_or(0);
+                let pad = (max_quote_bytes as u32).saturating_mul(2).saturating_add(64);
+                let win_lo = min_pos.saturating_sub(pad);
+                let win_hi = max_pos.saturating_add(pad).min(doc_size);
+                let total_blocks = doc.child_count();
+                let (lo_blk, _) = doc.top_level_at(Pos::new(win_lo));
+                let (hi_blk, _) = doc.top_level_at(Pos::new(win_hi));
+                let index = if total_blocks == 0 || (hi_blk - lo_blk + 1) * 2 > total_blocks {
+                    index_text(doc)
+                } else {
+                    index_text_blocks(doc, lo_blk..=hi_blk)
+                };
+                let mut norm_index: Option<NormalizedIndex> = None;
+                self.search_requests(requests, previously_unplaced.into_iter(), &index, &mut norm_index, &mut ranges, &mut quotes);
+            }
+        }
+
+        let live: HashSet<&Arc<str>> = requests.iter().map(|r| &r.thread).collect();
+        self.last_known.retain(|k, _| live.contains(k));
+        self.checked_unplaced.retain(|(id, q)| live.contains(id) && !ranges.contains_key(id) && requests.iter().any(|r| r.thread == *id && r.quote == *q));
+        self.placed = ranges;
+        self.placed_quotes = quotes;
     }
 
     /// Re-syncs anchor placements against `doc` when the thread list changed without a transaction.
     pub fn sync(&mut self, doc: &Node, requests: &[AnchorRequest]) {
-        let kept = self.placed.clone();
-        self.place_with_kept(doc, requests, &kept);
-    }
-
-    fn place_with_kept(&mut self, doc: &Node, requests: &[AnchorRequest], kept: &HashMap<Arc<str>, Range<Pos>>) {
-        let mut ranges: HashMap<Arc<str>, Range<Pos>> = HashMap::with_capacity(requests.len());
-        let mut lost: Vec<&AnchorRequest> = Vec::new();
+        self.checked_unplaced.clear();
+        if requests.is_empty() {
+            self.clear();
+            return;
+        }
         let doc_size = doc.content_size();
+        let mut ranges: HashMap<Arc<str>, Range<Pos>> = HashMap::with_capacity(requests.len());
+        let mut quotes: HashMap<Arc<str>, Arc<str>> = HashMap::with_capacity(requests.len());
+        let mut lost: Vec<&AnchorRequest> = Vec::new();
 
         for req in requests {
-            if let Some(r) = kept.get(&req.thread) {
-                if r.start < r.end && r.end.get() <= doc_size && doc_text_between(doc, r.start, r.end) == req.quote.as_ref() {
+            if let Some(r) = self.placed.get(&req.thread) {
+                if r.start < r.end && r.end.get() <= doc_size && doc_text_equals(doc, r.start, r.end, &req.quote) {
                     self.last_known.insert(req.thread.clone(), r.start);
                     ranges.insert(req.thread.clone(), r.clone());
+                    quotes.insert(req.thread.clone(), req.quote.clone());
                     continue;
                 }
             }
@@ -336,38 +524,120 @@ impl Anchors {
 
         if !lost.is_empty() {
             let index = index_text(doc);
-            for req in lost {
-                let taken: HashSet<Pos> = requests
-                    .iter()
-                    .filter(|o| o.quote == req.quote)
-                    .filter_map(|o| ranges.get(&o.thread).map(|r| r.start))
-                    .collect();
-                let preferred = self.last_known.get(&req.thread).copied();
-                let found = locate_line(&index, &req.quote, &taken)
-                    .or_else(|| locate_nearest(&index, &req.quote, preferred))
-                    .or_else(|| locate_normalized(&index, &req.quote));
-                if let Some(r) = found {
-                    self.last_known.insert(req.thread.clone(), r.start);
-                    ranges.insert(req.thread.clone(), r);
-                }
-            }
+            let mut norm_index: Option<NormalizedIndex> = None;
+            self.search_requests(requests, lost.into_iter(), &index, &mut norm_index, &mut ranges, &mut quotes);
         }
 
-        // Retain `last_known` only for live requests so it doesn't grow unbounded.
         let live: HashSet<&Arc<str>> = requests.iter().map(|r| &r.thread).collect();
         self.last_known.retain(|k, _| live.contains(k));
         self.placed = ranges;
+        self.placed_quotes = quotes;
+    }
+
+    fn search_requests<'a>(
+        &mut self,
+        requests: &[AnchorRequest],
+        to_search: impl Iterator<Item = &'a AnchorRequest>,
+        index: &TextIndex,
+        norm_index: &mut Option<NormalizedIndex>,
+        ranges: &mut HashMap<Arc<str>, Range<Pos>>,
+        quotes: &mut HashMap<Arc<str>, Arc<str>>,
+    ) {
+        for req in to_search {
+            let taken: HashSet<Pos> = requests
+                .iter()
+                .filter(|o| o.quote == req.quote)
+                .filter_map(|o| ranges.get(&o.thread).map(|r| r.start))
+                .collect();
+            let preferred = self.last_known.get(&req.thread).copied();
+            let found = locate_line(index, &req.quote, &taken)
+                .or_else(|| locate_nearest(index, &req.quote, preferred))
+                .or_else(|| {
+                    if req.quote.trim().is_empty() {
+                        return None;
+                    }
+                    let ni = norm_index.get_or_insert_with(|| NormalizedIndex::build(index));
+                    ni.locate(index, &req.quote)
+                });
+            if let Some(r) = found {
+                self.last_known.insert(req.thread.clone(), r.start);
+                ranges.insert(req.thread.clone(), r);
+                quotes.insert(req.thread.clone(), req.quote.clone());
+                self.checked_unplaced.remove(&(req.thread.clone(), req.quote.clone()));
+            } else {
+                self.checked_unplaced.insert((req.thread.clone(), req.quote.clone()));
+            }
+        }
     }
 
     /// Sorted, deduplicated top-level block indices that hold at least one placed anchor.
     pub fn covered_top_level_blocks(&self, doc: &Node) -> Vec<usize> {
+        let doc_size = doc.content_size();
         let mut blocks: Vec<usize> = self
             .placed
             .values()
-            .filter_map(|r| doc.resolve(r.start).ok().map(|res| res.index(0)))
+            .filter(|r| r.start.get() <= doc_size)
+            .map(|r| doc.content().find_index(r.start.get()).0)
             .collect();
         blocks.sort_unstable();
         blocks.dedup();
         blocks
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::json::parse_doc;
+    use crate::state::{EditorState, Selection};
+    use crate::tx::Origin;
+    use serde_json::json;
+
+    #[test]
+    fn previously_unplaced_anchor_is_found_via_local_window_when_typed() {
+        let mut content = vec![json!({ "type": "title", "content": [{ "type": "text", "text": "Large" }] })];
+        for i in 0..40 {
+            content.push(json!({ "type": "paragraph", "content": [{ "type": "text", "text": format!("Paragraph number {i} with filler text") }] }));
+        }
+        let doc = parse_doc(&json!({ "type": "doc", "content": content }), "Large").unwrap();
+        let state = EditorState::new(doc);
+        let reqs = vec![
+            AnchorRequest {
+                thread: "t1".into(),
+                quote: "Paragraph number 5".into(),
+                kind: AnchorKind::Question,
+                status: AnchorStatus::Open,
+            },
+            AnchorRequest {
+                thread: "t2".into(),
+                quote: "needle-phrase".into(),
+                kind: AnchorKind::Question,
+                status: AnchorStatus::Open,
+            },
+        ];
+        let mut anchors = Anchors::new();
+        anchors.sync(&state.doc, &reqs);
+        assert!(anchors.range("t1").is_some());
+        assert!(anchors.range("t2").is_none());
+
+        let mut sel_tr = state.tr(Origin::Command, 1);
+        sel_tr.set_selection(Selection::cursor(Pos::new(1)));
+        let applied = state.apply(sel_tr);
+        anchors.update(&reqs, &applied);
+        assert!(anchors.range("t1").is_some());
+        assert!(anchors.range("t2").is_none());
+
+        let state = applied.state;
+        let p30_start = state.doc.content().offset_of(31) + 1;
+        let mut edit_tr = state.tr(Origin::Input, 2);
+        edit_tr.insert_text("needle-phrase ", Some((Pos::new(p30_start), Pos::new(p30_start)))).unwrap();
+        let applied2 = state.apply(edit_tr);
+        anchors.update(&reqs, &applied2);
+        let r1 = anchors.range("t1").expect("t1 still placed");
+        let r2 = anchors.range("t2").expect("t2 found after typing");
+        assert_eq!(doc_text_between(&applied2.state.doc, r1.start, r1.end), "Paragraph number 5");
+        assert_eq!(doc_text_between(&applied2.state.doc, r2.start, r2.end), "needle-phrase");
+        assert!(doc_text_equals(&applied2.state.doc, r2.start, r2.end, "needle-phrase"));
+        assert!(!doc_text_equals(&applied2.state.doc, r2.start, r2.end, "needle-phras"));
     }
 }

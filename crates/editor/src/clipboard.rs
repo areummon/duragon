@@ -1,5 +1,6 @@
 //! Clipboard serialization and deserialization: plain text, internal ProseMirror slice JSON,
 //! and browser HTML paste (keeping schema marks and blocks, stripping unknown tags/styles).
+use std::borrow::Cow;
 use std::sync::Arc;
 
 use serde_json::{Map, Value};
@@ -113,7 +114,11 @@ pub fn paste(
 
     // Title accepts single-line plain text without marks.
     if from_r.parent().ty().kind() == Kind::Title && doc.resolve(to).ok().is_some_and(|r| r.parent().ty().kind() == Kind::Title) {
-        let single_line: String = plain.replace("\r\n", " ").replace(['\n', '\r'], " ");
+        let single_line: Cow<'_, str> = if plain.contains(['\r', '\n']) {
+            Cow::Owned(plain.replace("\r\n", " ").replace(['\n', '\r'], " "))
+        } else {
+            Cow::Borrowed(plain)
+        };
         if single_line.is_empty() && from == to {
             return None;
         }
@@ -123,7 +128,11 @@ pub fn paste(
 
     // CodeBlock accepts plain text (with newlines preserved) without marks.
     if from_r.parent().ty().kind() == Kind::CodeBlock && doc.resolve(to).ok().is_some_and(|r| r.parent().ty().kind() == Kind::CodeBlock) {
-        let normalized = plain.replace("\r\n", "\n").replace('\r', "\n");
+        let normalized: Cow<'_, str> = if plain.contains('\r') {
+            Cow::Owned(plain.replace("\r\n", "\n").replace('\r', "\n"))
+        } else {
+            Cow::Borrowed(plain)
+        };
         if normalized.is_empty() && from == to {
             return None;
         }
@@ -150,7 +159,11 @@ pub fn paste(
     if plain.is_empty() && from == to {
         return None;
     }
-    let normalized = plain.replace("\r\n", "\n").replace('\r', "\n");
+    let normalized: Cow<'_, str> = if plain.contains('\r') {
+        Cow::Owned(plain.replace("\r\n", "\n").replace('\r', "\n"))
+    } else {
+        Cow::Borrowed(plain)
+    };
     if !normalized.contains('\n') {
         tr.insert_text(&normalized, Some((from, to))).ok()?;
         return tr.doc_changed().then_some(tr);
