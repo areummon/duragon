@@ -34,6 +34,7 @@ fn req(id: &str, quote: &str, kind: AnchorKind) -> AnchorRequest {
     AnchorRequest {
         thread: Arc::from(id),
         quote: Arc::from(quote),
+        context: Arc::from(""),
         kind,
         status: AnchorStatus::Open,
     }

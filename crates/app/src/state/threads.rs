@@ -149,6 +149,7 @@ impl Threads {
                 anchors.push(AnchorRequest {
                     thread: Arc::from(t.id.as_str()),
                     quote: Arc::from(t.quote.as_str()),
+                    context: Arc::from(t.context.as_str()),
                     kind: match t.kind {
                         ThreadKind::Question => AnchorKind::Question,
                         ThreadKind::Reply => AnchorKind::Reply,

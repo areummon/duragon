@@ -369,6 +369,7 @@ fn margin_thread_selectable_after_placement_switch_and_move_to_margin() {
             note_id: note_id.clone(),
             kind: ThreadKind::Reply,
             quote: QUOTE.into(),
+            context: String::new(),
             status: ThreadStatus::Open,
             pinned: false,
             messages: vec![Message {

@@ -31,6 +31,7 @@ pub enum AnchorStatus {
 pub struct AnchorRequest {
     pub thread: Arc<str>,
     pub quote: Arc<str>,
+    pub context: Arc<str>,
     pub kind: AnchorKind,
     pub status: AnchorStatus,
 }
@@ -195,6 +196,45 @@ pub fn locate_line(index: &TextIndex, line: &str, taken: &HashSet<Pos>) -> Optio
         search_from = at + text[at..].chars().next().map_or(1, char::len_utf8);
     }
     last
+}
+
+/// Places `quote` inside the passage it was raised on. The `context` passage is found in the index (a whole
+/// line first, else exact, else whitespace-normalized), then the quote is searched only within that
+/// passage's bytes (exact, then whitespace-normalized). `None` when either is missing.
+fn locate_in_context(index: &TextIndex, quote: &str, context: &str) -> Option<Range<Pos>> {
+    if quote.is_empty() || context.is_empty() || context == quote {
+        return None;
+    }
+    let text = &index.text;
+    let whole_line = text.match_indices(context).find(|(at, _)| {
+        let end = at + context.len();
+        let line_start = text[..*at].rfind('\n').map_or(0, |n| n + 1);
+        let line_end = text[end..].find('\n').map_or(text.len(), |n| end + n);
+        text[line_start..*at].trim().is_empty() && text[end..line_end].trim().is_empty()
+    });
+    let (at, len) = match whole_line.or_else(|| text.match_indices(context).next()) {
+        Some((at, _)) => (at, context.len()),
+        None => normalized_span(text, context)?,
+    };
+    let span = &text[at..at + len];
+    let (off, qlen) = match span.find(quote) {
+        Some(i) => (i, quote.len()),
+        None => normalized_span(span, quote)?,
+    };
+    range_from_bytes(index, at + off, qlen)
+}
+
+/// Byte span of the whitespace-normalized `needle` within `haystack`, in `haystack`'s own offsets.
+fn normalized_span(haystack: &str, needle: &str) -> Option<(usize, usize)> {
+    let nn = normalize_ws(needle);
+    if nn.is_empty() {
+        return None;
+    }
+    let norm = NormalizedIndex::build(&TextIndex { text: haystack.to_string(), runs: Vec::new() });
+    let m = norm.norm_text.find(&nn)?;
+    let s = *norm.orig_start.get(m)? as usize;
+    let e = *norm.orig_end.get(m + nn.len() - 1)? as usize;
+    Some((s, e - s))
 }
 
 struct NormalizedIndex {
@@ -550,7 +590,9 @@ impl Anchors {
                 .filter_map(|o| ranges.get(&o.thread).map(|r| r.start))
                 .collect();
             let preferred = self.last_known.get(&req.thread).copied();
-            let found = locate_line(index, &req.quote, &taken)
+            let in_context = if preferred.is_none() { locate_in_context(index, &req.quote, &req.context) } else { None };
+            let found = in_context
+                .or_else(|| locate_line(index, &req.quote, &taken))
                 .or_else(|| locate_nearest(index, &req.quote, preferred))
                 .or_else(|| {
                     if req.quote.trim().is_empty() {
@@ -605,12 +647,14 @@ mod tests {
             AnchorRequest {
                 thread: "t1".into(),
                 quote: "Paragraph number 5".into(),
+                context: "".into(),
                 kind: AnchorKind::Question,
                 status: AnchorStatus::Open,
             },
             AnchorRequest {
                 thread: "t2".into(),
                 quote: "needle-phrase".into(),
+                context: "".into(),
                 kind: AnchorKind::Question,
                 status: AnchorStatus::Open,
             },
@@ -639,5 +683,46 @@ mod tests {
         assert_eq!(doc_text_between(&applied2.state.doc, r2.start, r2.end), "needle-phrase");
         assert!(doc_text_equals(&applied2.state.doc, r2.start, r2.end, "needle-phrase"));
         assert!(!doc_text_equals(&applied2.state.doc, r2.start, r2.end, "needle-phras"));
+    }
+
+    fn monad_doc() -> Node {
+        parse_doc(
+            &json!({ "type": "doc", "content": [
+                { "type": "title", "content": [{ "type": "text", "text": "T" }] },
+                { "type": "paragraph", "content": [{ "type": "text", "text": "Hey Duragon, what is a monad?" }] },
+                { "type": "paragraph", "content": [{ "type": "text", "text": "A monad wraps values in context" }] },
+            ]}),
+            "T",
+        )
+        .unwrap()
+    }
+
+    fn placed_start(context: &str) -> u32 {
+        let doc = monad_doc();
+        let reqs = vec![AnchorRequest {
+            thread: "t".into(),
+            quote: "monad".into(),
+            context: context.into(),
+            kind: AnchorKind::Question,
+            status: AnchorStatus::Open,
+        }];
+        let mut anchors = Anchors::new();
+        anchors.sync(&doc, &reqs);
+        let r = anchors.range("t").expect("placed");
+        assert_eq!(doc_text_between(&doc, r.start, r.end), "monad");
+        r.start.get()
+    }
+
+    #[test]
+    fn context_places_a_repeated_quote_in_its_own_passage() {
+        let first = placed_start("");
+        let second = placed_start("A monad wraps values in context");
+        assert!(second > first);
+        assert_eq!(placed_start("Hey Duragon, what is a monad?"), first);
+    }
+
+    #[test]
+    fn missing_context_passage_falls_back_to_the_first_match() {
+        assert_eq!(placed_start("a passage that was deleted"), placed_start(""));
     }
 }

@@ -116,9 +116,9 @@ impl Db {
             put_revisions(tx, id, &b.revisions)?;
             for t in &b.threads {
                 tx.prepare_cached(
-                    "INSERT INTO threads(id,note_id,kind,quote,status,pinned,created_at) VALUES (?1,?2,?3,?4,?5,?6,?7)",
+                    "INSERT INTO threads(id,note_id,kind,quote,status,pinned,created_at,context) VALUES (?1,?2,?3,?4,?5,?6,?7,?8)",
                 )?
-                .execute(params![t.id, id, t.kind.as_str(), t.quote, t.status.as_str(), t.pinned, t.created_at])?;
+                .execute(params![t.id, id, t.kind.as_str(), t.quote, t.status.as_str(), t.pinned, t.created_at, t.context])?;
                 for m in &t.messages {
                     put_message(tx, id, Some(&t.id), m)?;
                 }

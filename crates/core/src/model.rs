@@ -545,6 +545,9 @@ pub struct Thread {
     pub note_id: String,
     pub kind: ThreadKind,
     pub quote: String,
+    /// The passage the thread was raised on; places the quote inside it when the quote repeats.
+    #[serde(default)]
+    pub context: String,
     pub status: ThreadStatus,
     pub pinned: bool,
     pub created_at: i64,

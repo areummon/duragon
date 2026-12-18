@@ -60,6 +60,7 @@ fn launch_answered(answer: &str) -> Harness {
             id: id.into(),
             note_id: note_id.clone(),
             quote: quote.into(),
+            context: String::new(),
             status: ThreadStatus::Open,
             kind,
             created_at: 1000,

@@ -304,6 +304,7 @@ fn inline_answer_reply_enter_and_backspace_submit_without_editing_note() {
         id: tid.clone(),
         note_id: note_id.clone(),
         quote: quote.into(),
+        context: String::new(),
         status: ThreadStatus::Open,
         kind: ThreadKind::Reply,
         created_at: 1000,

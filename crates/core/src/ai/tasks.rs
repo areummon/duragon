@@ -441,7 +441,7 @@ impl Ai {
             self.events.emit(CoreEvent::Quiet { note_id: note_id.into(), target: target.into() });
             return Ok(());
         };
-        let thread = self.db.create_thread(note_id, out.kind, &quote)?;
+        let thread = self.db.create_thread_with_context(note_id, out.kind, &quote, target)?;
         let reply = Reply { text: message, drawing: out.drawing, sources: &out.sources, symbols: &out.symbols, trimmed };
         self.deliver(&ctx, Lands::NewThread(thread), reply).await?;
         if out.kind == ThreadKind::Reply {
@@ -471,7 +471,7 @@ impl Ai {
             self.error(note_id, AiTask::Answer, "empty answer");
             return Ok(());
         }
-        let thread = self.db.create_thread(note_id, ThreadKind::Reply, target.trim_end())?;
+        let thread = self.db.create_thread_with_context(note_id, ThreadKind::Reply, target.trim_end(), target)?;
         self.deliver(&ctx, Lands::NewThread(thread), out.reply(trimmed)).await?;
         self.spawn_learn(&ctx, target);
         Ok(())
@@ -699,7 +699,7 @@ impl Ai {
             return Ok(());
         }
         let quote = resolve_quote(target, &out.quote).unwrap_or_else(|| target.trim().to_string());
-        let mut thread = self.db.create_thread(note_id, ThreadKind::Question, &quote)?;
+        let mut thread = self.db.create_thread_with_context(note_id, ThreadKind::Question, &quote, target)?;
         if let Some(q) = question {
             let q_msg = self.db.add_message(note_id, Some(&thread.id), Author::You, q, DrawingState::None)?;
             thread.messages.push(q_msg);
@@ -723,7 +723,7 @@ impl Ai {
             self.error(note_id, AiTask::Visualize, "no drawing brief returned");
             return Ok(());
         }
-        let thread = self.db.create_thread(note_id, ThreadKind::Question, target.trim())?;
+        let thread = self.db.create_thread_with_context(note_id, ThreadKind::Question, target.trim(), target)?;
         let reply = Reply { text: &out.message, drawing: true, sources: &[], symbols: &[], trimmed };
         self.deliver(&ctx, Lands::NewThread(thread), reply).await
     }

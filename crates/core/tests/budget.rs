@@ -22,7 +22,7 @@ fn thread(id: &str, quote: &str, status: ThreadStatus, texts: &[&str]) -> Thread
         .enumerate()
         .map(|(i, t)| msg(&format!("{id}{i}"), if i % 2 == 0 { Author::Riddled } else { Author::You }, t))
         .collect();
-    Thread { id: id.into(), note_id: "n".into(), kind: ThreadKind::Question, quote: quote.into(), status, pinned: false, created_at: 0, messages }
+    Thread { id: id.into(), note_id: "n".into(), kind: ThreadKind::Question, quote: quote.into(), context: String::new(), status, pinned: false, created_at: 0, messages }
 }
 
 fn whole(sections: &[Section]) -> String {

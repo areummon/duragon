@@ -79,6 +79,7 @@ fn thread_row(r: &Row) -> rusqlite::Result<Thread> {
         status: ThreadStatus::parse(status).unwrap_or(ThreadStatus::Open),
         pinned: r.get(5)?,
         created_at: r.get(6)?,
+        context: r.get(7)?,
         messages: Vec::new(),
     })
 }
@@ -86,7 +87,7 @@ fn thread_row(r: &Row) -> rusqlite::Result<Thread> {
 pub(super) fn read_threads(conn: &Connection, note_id: &str) -> rusqlite::Result<Vec<Thread>> {
     let mut threads: Vec<Thread> = conn
         .prepare_cached(
-            "SELECT id,note_id,kind,quote,status,pinned,created_at FROM threads
+            "SELECT id,note_id,kind,quote,status,pinned,created_at,context FROM threads
              WHERE note_id=?1 ORDER BY created_at, rowid",
         )?
         .query_map([note_id], thread_row)?
@@ -109,7 +110,7 @@ pub(super) fn read_threads(conn: &Connection, note_id: &str) -> rusqlite::Result
 fn read_open_threads(conn: &Connection, note_id: &str) -> rusqlite::Result<Vec<Thread>> {
     let mut threads: Vec<Thread> = conn
         .prepare_cached(
-            "SELECT id,note_id,kind,quote,status,pinned,created_at FROM threads
+            "SELECT id,note_id,kind,quote,status,pinned,created_at,context FROM threads
              WHERE note_id=?1 AND status='open' ORDER BY created_at, rowid",
         )?
         .query_map([note_id], thread_row)?
@@ -165,7 +166,7 @@ impl Db {
         let conn = self.conn();
         let mut t = conn
             .prepare_cached(
-                "SELECT id,note_id,kind,quote,status,pinned,created_at FROM threads WHERE id=?1",
+                "SELECT id,note_id,kind,quote,status,pinned,created_at,context FROM threads WHERE id=?1",
             )?
             .query_row([id], thread_row)
             .optional()?
@@ -176,18 +177,23 @@ impl Db {
     }
 
     pub fn create_thread(&self, note_id: &str, kind: ThreadKind, quote: &str) -> Result<Thread> {
+        self.create_thread_with_context(note_id, kind, quote, "")
+    }
+
+    pub fn create_thread_with_context(&self, note_id: &str, kind: ThreadKind, quote: &str, context: &str) -> Result<Thread> {
         let id = new_id();
         let created_at = now_ms();
         self.conn()
             .prepare_cached(
-                "INSERT INTO threads(id,note_id,kind,quote,status,pinned,created_at) VALUES (?1,?2,?3,?4,'open',0,?5)",
+                "INSERT INTO threads(id,note_id,kind,quote,status,pinned,created_at,context) VALUES (?1,?2,?3,?4,'open',0,?5,?6)",
             )?
-            .execute(params![id, note_id, kind.as_str(), quote, created_at])?;
+            .execute(params![id, note_id, kind.as_str(), quote, created_at, context])?;
         Ok(Thread {
             id,
             note_id: note_id.to_string(),
             kind,
             quote: quote.to_string(),
+            context: context.to_string(),
             status: ThreadStatus::Open,
             pinned: false,
             created_at,
