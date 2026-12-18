@@ -87,15 +87,18 @@ impl Tts {
 pub fn split_sentences(text: &str) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
     let mut cur = String::new();
-    let chars: Vec<char> = text.chars().collect();
-    for (i, &c) in chars.iter().enumerate() {
+    let mut cur_chars = 0usize;
+    let mut iter = text.chars().peekable();
+    while let Some(c) = iter.next() {
         cur.push(c);
+        cur_chars += 1;
         let end_punct = matches!(c, '.' | '!' | '?' | '…');
-        let next_break = chars.get(i + 1).is_none_or(|n| n.is_whitespace());
+        let next_break = iter.peek().is_none_or(|n| n.is_whitespace());
         let hard = c == '\n';
-        let long = cur.chars().count() > 220 && matches!(c, ',' | ';' | ':');
+        let long = cur_chars > 220 && matches!(c, ',' | ';' | ':');
         if (end_punct && next_break) || hard || long {
             push_chunk(&mut out, &mut cur);
+            cur_chars = 0;
         }
     }
     push_chunk(&mut out, &mut cur);

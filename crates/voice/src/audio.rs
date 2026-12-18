@@ -4,9 +4,8 @@ use anyhow::{anyhow, Result};
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use cpal::{FromSample, Sample, SampleFormat, SizedSample};
 use std::collections::VecDeque;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Sender};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Condvar, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
@@ -55,23 +54,20 @@ impl Resampler {
 }
 
 pub struct Capture {
-    stop: Arc<AtomicBool>,
+    stop: Option<Sender<()>>,
     join: Option<JoinHandle<()>>,
 }
 
 impl Capture {
     /// Starts the default input device; `tx` receives mono 16 kHz chunks.
     pub fn start(tx: Sender<Vec<f32>>) -> Result<Self> {
-        let stop = Arc::new(AtomicBool::new(false));
+        let (stop_tx, stop_rx) = mpsc::channel::<()>();
         let (ready_tx, ready_rx) = mpsc::channel::<Result<()>>();
-        let stop2 = stop.clone();
         let join = thread::Builder::new().name("duragon-capture".into()).spawn(move || {
             match open_input(tx) {
                 Ok(stream) => {
                     let _ = ready_tx.send(Ok(()));
-                    while !stop2.load(Ordering::Relaxed) {
-                        thread::sleep(Duration::from_millis(20));
-                    }
+                    let _ = stop_rx.recv();
                     drop(stream);
                 }
                 Err(e) => {
@@ -80,7 +76,7 @@ impl Capture {
             }
         })?;
         match ready_rx.recv() {
-            Ok(Ok(())) => Ok(Self { stop, join: Some(join) }),
+            Ok(Ok(())) => Ok(Self { stop: Some(stop_tx), join: Some(join) }),
             Ok(Err(e)) => Err(e),
             Err(_) => Err(anyhow!("capture thread died")),
         }
@@ -88,7 +84,7 @@ impl Capture {
 
     /// Stops capturing. Returns once the stream is closed and the sender dropped.
     pub fn stop(&mut self) {
-        self.stop.store(true, Ordering::Relaxed);
+        self.stop.take();
         if let Some(j) = self.join.take() {
             let _ = j.join();
         }
@@ -152,29 +148,51 @@ where
     Ok(stream)
 }
 
+struct PlayState {
+    queue: VecDeque<f32>,
+    cancelled: bool,
+    waiters: usize,
+}
+
 struct PlayShared {
-    queue: Mutex<VecDeque<f32>>,
-    stop: AtomicBool,
+    state: Mutex<PlayState>,
+    drained: Condvar,
+}
+
+/// Handle that cancels playback and wakes any thread waiting on the player's queue.
+#[derive(Clone)]
+pub struct PlayerCancel(Arc<PlayShared>);
+
+impl PlayerCancel {
+    pub fn cancel(&self) {
+        let mut s = self.0.state.lock().unwrap_or_else(|e| e.into_inner());
+        s.cancelled = true;
+        s.queue.clear();
+        self.0.drained.notify_all();
+    }
 }
 
 /// Plays mono audio queued with `push`. Dropping it, or `stop`, silences it at once.
 pub struct Player {
     shared: Arc<PlayShared>,
     rate: u32,
+    stop: Option<Sender<()>>,
     join: Option<JoinHandle<()>>,
 }
 
 impl Player {
     pub fn open() -> Result<Self> {
-        let shared = Arc::new(PlayShared { queue: Mutex::new(VecDeque::new()), stop: AtomicBool::new(false) });
+        let shared = Arc::new(PlayShared {
+            state: Mutex::new(PlayState { queue: VecDeque::new(), cancelled: false, waiters: 0 }),
+            drained: Condvar::new(),
+        });
+        let (stop_tx, stop_rx) = mpsc::channel::<()>();
         let (ready_tx, ready_rx) = mpsc::channel::<Result<u32>>();
         let s2 = shared.clone();
-        let join = thread::Builder::new().name("duragon-playback".into()).spawn(move || match open_output(s2.clone()) {
+        let join = thread::Builder::new().name("duragon-playback".into()).spawn(move || match open_output(s2) {
             Ok((stream, rate)) => {
                 let _ = ready_tx.send(Ok(rate));
-                while !s2.stop.load(Ordering::Relaxed) {
-                    thread::sleep(Duration::from_millis(10));
-                }
+                let _ = stop_rx.recv();
                 drop(stream);
             }
             Err(e) => {
@@ -182,32 +200,84 @@ impl Player {
             }
         })?;
         match ready_rx.recv() {
-            Ok(Ok(rate)) => Ok(Self { shared, rate, join: Some(join) }),
+            Ok(Ok(rate)) => Ok(Self { shared, rate, stop: Some(stop_tx), join: Some(join) }),
             Ok(Err(e)) => Err(e),
             Err(_) => Err(anyhow!("playback thread died")),
         }
+    }
+
+    pub fn rate(&self) -> u32 {
+        self.rate
+    }
+
+    pub fn cancel_handle(&self) -> PlayerCancel {
+        PlayerCancel(self.shared.clone())
     }
 
     /// Device rate; callers resample into it with `push`.
     pub fn push(&self, samples: &[f32], from_rate: u32) {
         let mut out = Vec::with_capacity(samples.len() * self.rate as usize / from_rate as usize + 1);
         Resampler::new(from_rate, self.rate).push(samples, &mut out);
-        self.shared.queue.lock().unwrap_or_else(|e| e.into_inner()).extend(out);
+        let mut s = self.shared.state.lock().unwrap_or_else(|e| e.into_inner());
+        if !s.cancelled {
+            s.queue.extend(out);
+        }
+    }
+
+    /// Blocks until queued audio drops to at most `max_samples`, or returns `false` if cancelled.
+    pub fn wait_for_room(&self, max_samples: usize) -> bool {
+        let mut s = self.shared.state.lock().unwrap_or_else(|e| e.into_inner());
+        s.waiters += 1;
+        while !s.cancelled && s.queue.len() > max_samples {
+            s = self.shared.drained.wait(s).unwrap_or_else(|e| e.into_inner());
+        }
+        s.waiters -= 1;
+        !s.cancelled
+    }
+
+    /// Blocks until all queued audio has been consumed by the output device, or returns `false` if cancelled.
+    pub fn wait_until_drained(&self) -> bool {
+        let mut s = self.shared.state.lock().unwrap_or_else(|e| e.into_inner());
+        s.waiters += 1;
+        while !s.cancelled && !s.queue.is_empty() {
+            s = self.shared.drained.wait(s).unwrap_or_else(|e| e.into_inner());
+        }
+        s.waiters -= 1;
+        !s.cancelled
+    }
+
+    /// Waits for `dur` so the hardware audio buffer finishes playing, returning immediately on cancel.
+    pub fn wait_tail(&self, dur: Duration) {
+        let s = self.shared.state.lock().unwrap_or_else(|e| e.into_inner());
+        let _ = self
+            .shared
+            .drained
+            .wait_timeout_while(s, dur, |st| !st.cancelled)
+            .unwrap_or_else(|e| e.into_inner());
     }
 
     pub fn queued(&self) -> usize {
-        self.shared.queue.lock().unwrap_or_else(|e| e.into_inner()).len()
+        self.shared.state.lock().unwrap_or_else(|e| e.into_inner()).queue.len()
     }
 
     pub fn clear(&self) {
-        self.shared.queue.lock().unwrap_or_else(|e| e.into_inner()).clear();
+        let mut s = self.shared.state.lock().unwrap_or_else(|e| e.into_inner());
+        s.queue.clear();
+        if s.waiters > 0 {
+            self.shared.drained.notify_all();
+        }
     }
 }
 
 impl Drop for Player {
     fn drop(&mut self) {
-        self.clear();
-        self.shared.stop.store(true, Ordering::Relaxed);
+        {
+            let mut s = self.shared.state.lock().unwrap_or_else(|e| e.into_inner());
+            s.cancelled = true;
+            s.queue.clear();
+            self.shared.drained.notify_all();
+        }
+        self.stop.take();
         if let Some(j) = self.join.take() {
             let _ = j.join();
         }
@@ -245,12 +315,19 @@ where
     Ok(device.build_output_stream(
         config,
         move |data: &mut [T], _| {
-            let mut q = shared.queue.lock().unwrap_or_else(|e| e.into_inner());
-            for frame in data.chunks_mut(channels) {
-                let v = q.pop_front().unwrap_or(0.0);
-                for s in frame {
-                    *s = T::from_sample(v);
+            let notify = {
+                let mut s = shared.state.lock().unwrap_or_else(|e| e.into_inner());
+                let had = !s.queue.is_empty();
+                for frame in data.chunks_mut(channels) {
+                    let v = s.queue.pop_front().unwrap_or(0.0);
+                    for sample in frame {
+                        *sample = T::from_sample(v);
+                    }
                 }
+                had && s.waiters > 0
+            };
+            if notify {
+                shared.drained.notify_all();
             }
         },
         |e| eprintln!("duragon: playback error: {e}"),
