@@ -101,6 +101,9 @@ impl Transaction {
     pub fn mapping(&self) -> &Mapping {
         &self.mapping
     }
+    pub(crate) fn into_mapping(self) -> Mapping {
+        self.mapping
+    }
     pub fn steps(&self) -> &[Step] {
         &self.steps
     }
@@ -157,7 +160,7 @@ impl Transaction {
     /// The selection after the transaction: the one set explicitly, else the old one mapped through the steps.
     pub fn selection(&self) -> Selection {
         if self.cur_selection_for < self.steps.len() {
-            return self.cur_selection.map(&self.doc, &self.mapping.slice_from(self.cur_selection_for));
+            return self.cur_selection.map(&self.doc, &self.mapping.view_from(self.cur_selection_for));
         }
         self.cur_selection
     }
@@ -253,14 +256,14 @@ impl Transaction {
 
     /// Maps a position made before step `from_step` to the current doc.
     pub fn map_from(&self, from_step: usize, pos: Pos, assoc: Assoc) -> Pos {
-        self.mapping.slice_from(from_step).map(pos, assoc)
+        self.mapping.map_from(from_step, pos, assoc)
     }
 
 }
 
 /// Offset of child `index` within `parent`'s content.
 pub fn offset_of(parent: &Node, index: usize) -> u32 {
-    parent.children()[..index.min(parent.child_count())].iter().map(Node::size).sum()
+    parent.content().offset_of(index)
 }
 
 

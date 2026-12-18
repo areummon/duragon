@@ -887,44 +887,26 @@ fn char_class(ch: char) -> CharClass {
 
 struct TextblockSpan {
     start: Pos,
-    end: Pos,
     node: Node,
 }
 
-fn collect_textblocks(doc: &Node) -> Vec<TextblockSpan> {
-    let mut out = Vec::new();
-    collect_textblocks_walk(doc, 0, &mut out);
-    out
-}
-
-fn collect_textblocks_walk(node: &Node, base: u32, out: &mut Vec<TextblockSpan>) {
-    let mut pos = base;
-    for child in node.children() {
-        if child.is_textblock() {
-            let start = pos + 1;
-            let end = start + child.content_size();
-            out.push(TextblockSpan { start: Pos::new(start), end: Pos::new(end), node: child.clone() });
-        } else if !child.is_leaf() {
-            collect_textblocks_walk(child, pos + 1, out);
+fn first_doc_textblock(doc: &Node) -> Option<TextblockSpan> {
+    let mut pos = 0u32;
+    for child in doc.children() {
+        if let Some((start, _, node)) = crate::commands::first_textblock_in(child, pos) {
+            return Some(TextblockSpan { start, node });
         }
         pos += child.size();
     }
+    None
 }
 
 fn adjacent_textblock(doc: &Node, pos: Pos, dir: i32) -> Option<TextblockSpan> {
-    let blocks = collect_textblocks(doc);
-    let idx = blocks.iter().position(|b| pos >= b.start && pos <= b.end);
-    match idx {
-        None => blocks.into_iter().next(),
-        Some(i) => {
-            let next = i as isize + dir as isize;
-            if next >= 0 && (next as usize) < blocks.len() {
-                Some(blocks.into_iter().nth(next as usize).unwrap())
-            } else {
-                None
-            }
-        }
+    let r = doc.resolve(pos).ok()?;
+    if !r.parent().is_textblock() {
+        return first_doc_textblock(doc);
     }
+    crate::commands::adjacent_textblock_from(&r, dir).map(|(start, _, node)| TextblockSpan { start, node })
 }
 
 /// Logical characters in a textblock, each with its document `Pos`.
@@ -973,23 +955,57 @@ impl BlockChars {
 }
 
 fn prev_char_pos(r: &ResolvedPos) -> Pos {
-    let bc = BlockChars::from_resolved(r);
-    let idx = bc.index_of(r.pos);
-    if idx == 0 { bc.start } else { bc.pos_at(idx - 1) }
+    if r.parent_offset == 0 {
+        return Pos::new(r.start(r.depth()));
+    }
+    if let Some(t) = r.text_before() {
+        if let Some(ch) = t.chars().next_back() {
+            return Pos::new(r.pos.get() - ch.len_utf8() as u32);
+        }
+    }
+    let idx = r.index(r.depth());
+    if idx > 0 {
+        return Pos::new(r.pos.get() - r.parent().child(idx - 1).size());
+    }
+    Pos::new(r.start(r.depth()))
 }
 
 fn next_char_pos(r: &ResolvedPos) -> Pos {
-    let bc = BlockChars::from_resolved(r);
-    let idx = bc.index_of(r.pos);
-    if idx >= bc.items.len() { bc.end } else { bc.pos_at(idx + 1) }
+    let end = Pos::new(r.end(r.depth()));
+    if r.pos >= end {
+        return end;
+    }
+    if let Some(t) = r.text_after() {
+        if let Some(ch) = t.chars().next() {
+            return Pos::new(r.pos.get() + ch.len_utf8() as u32);
+        }
+    }
+    let idx = r.index(r.depth());
+    if idx < r.parent().child_count() {
+        return Pos::new(r.pos.get() + r.parent().child(idx).size());
+    }
+    end
 }
 
 fn first_non_space_pos(r: &ResolvedPos) -> Pos {
     if r.depth() == 0 {
         return r.pos;
     }
-    let bc = BlockChars::from_resolved(r);
-    bc.items.iter().find(|&&(ch, _)| !ch.is_whitespace()).map_or(bc.start, |&(_, p)| p)
+    let start = r.start(r.depth());
+    let mut p = start;
+    for child in r.parent().children() {
+        if let Some(t) = child.text() {
+            for (bi, ch) in t.char_indices() {
+                if !ch.is_whitespace() {
+                    return Pos::new(p + bi as u32);
+                }
+            }
+            p += t.len() as u32;
+        } else {
+            return Pos::new(p);
+        }
+    }
+    Pos::new(start)
 }
 
 fn nearest_textblock_pos(doc: &Node, pos: Pos, bias: i32) -> Option<Pos> {
@@ -999,19 +1015,36 @@ fn nearest_textblock_pos(doc: &Node, pos: Pos, bias: i32) -> Option<Pos> {
             return Some(near_sel.from(doc));
         }
     }
-    let blocks = collect_textblocks(doc);
-    if blocks.is_empty() {
+    let (idx, block_start) = doc.content().find_index(pos.get());
+    if bias > 0 {
+        let mut cur = block_start;
+        for child in &doc.children()[idx.min(doc.child_count())..] {
+            if let Some((start, _, _)) = crate::commands::first_textblock_in(child, cur) {
+                if start >= pos {
+                    return Some(start);
+                }
+            }
+            cur += child.size();
+        }
+        let mut cur_end = doc.content_size();
+        for child in doc.children().iter().rev() {
+            cur_end -= child.size();
+            if let Some((start, _, _)) = crate::commands::last_textblock_in(child, cur_end) {
+                return Some(start);
+            }
+        }
         return None;
     }
-    if bias > 0 {
-        return Some(blocks.iter().find(|b| b.start >= pos).unwrap_or(blocks.last().unwrap()).start);
-    }
-    for b in blocks.iter().rev() {
-        if b.end <= pos {
-            return Some(b.end);
+    let mut cur_end = if idx < doc.child_count() { block_start + doc.child(idx).size() } else { doc.content_size() };
+    for child in doc.children()[..idx.saturating_add(1).min(doc.child_count())].iter().rev() {
+        cur_end -= child.size();
+        if let Some((_, end, _)) = crate::commands::last_textblock_in(child, cur_end) {
+            if end <= pos {
+                return Some(end);
+            }
         }
     }
-    Some(blocks[0].start)
+    first_doc_textblock(doc).map(|b| b.start)
 }
 
 fn scan_word_in_block(bc: &BlockChars, start_idx: isize, dir: isize) -> Option<usize> {
@@ -1142,21 +1175,58 @@ fn top_of_doc(doc: &Node) -> Pos {
     at_start(doc).from(doc)
 }
 
-fn bottom_of_doc(doc: &Node) -> Pos {
-    let blocks = collect_textblocks(doc);
-    if blocks.is_empty() {
-        return crate::state::at_end(doc).from(doc);
+fn visit_textblocks_rev(node: &Node, node_pos: u32, f: &mut impl FnMut(Pos, &Node) -> bool) -> bool {
+    if node.is_textblock() {
+        return f(Pos::new(node_pos + 1), node);
     }
-    let mut last_idx = blocks.len() - 1;
-    if last_idx > 1 && is_empty_line(&blocks[last_idx].node) {
-        last_idx -= 1;
+    if node.is_leaf() {
+        return true;
     }
-    for b in blocks[1..=last_idx].iter().rev() {
-        if b.node.content_size() > 0 {
-            return b.start;
+    let mut cur_end = node_pos + node.size() - 1;
+    for child in node.children().iter().rev() {
+        cur_end -= child.size();
+        if !visit_textblocks_rev(child, cur_end, f) {
+            return false;
         }
     }
-    blocks[last_idx].start
+    true
+}
+
+fn bottom_of_doc(doc: &Node) -> Pos {
+    let children = doc.children();
+    if children.is_empty() {
+        return crate::state::at_end(doc).from(doc);
+    }
+    let mut non_empty: Option<Pos> = None;
+    let mut last_tb: Option<(Pos, bool)> = None;
+    let mut second_last_tb: Option<Pos> = None;
+    let mut cur_end = doc.content_size();
+    for child in children[1..].iter().rev() {
+        cur_end -= child.size();
+        let cont = visit_textblocks_rev(child, cur_end, &mut |start, node| {
+            if node.content_size() > 0 {
+                non_empty = Some(start);
+                return false;
+            }
+            if last_tb.is_none() {
+                last_tb = Some((start, is_empty_line(node)));
+            } else if second_last_tb.is_none() {
+                second_last_tb = Some(start);
+            }
+            true
+        });
+        if !cont {
+            break;
+        }
+    }
+    if let Some(p) = non_empty {
+        return p;
+    }
+    match (last_tb, second_last_tb) {
+        (Some((_, true)), Some(prev)) => prev,
+        (Some((last, _)), _) => last,
+        (None, _) => first_doc_textblock(doc).map_or_else(|| crate::state::at_end(doc).from(doc), |b| b.start),
+    }
 }
 
 fn resolve_motion(state: &EditorState, pos: Pos, key: &str, lines: &dyn VisualLines) -> Option<Pos> {

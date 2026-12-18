@@ -49,8 +49,84 @@ impl LeafGeo {
     /// One rectangle per visual line that `range` touches, each the height of a caret.
     pub fn line_rects(&self, text: &str, range: Range<usize>) -> Vec<Bounds<Pixels>> {
         let g = &self.0;
-        // Walk the range one character at a time. A character that ends a visual line has its right edge at
-        // the upstream caret, which `position_for_index` would put on the next line.
+        let height = g.caret_height();
+        let end = range.end.min(g.len()).min(text.len());
+        let start = range.start.min(end);
+        if start >= end {
+            return Vec::new();
+        }
+        let pad = self.caret_pad();
+
+        if !text.as_bytes()[start..end].contains(&b'\n') {
+            let left = g.position_for_caret(Caret::new(start));
+            let right = g.position_for_caret(Caret::upstream(end));
+            if (right.y - left.y).abs() < px(1.) && right.x >= left.x {
+                return vec![Bounds::new(point(left.x, left.y + pad), size(right.x - left.x, height))];
+            }
+        }
+
+        let mut rects: Vec<Bounds<Pixels>> = Vec::new();
+        let push_rect = |rects: &mut Vec<Bounds<Pixels>>, left_x: Pixels, y: Pixels, right_x: Pixels| {
+            let w = (right_x - left_x).max(px(0.));
+            match rects.last_mut() {
+                Some(last) if (last.origin.y - y).abs() < px(1.) && (last.right() - left_x).abs() < px(0.75) => {
+                    last.size.width = right_x - last.origin.x;
+                }
+                _ => rects.push(Bounds::new(point(left_x, y), size(w, height))),
+            }
+        };
+
+        let mut seg_start = start;
+        while seg_start < end {
+            let seg_end = text[seg_start..end].find('\n').map_or(end, |rel| seg_start + rel);
+            let mut cur = seg_start;
+            while cur < seg_end {
+                let left = g.position_for_caret(Caret::new(cur));
+                let rest_right = g.position_for_caret(Caret::upstream(seg_end));
+                if (rest_right.y - left.y).abs() < px(1.) && rest_right.x >= left.x {
+                    push_rect(&mut rects, left.x, left.y, rest_right.x);
+                    break;
+                }
+                let first_next = (cur + text[cur..].chars().next().map_or(1, char::len_utf8)).min(seg_end);
+                let first_right = g.position_for_caret(Caret::upstream(first_next));
+                if (first_right.y - left.y).abs() >= px(1.) {
+                    cur = first_next;
+                    continue;
+                }
+                let mut lo_ok = first_next;
+                let mut lo_ok_pos = first_right;
+                let mut hi_bad = seg_end;
+                while lo_ok < hi_bad {
+                    let raw_mid = lo_ok + (hi_bad - lo_ok) / 2;
+                    let mut mid = floor_char_boundary(text, raw_mid);
+                    if mid <= lo_ok {
+                        mid = ceil_char_boundary(text, lo_ok + 1);
+                        if mid >= hi_bad {
+                            break;
+                        }
+                    }
+                    let pos = g.position_for_caret(Caret::upstream(mid));
+                    if (pos.y - left.y).abs() < px(1.) {
+                        lo_ok = mid;
+                        lo_ok_pos = pos;
+                    } else {
+                        hi_bad = mid;
+                    }
+                }
+                push_rect(&mut rects, left.x, left.y, lo_ok_pos.x);
+                cur = lo_ok;
+            }
+            seg_start = if seg_end < end { seg_end + 1 } else { end };
+        }
+        for r in &mut rects {
+            r.origin.y += pad;
+        }
+        rects
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn line_rects_reference(&self, text: &str, range: Range<usize>) -> Vec<Bounds<Pixels>> {
+        let g = &self.0;
         let height = g.caret_height();
         let mut rects: Vec<Bounds<Pixels>> = Vec::new();
         let end = range.end.min(g.len());
@@ -80,6 +156,22 @@ impl LeafGeo {
     pub fn caret_pad(&self) -> Pixels {
         (self.line_height() - self.caret_height()) / 2.
     }
+}
+
+fn floor_char_boundary(s: &str, mut i: usize) -> usize {
+    i = i.min(s.len());
+    while i > 0 && !s.is_char_boundary(i) {
+        i -= 1;
+    }
+    i
+}
+
+fn ceil_char_boundary(s: &str, mut i: usize) -> usize {
+    i = i.min(s.len());
+    while i < s.len() && !s.is_char_boundary(i) {
+        i += 1;
+    }
+    i
 }
 
 /// A leaf in a frame, with the map from its bytes to the document.
@@ -247,5 +339,93 @@ impl duragon_editor::vim::VisualLines for FrameGeometry {
 
     fn line_end(&self, pos: Pos) -> Pos {
         self.visual_line_edge(pos, true).unwrap_or(pos)
+    }
+}
+
+#[cfg(all(test, feature = "test-support"))]
+mod tests {
+    use super::*;
+    use crate::editor::stage::launch_stage;
+    use duragon_editor::parse_doc;
+    use serde_json::json;
+
+    fn assert_rects_match(actual: &[Bounds<Pixels>], expected: &[Bounds<Pixels>], label: &str) {
+        assert_eq!(actual.len(), expected.len(), "{label}: rect count mismatch: actual={actual:?}, expected={expected:?}");
+        for (i, (a, e)) in actual.iter().zip(expected).enumerate() {
+            assert!(
+                (a.origin.x - e.origin.x).abs() < px(0.5)
+                    && (a.origin.y - e.origin.y).abs() < px(0.5)
+                    && (a.size.width - e.size.width).abs() < px(0.5)
+                    && (a.size.height - e.size.height).abs() < px(0.5),
+                "{label}[{i}]: actual={a:?} vs expected={e:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn line_rects_fast_path_matches_char_reference() {
+        let wrapped = "The quick brown fox jumps over the lazy dog repeatedly so this paragraph wraps across several visual lines in a 690px column. ".repeat(3);
+        let utf8_wrapped = "日本語のテキストと🚀絵文字が混ざった長い段落で、複数行に折り返される場合でも正確に矩形が一致することを確認します。".repeat(3);
+        let doc = parse_doc(
+            &json!({
+                "type": "doc",
+                "content": [
+                    { "type": "title", "content": [{ "type": "text", "text": "Geometry" }] },
+                    { "type": "paragraph", "content": [{ "type": "text", "text": "Short single line." }] },
+                    { "type": "paragraph", "content": [{ "type": "text", "text": wrapped }] },
+                    {
+                        "type": "paragraph",
+                        "content": [
+                            { "type": "text", "text": "Line one before break" },
+                            { "type": "hardBreak" },
+                            { "type": "text", "text": "Line two after break" },
+                            { "type": "hardBreak" },
+                            { "type": "hardBreak" },
+                            { "type": "text", "text": "Line four" }
+                        ]
+                    },
+                    { "type": "paragraph", "content": [{ "type": "text", "text": utf8_wrapped }] }
+                ]
+            }),
+            "Geometry",
+        )
+        .expect("parse doc");
+
+        let mut h = launch_stage(doc, size(px(800.), px(900.)), false);
+        h.draw();
+
+        let view = h.view.clone();
+        h.cx.update(|cx| {
+            let geo_rc = view.read(cx).geometry();
+            let geo = geo_rc.borrow();
+            assert!(geo.leaves.len() >= 5, "expected at least 5 leaves, got {}", geo.leaves.len());
+            for leaf in geo.leaves.values() {
+                let text = &leaf.text;
+                let len = text.len();
+                let mut boundaries: Vec<usize> = text.char_indices().map(|(i, _)| i).collect();
+                boundaries.push(len);
+
+                let full = 0..len;
+                assert_rects_match(
+                    &leaf.geo.line_rects(text, full.clone()),
+                    &leaf.geo.line_rects_reference(text, full),
+                    "full",
+                );
+
+                let step = (boundaries.len() / 8).max(1);
+                for &s in boundaries.iter().step_by(step) {
+                    for &e in boundaries.iter().step_by(step) {
+                        if s <= e {
+                            let r = s..e;
+                            assert_rects_match(
+                                &leaf.geo.line_rects(text, r.clone()),
+                                &leaf.geo.line_rects_reference(text, r),
+                                &format!("sub {s}..{e}"),
+                            );
+                        }
+                    }
+                }
+            }
+        });
     }
 }

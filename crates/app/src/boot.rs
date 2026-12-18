@@ -25,16 +25,17 @@ pub fn start(cx: &mut App, dirs: &DataDirs, rt: tokio::runtime::Handle) -> anyho
     let services = Services::open(dirs, core_events, rt)?;
     // The stored settings are read here, before the first frame, so the theme on frame one is the saved one.
     // A read error falls back to defaults here so `Models::load` surfaces it as `Session::failure` instead of aborting.
-    let saved = match services.db.get_settings() {
-        Ok(s) => s,
+    let preloaded = match services.db.get_settings() {
+        Ok(s) => Some(s),
         Err(e) => {
             eprintln!("duragon: failed to read saved settings for initial theme, using defaults: {e:#}");
-            duragon_core::model::Settings::default()
+            None
         }
     };
-    theme::install(cx, theme::ThemeInputs::from_settings(&saved, theme::system_dark(cx)));
+    let initial_theme_settings = preloaded.as_ref().cloned().unwrap_or_default();
+    theme::install(cx, theme::ThemeInputs::from_settings(&initial_theme_settings, theme::system_dark(cx)));
     cx.set_global(services);
-    Models::load(cx);
+    Models::load_with_settings(cx, preloaded);
     events::pump(rx, cx);
     keymap::install(cx);
     crate::editor::bindings::bind(cx);

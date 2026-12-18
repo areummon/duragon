@@ -287,6 +287,7 @@ impl Render for Workspace {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.render_count += 1;
         crate::editor::math::release_evicted_images(window);
+        crate::views::drawing::release_evicted_images(window);
         if crate::theme::paint_switch(window, cx) {
             start_theme_cross_fade(window, cx);
         }
@@ -328,10 +329,31 @@ impl Render for Workspace {
             let tb = self.selection_toolbar.clone();
             let fb = self.find_bar.clone();
             self.observed_editor = active_editor.as_ref().map(|ed| {
-                let sub = cx.observe(ed, move |_, _, cx| {
-                    tb.update(cx, |_, cx| cx.notify());
-                    fb.update(cx, |_, cx| cx.notify());
-                    cx.notify();
+                let init = ed.read(cx);
+                let mut last_vim = (init.vim_mode(), init.vim_pending());
+                let mut was_menu_open = init.inline_menu().is_open();
+                let sub = cx.observe(ed, move |_, ed, cx| {
+                    let r = ed.read(cx);
+                    let has_sel = !r.state().selection.is_empty(&r.state().doc);
+                    let vim_state = (r.vim_mode(), r.vim_pending());
+                    let menu_open = r.inline_menu().is_open();
+                    let models = Models::get(cx);
+                    let find_open = models.layers.read(cx).is_open(&Layer::FindBar);
+                    let vim_enabled = models.settings.read(cx).value().vim_mode;
+
+                    if find_open {
+                        fb.update(cx, |_, cx| cx.notify());
+                    }
+                    if has_sel || tb.read(cx).needs_editor_notify() {
+                        tb.update(cx, |_, cx| cx.notify());
+                    }
+                    let vim_changed = vim_state != last_vim;
+                    last_vim = vim_state;
+                    let menu_active = menu_open || was_menu_open;
+                    was_menu_open = menu_open;
+                    if (vim_enabled && vim_changed) || menu_active {
+                        cx.notify();
+                    }
                 });
                 (ed.entity_id(), sub)
             });

@@ -58,8 +58,7 @@ fn main() {
         std::process::exit(2);
     };
 
-    let rt = tokio::runtime::Builder::new_multi_thread()
-        .worker_threads(2)
+    let rt = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
         .expect("tokio runtime");
@@ -100,67 +99,81 @@ fn main() {
             .expect("reaper thread");
     }
 
-    let stdin = io::stdin();
-    for line in stdin.lock().lines() {
-        let Ok(line) = line else { break };
-        if line.trim().is_empty() {
-            continue;
-        }
-        *last_activity.lock().unwrap_or_else(|e| e.into_inner()) = Instant::now();
-        let req: Req = match serde_json::from_str(&line) {
-            Ok(r) => r,
-            Err(e) => {
-                eprintln!("duragon-voice: bad request: {e}");
+    let (line_tx, mut line_rx) = tokio::sync::mpsc::unbounded_channel::<String>();
+    std::thread::Builder::new()
+        .name("duragon-voice-stdin".into())
+        .spawn(move || {
+            let stdin = io::stdin();
+            for line in stdin.lock().lines() {
+                let Ok(line) = line else { break };
+                if line_tx.send(line).is_err() {
+                    break;
+                }
+            }
+        })
+        .expect("stdin thread");
+
+    rt.block_on(async {
+        while let Some(line) = line_rx.recv().await {
+            if line.trim().is_empty() {
                 continue;
             }
-        };
-        let voice = voice.clone();
-        let stdout = stdout.clone();
-        let last = last_activity.clone();
-        rt.spawn(async move {
-            let res: anyhow::Result<Value> = match req.cmd {
-                Cmd::Status => serde_json::to_value(voice.status()).map_err(Into::into),
-                Cmd::Voices => serde_json::to_value(voice.voices()).map_err(Into::into),
-                Cmd::Install { kind } => voice.install(kind).await.map(|()| Value::Null),
-                Cmd::ListenStart { hands_free, model } => {
-                    tokio::task::spawn_blocking(move || voice.listen_start(hands_free, model))
-                        .await
-                        .map_err(|e| anyhow::anyhow!("{e}"))
-                        .and_then(|r| r)
-                        .map(|()| Value::Null)
-                }
-                Cmd::ListenStop => {
-                    tokio::task::spawn_blocking(move || voice.listen_stop())
-                        .await
-                        .map_err(|e| anyhow::anyhow!("{e}"))
-                        .and_then(|r| r)
-                        .map(Value::String)
-                }
-                Cmd::Speak { message_id, text, voice: name, speed } => {
-                    tokio::task::spawn_blocking(move || voice.speak(message_id, &text, &name, speed))
-                        .await
-                        .map_err(|e| anyhow::anyhow!("{e}"))
-                        .and_then(|r| r)
-                        .map(|()| Value::Null)
-                }
-                Cmd::StopSpeaking => {
-                    tokio::task::spawn_blocking(move || {
-                        voice.stop_speaking();
-                        Ok::<_, anyhow::Error>(Value::Null)
-                    })
-                    .await
-                    .map_err(|e| anyhow::anyhow!("{e}"))
-                    .and_then(|r| r)
+            *last_activity.lock().unwrap_or_else(|e| e.into_inner()) = Instant::now();
+            let req: Req = match serde_json::from_str(&line) {
+                Ok(r) => r,
+                Err(e) => {
+                    eprintln!("duragon-voice: bad request: {e}");
+                    continue;
                 }
             };
-            *last.lock().unwrap_or_else(|e| e.into_inner()) = Instant::now();
-            let msg = match res {
-                Ok(v) => json!({ "id": req.id, "ok": v }),
-                Err(e) => json!({ "id": req.id, "err": format!("{e:#}") }),
-            };
-            write_line(&stdout, &msg);
-        });
-    }
+            let voice = voice.clone();
+            let stdout = stdout.clone();
+            let last = last_activity.clone();
+            tokio::spawn(async move {
+                let res: anyhow::Result<Value> = match req.cmd {
+                    Cmd::Status => serde_json::to_value(voice.status()).map_err(Into::into),
+                    Cmd::Voices => serde_json::to_value(voice.voices()).map_err(Into::into),
+                    Cmd::Install { kind } => voice.install(kind).await.map(|()| Value::Null),
+                    Cmd::ListenStart { hands_free, model } => {
+                        tokio::task::spawn_blocking(move || voice.listen_start(hands_free, model))
+                            .await
+                            .map_err(|e| anyhow::anyhow!("{e}"))
+                            .and_then(|r| r)
+                            .map(|()| Value::Null)
+                    }
+                    Cmd::ListenStop => {
+                        tokio::task::spawn_blocking(move || voice.listen_stop())
+                            .await
+                            .map_err(|e| anyhow::anyhow!("{e}"))
+                            .and_then(|r| r)
+                            .map(Value::String)
+                    }
+                    Cmd::Speak { message_id, text, voice: name, speed } => {
+                        tokio::task::spawn_blocking(move || voice.speak(message_id, &text, &name, speed))
+                            .await
+                            .map_err(|e| anyhow::anyhow!("{e}"))
+                            .and_then(|r| r)
+                            .map(|()| Value::Null)
+                    }
+                    Cmd::StopSpeaking => {
+                        tokio::task::spawn_blocking(move || {
+                            voice.stop_speaking();
+                            Ok::<_, anyhow::Error>(Value::Null)
+                        })
+                        .await
+                        .map_err(|e| anyhow::anyhow!("{e}"))
+                        .and_then(|r| r)
+                    }
+                };
+                *last.lock().unwrap_or_else(|e| e.into_inner()) = Instant::now();
+                let msg = match res {
+                    Ok(v) => json!({ "id": req.id, "ok": v }),
+                    Err(e) => json!({ "id": req.id, "err": format!("{e:#}") }),
+                };
+                write_line(&stdout, &msg);
+            });
+        }
+    });
 
     voice.stop_speaking();
     let _ = voice.listen_stop();

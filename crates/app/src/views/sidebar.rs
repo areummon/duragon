@@ -560,18 +560,44 @@ impl Sidebar {
 
     /// Notes that left since the last frame fold away over `ROW_FOLD_MS`; inserts stay instant.
     fn track_departures(&mut self, notes: &[NoteMeta], now: std::time::Instant, reduced: bool) {
-        if !reduced {
-            for (i, old) in self.seen.iter().enumerate() {
-                if notes.iter().any(|n| n.id == old.id) || self.leaving.iter().any(|l| l.note.id == old.id) {
-                    continue;
-                }
-                let index = self.seen[..i].iter().filter(|n| n.folder_id == old.folder_id && notes.iter().any(|m| m.id == n.id)).count();
-                self.leaving.push(Leaving { note: old.clone(), index, since: now });
+        let same = self.seen.len() == notes.len()
+            && self.seen.iter().zip(notes).all(|(a, b)| {
+                a.id == b.id
+                    && a.folder_id == b.folder_id
+                    && a.title == b.title
+                    && a.has_open_question == b.has_open_question
+            });
+        if same && self.leaving.is_empty() {
+            return;
+        }
+        if reduced {
+            self.leaving.clear();
+            if !same {
+                self.seen = notes.to_vec();
             }
+            return;
+        }
+        if !same && !self.seen.is_empty() {
+            let present: HashSet<&str> = notes.iter().map(|n| n.id.as_str()).collect();
+            let already_leaving: HashSet<&str> = self.leaving.iter().map(|l| l.note.id.as_str()).collect();
+            let mut surviving_by_folder: HashMap<Option<&str>, usize> = HashMap::new();
+            let mut added = Vec::new();
+            for old in &self.seen {
+                if present.contains(old.id.as_str()) {
+                    *surviving_by_folder.entry(old.folder_id.as_deref()).or_insert(0) += 1;
+                } else if !already_leaving.contains(old.id.as_str()) {
+                    let index = surviving_by_folder.get(&old.folder_id.as_deref()).copied().unwrap_or(0);
+                    added.push(Leaving { note: old.clone(), index, since: now });
+                }
+            }
+            drop(already_leaving);
+            self.leaving.extend(added);
         }
         let fold = Duration::from_millis(ROW_FOLD_MS);
-        self.leaving.retain(|l| !reduced && now.saturating_duration_since(l.since) < fold);
-        self.seen = notes.to_vec();
+        self.leaving.retain(|l| now.saturating_duration_since(l.since) < fold);
+        if !same {
+            self.seen = notes.to_vec();
+        }
     }
 
     fn with_leaving(&self, folder_id: Option<&str>, mut notes: Vec<NoteMeta>) -> Vec<NoteMeta> {
@@ -1374,8 +1400,7 @@ impl Render for Sidebar {
         }
         if drawer_v.opacity > 0.001 {
             let now = cx.background_executor().now();
-            let all_notes = models.library.read(cx).notes.clone();
-            self.track_departures(&all_notes, now, t.reduced_motion);
+            self.track_departures(&models.library.read(cx).notes, now, t.reduced_motion);
             let (total_notes, shown_notes, root_folders, folders_by_parent, notes_by_folder) = {
                 let lib = models.library.read(cx);
                 let total_notes = lib.notes.len();

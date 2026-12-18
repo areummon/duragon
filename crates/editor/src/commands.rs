@@ -3,6 +3,8 @@
 //! the steps (and with them history, mapping and selection) are the ones the real editor makes. The keymap proper,
 //! input rules and the list, quote and code-block key rules arrive with E4; `key` carries only the rules that
 //! decide whether Backspace and Delete reach the document.
+use std::borrow::Cow;
+
 use unicode_segmentation::UnicodeSegmentation;
 
 use crate::input_rules;
@@ -140,18 +142,28 @@ fn title_delete(tr: &mut Transaction) -> bool {
 fn clear_first_block(tr: &mut Transaction) -> bool {
     let doc = tr.doc().clone();
     let sel = tr.selection();
-    let Some(anchor) = doc.resolve(sel.anchor()).ok() else { return false };
-    let (pos, parent) = (anchor.pos.get(), anchor.parent().clone());
-    let parent_pos_r = if parent.is_textblock() && pos > 0 { doc.resolve(Pos::new(pos - 1)).ok() } else { Some(anchor.clone()) };
+    if !sel.is_empty(&doc) {
+        return false;
+    }
+    let Ok(anchor) = doc.resolve(sel.anchor()) else { return false };
+    let parent = anchor.parent();
+    if !parent.is_textblock() || parent.ty().kind() == Kind::Paragraph {
+        return false;
+    }
+    if parent.children().iter().any(|c| c.text().is_some_and(|t| !t.is_empty())) {
+        return false;
+    }
+    let pos = anchor.pos.get();
+    let parent_pos_r = if pos > 0 { doc.resolve(Pos::new(pos - 1)).ok() } else { Some(anchor.clone()) };
     let Some(parent_pos_r) = parent_pos_r else { return false };
     let parent_is_isolating = parent_pos_r.parent().ty().is_isolating();
-    let parent_start = anchor.pos.get() - anchor.parent_offset;
+    let parent_start = pos - anchor.parent_offset;
     let is_at_start = if parent_is_isolating && parent_pos_r.parent().child_count() == 1 {
-        parent_start == anchor.pos.get()
+        parent_start == pos
     } else {
         at_start(&doc).from(&doc).get() == pos
     };
-    if !sel.is_empty(&doc) || !parent.is_textblock() || !parent.text_content().is_empty() || !is_at_start || anchor.parent().ty().kind() == Kind::Paragraph {
+    if !is_at_start {
         return false;
     }
     clear_nodes(tr)
@@ -167,6 +179,9 @@ fn list_keymap_backspace(tr: &mut Transaction) -> bool {
         return false;
     }
     let Ok(anchor) = doc.resolve(sel.anchor()) else { return false };
+    if anchor.parent_offset != 0 {
+        return false;
+    }
     let in_item = is_node_active(tr, Kind::ListItem, |_| true);
     if !in_item {
         let prev_pos = anchor.pos.get().saturating_sub(2);
@@ -205,7 +220,7 @@ fn list_keymap_backspace(tr: &mut Transaction) -> bool {
         }
         return false;
     }
-    if anchor.parent_offset != 0 || anchor.depth() < 2 {
+    if anchor.depth() < 2 {
         return false;
     }
     let item_depth = anchor.depth() - 1;
@@ -336,6 +351,23 @@ fn code_block_backspace(tr: &mut Transaction) -> bool {
 /// Backspace or Delete through all Tiptap and Duragon key rules, then grapheme-cluster deletion.
 pub fn key(state: &EditorState, key: Key, time_ms: u64) -> Cmd {
     let mut tr = state.tr(Origin::Input, time_ms);
+    if let Some(pos) = state.selection.cursor_pos() {
+        if let Ok(c) = state.doc.resolve(pos) {
+            let parent = c.parent();
+            let fast = match key {
+                Key::Backspace => {
+                    state.last_input_rule().is_none()
+                        && parent.is_textblock()
+                        && parent.ty().kind() != Kind::CodeBlock
+                        && c.parent_offset > 0
+                }
+                Key::Delete => parent.is_textblock() && c.parent_offset < parent.content_size(),
+            };
+            if fast {
+                return native_delete_with(tr, &c, key);
+            }
+        }
+    }
     let handled = match key {
         Key::Backspace => {
             input_rules::undo_input_rule_cmd(&mut tr, state)
@@ -357,29 +389,34 @@ pub fn key(state: &EditorState, key: Key, time_ms: u64) -> Cmd {
         let carries = tr.doc_changed() || tr.selection_set() || tr.stored_marks_set();
         return Outcome { handled, tr: carries.then_some(tr) };
     }
-    native_delete(state, key, time_ms)
+    let tr = if tr.doc_changed() || tr.selection_set() || tr.stored_marks_set() {
+        state.tr(Origin::Input, time_ms)
+    } else {
+        tr
+    };
+    let Some(c) = state.selection.cursor_pos().and_then(|p| state.doc.resolve(p).ok()) else {
+        return Outcome::nothing();
+    };
+    native_delete_with(tr, &c, key)
 }
 
 /// What the editor does when no key handler takes Backspace or Delete at a caret: remove one grapheme cluster.
-fn native_delete(state: &EditorState, key: Key, time_ms: u64) -> Cmd {
-    let mut tr = state.tr(Origin::Input, time_ms);
-    let sel = state.selection;
-    let Some(c) = sel.cursor_pos().and_then(|p| state.doc.resolve(p).ok()) else { return Outcome::nothing() };
+fn native_delete_with(mut tr: Transaction, c: &crate::pos::ResolvedPos, key: Key) -> Cmd {
     let ok = match key {
         Key::Backspace if c.parent_offset > 0 => {
-            let len = c.node_before().map_or(1, |n| {
-                n.text()
-                    .and_then(|t| t.graphemes(true).next_back())
-                    .map_or(n.size(), |g| g.len() as u32)
-            });
+            let len = if let Some(t) = c.text_before() {
+                t.graphemes(true).next_back().map_or(1, |g| g.len() as u32)
+            } else {
+                c.node_before().map_or(1, |n| n.size())
+            };
             tr.delete(Pos::new(c.pos.get() - len), c.pos).is_ok()
         }
         Key::Delete if c.parent_offset < c.parent().content_size() => {
-            let len = c.node_after().map_or(1, |n| {
-                n.text()
-                    .and_then(|t| t.graphemes(true).next())
-                    .map_or(n.size(), |g| g.len() as u32)
-            });
+            let len = if let Some(t) = c.text_after() {
+                t.graphemes(true).next().map_or(1, |g| g.len() as u32)
+            } else {
+                c.node_after().map_or(1, |n| n.size())
+            };
             tr.delete(c.pos, Pos::new(c.pos.get() + len)).is_ok()
         }
         _ => false,
@@ -393,22 +430,20 @@ fn native_delete(state: &EditorState, key: Key, time_ms: u64) -> Cmd {
 
 // ----- marks -----
 
-fn mark_range_sum(ranges: &[(Mark, u32, u32)], pred: impl Fn(&Mark) -> bool) -> u32 {
-    ranges.iter().filter(|(m, _, _)| pred(m)).map(|(_, f, t)| t - f).sum()
-}
-
 /// Tiptap's `isMarkActive`: whether the mark covers the whole selection (counting ranges excluded by it, such as
 /// code, as covered), or sits in the stored marks or around a caret.
-fn is_mark_active(tr: &Transaction, mark: &Mark) -> bool {
-    let doc = tr.doc();
-    let sel = tr.selection();
+fn is_mark_active_in(doc: &Node, sel: Selection, stored: Option<&MarkSet>, mark: &Mark) -> bool {
     let Ok(from_r) = doc.resolve(sel.from(doc)) else { return false };
     if sel.is_empty(doc) {
-        return tr.stored_marks().unwrap_or_else(|| from_r.marks()).iter().any(|m| m.same_type(mark) && m == mark);
+        return match stored {
+            Some(s) => s.iter().any(|m| m.same_type(mark) && m == mark),
+            None => from_r.marks().iter().any(|m| m.same_type(mark) && m == mark),
+        };
     }
     let (from, to) = (sel.from(doc).get(), sel.to(doc).get());
     let mut selection_range = 0u32;
-    let mut ranges: Vec<(Mark, u32, u32)> = Vec::new();
+    let mut matched = 0u32;
+    let mut excluded = 0u32;
     doc.nodes_between(from, to, &mut |node, pos, _, _| {
         if node.ty().inline_content() && !node.ty().allows_marks() {
             return false;
@@ -416,26 +451,36 @@ fn is_mark_active(tr: &Transaction, mark: &Mark) -> bool {
         if !node.is_text() && node.marks().is_empty() {
             return true;
         }
-        let (rf, rt) = (from.max(pos), to.min(pos + node.size()));
-        selection_range += rt - rf;
-        ranges.extend(node.marks().iter().map(|m| (m.clone(), rf, rt)));
+        let len = to.min(pos + node.size()) - from.max(pos);
+        selection_range += len;
+        for m in node.marks().iter() {
+            if m == mark {
+                matched += len;
+            } else if !m.same_type(mark) && m.excludes(mark) {
+                excluded += len;
+            }
+        }
         true
     });
     if selection_range == 0 {
         return false;
     }
-    let matched = mark_range_sum(&ranges, |m| m == mark);
-    let excluded = mark_range_sum(&ranges, |m| !m.same_type(mark) && m.excludes(mark));
     (if matched > 0 { matched + excluded } else { matched }) >= selection_range
 }
 
-fn mark_attrs_of_type(tr: &Transaction, mark: &Mark) -> Option<Mark> {
-    let doc = tr.doc();
-    let sel = tr.selection();
+fn is_mark_active(tr: &Transaction, mark: &Mark) -> bool {
+    let stored = tr.stored_marks();
+    is_mark_active_in(tr.doc(), tr.selection(), stored.as_ref(), mark)
+}
+
+fn mark_attrs_of_type_in(doc: &Node, sel: Selection, stored: Option<&MarkSet>, mark: &Mark) -> Option<Mark> {
     let (from, to) = (sel.from(doc), sel.to(doc));
     if sel.is_empty(doc) {
         let r = doc.resolve(from).ok()?;
-        return tr.stored_marks().unwrap_or_else(|| r.marks()).iter().find(|m| m.same_type(mark)).cloned();
+        return match stored {
+            Some(s) => s.iter().find(|m| m.same_type(mark)).cloned(),
+            None => r.marks().iter().find(|m| m.same_type(mark)).cloned(),
+        };
     }
     let mut found = None;
     doc.nodes_between(from.get(), to.get(), &mut |node, _, _, _| {
@@ -445,6 +490,11 @@ fn mark_attrs_of_type(tr: &Transaction, mark: &Mark) -> Option<Mark> {
         found.is_none()
     });
     found
+}
+
+fn mark_attrs_of_type(tr: &Transaction, mark: &Mark) -> Option<Mark> {
+    let stored = tr.stored_marks();
+    mark_attrs_of_type_in(tr.doc(), tr.selection(), stored.as_ref(), mark)
 }
 
 fn can_set_mark(tr: &Transaction, new: &Mark) -> bool {
@@ -540,14 +590,12 @@ pub fn set_code_block_language(
 
 /// Returns whether `mark` is currently active on `state`'s selection (matching `editor.isActive`).
 pub fn is_mark_active_state(state: &EditorState, mark: &Mark) -> bool {
-    let tr = state.tr(Origin::Command, 0);
-    is_mark_active(&tr, mark)
+    is_mark_active_in(&state.doc, state.selection, state.stored_marks.as_ref(), mark)
 }
 
 /// Returns the active `TextColor` on `state`'s selection, if any.
 pub fn active_text_color(state: &EditorState) -> Option<crate::schema::TextColor> {
-    let tr = state.tr(Origin::Command, 0);
-    match mark_attrs_of_type(&tr, &Mark::TextColor(crate::schema::TextColor::Gray)) {
+    match mark_attrs_of_type_in(&state.doc, state.selection, state.stored_marks.as_ref(), &Mark::TextColor(crate::schema::TextColor::Gray)) {
         Some(Mark::TextColor(c)) => Some(c),
         _ => None,
     }
@@ -555,38 +603,46 @@ pub fn active_text_color(state: &EditorState) -> Option<crate::schema::TextColor
 
 /// Returns whether a node matching `kind` + `attrs_match` is active on `state`'s selection.
 pub fn is_node_active_state(state: &EditorState, kind: Kind, attrs_match: impl Fn(&NodeType) -> bool) -> bool {
-    let tr = state.tr(Origin::Command, 0);
-    is_node_active(&tr, kind, attrs_match)
+    is_node_active_in(&state.doc, state.selection, kind, attrs_match)
 }
 
 // ----- block types -----
 
 /// Tiptap's `isNodeActive` with an attrs filter on the node type.
-fn is_node_active(tr: &Transaction, kind: Kind, attrs_match: impl Fn(&NodeType) -> bool) -> bool {
-    let doc = tr.doc();
-    let sel = tr.selection();
+fn is_node_active_in(doc: &Node, sel: Selection, kind: Kind, attrs_match: impl Fn(&NodeType) -> bool) -> bool {
     let (from, to) = (sel.from(doc).get(), sel.to(doc).get());
-    let mut ranges: Vec<(u32, u32)> = Vec::new();
+    if sel.is_empty(doc) {
+        let mut found = false;
+        doc.nodes_between(from, to, &mut |node, _, _, _| {
+            if found {
+                return false;
+            }
+            if !node.is_text() && node.ty().kind() == kind && attrs_match(node.ty()) {
+                found = true;
+                return false;
+            }
+            true
+        });
+        return found;
+    }
+    let mut covered = 0u32;
     doc.nodes_between(from, to, &mut |node, pos, _, _| {
-        if node.is_text() {
-            return true;
-        }
-        if node.ty().kind() == kind && attrs_match(node.ty()) {
-            ranges.push((from.max(pos), to.min(pos + node.size())));
+        if !node.is_text() && node.ty().kind() == kind && attrs_match(node.ty()) {
+            covered += to.min(pos + node.size()) - from.max(pos);
         }
         true
     });
-    if sel.is_empty(doc) {
-        return !ranges.is_empty();
-    }
-    ranges.iter().map(|(f, t)| t - f).sum::<u32>() >= to - from
+    covered >= to - from
 }
 
-/// ProseMirror's `setBlockType` command (`dispatch` false only checks).
-fn set_block_type_cmd(tr: &mut Transaction, ty: &NodeType, apply: bool) -> bool {
-    let doc = tr.doc().clone();
+fn is_node_active(tr: &Transaction, kind: Kind, attrs_match: impl Fn(&NodeType) -> bool) -> bool {
+    is_node_active_in(tr.doc(), tr.selection(), kind, attrs_match)
+}
+
+fn can_set_block_type(tr: &Transaction, ty: &NodeType) -> bool {
+    let doc = tr.doc();
     let sel = tr.selection();
-    let (from, to) = (sel.from(&doc), sel.to(&doc));
+    let (from, to) = (sel.from(doc), sel.to(doc));
     let mut applicable = false;
     doc.nodes_between(from.get(), to.get(), &mut |node, pos, _, _| {
         if applicable {
@@ -603,10 +659,15 @@ fn set_block_type_cmd(tr: &mut Transaction, ty: &NodeType, apply: bool) -> bool 
         }
         true
     });
-    if !applicable {
+    applicable
+}
+
+fn set_block_type_cmd(tr: &mut Transaction, ty: &NodeType, apply: bool) -> bool {
+    if !can_set_block_type(tr, ty) {
         return false;
     }
     if apply {
+        let (from, to) = (tr.selection().from(tr.doc()), tr.selection().to(tr.doc()));
         return tr.set_block_type(from, to, ty).is_ok();
     }
     true
@@ -618,7 +679,7 @@ fn clear_nodes(tr: &mut Transaction) -> bool {
     let sel = tr.selection();
     let (from, to) = (sel.from(&doc0), sel.to(&doc0));
     let start_maps = tr.mapping().maps().len();
-    let (mapped_from, mapped_to) = (tr.mapping().slice_from(start_maps).map(from, crate::Assoc::After), tr.mapping().slice_from(start_maps).map(to, crate::Assoc::After));
+    let (mapped_from, mapped_to) = (tr.mapping().map_from(start_maps, from, crate::Assoc::After), tr.mapping().map_from(start_maps, to, crate::Assoc::After));
     let mut max_sweeps = 1u32;
     tr.doc().clone().nodes_between(mapped_from.get(), mapped_to.get(), &mut |_, pos, _, _| {
         if let Ok(r) = doc0.resolve(Pos::new(pos)) {
@@ -629,8 +690,7 @@ fn clear_nodes(tr: &mut Transaction) -> bool {
     for _ in 0..max_sweeps {
         let doc_before = tr.doc().clone();
         let sweep_maps = tr.mapping().maps().len();
-        let range_mapping = tr.mapping().slice_from(start_maps);
-        let (mf, mt) = (range_mapping.map(from, crate::Assoc::After), range_mapping.map(to, crate::Assoc::After));
+        let (mf, mt) = (tr.mapping().map_from(start_maps, from, crate::Assoc::After), tr.mapping().map_from(start_maps, to, crate::Assoc::After));
         let mut nodes: Vec<(u32, Node)> = Vec::new();
         doc_before.nodes_between(mf.get(), mt.get(), &mut |node, pos, _, _| {
             if !node.is_text() {
@@ -639,8 +699,8 @@ fn clear_nodes(tr: &mut Transaction) -> bool {
             true
         });
         for (pos, node) in nodes {
-            let sweep = tr.mapping().slice_from(sweep_maps);
-            let (a, b) = (sweep.map(Pos::new(pos), crate::Assoc::After), sweep.map(Pos::new(pos + node.size()), crate::Assoc::After));
+            let a = tr.mapping().map_from(sweep_maps, Pos::new(pos), crate::Assoc::After);
+            let b = tr.mapping().map_from(sweep_maps, Pos::new(pos + node.size()), crate::Assoc::After);
             let (Ok(ra), Ok(rb)) = (tr.doc().resolve(a), tr.doc().resolve(b)) else { continue };
             let Some(node_range) = ra.block_range(&rb, None) else { continue };
             let lift = lift_target(&node_range);
@@ -657,7 +717,7 @@ fn clear_nodes(tr: &mut Transaction) -> bool {
                 let _ = tr.lift(&node_range, target);
             }
         }
-        if tr.doc() == &doc_before {
+        if tr.doc().ptr_eq(&doc_before) {
             break;
         }
     }
@@ -669,8 +729,7 @@ fn set_node_cmd(tr: &mut Transaction, ty: &NodeType) -> bool {
     if !ty.is_textblock() {
         return false;
     }
-    let mut probe = tr.clone();
-    if !set_block_type_cmd(&mut probe, ty, false) {
+    if !can_set_block_type(tr, ty) {
         clear_nodes(tr);
     }
     set_block_type_cmd(tr, ty, true)
@@ -784,14 +843,14 @@ pub fn split_block(state: &EditorState, time_ms: u64) -> Cmd {
             if matches!(sel, Selection::Text { .. }) {
                 let _ = tr.delete_selection();
             }
-            let at = tr.mapping().slice_from(map_from).map(from.pos, crate::Assoc::After);
+            let at = tr.mapping().map_from(map_from, from.pos, crate::Assoc::After);
             if tr.split(at, 1, types.as_deref()).is_err() {
                 return false;
             }
             if let Some(d) = &deflt {
                 if !at_end && from.parent_offset == 0 && from.parent().ty().kind() != d.kind() {
                     let before = from.before(from.depth());
-                    let first = tr.mapping().slice_from(map_from).map(Pos::new(before), crate::Assoc::After);
+                    let first = tr.mapping().map_from(map_from, Pos::new(before), crate::Assoc::After);
                     if let Ok(f) = tr.doc().resolve(first) {
                         if from.node(from.depth() - 1).can_replace_with(f.index(f.depth()), f.index(f.depth()) + 1, d, None) {
                             let _ = tr.set_node_markup(first, Some(d.clone()), None);
@@ -963,10 +1022,13 @@ pub fn toggle_list(state: &EditorState, ordered: bool, time_ms: u64) -> Cmd {
             }
         }
         let mut probe = tr.clone();
-        if !pm::wrap_in_list(&mut probe, &want, true) {
+        let ok = if pm::wrap_in_list(&mut probe, &want, true) {
+            *tr = probe;
+            true
+        } else {
             clear_nodes(tr);
-        }
-        let ok = pm::wrap_in_list(tr, &want, true);
+            pm::wrap_in_list(tr, &want, true)
+        };
         join_list_backwards(tr, &want);
         join_list_forwards(tr, &want);
         ok
@@ -1132,7 +1194,11 @@ pub fn enter(state: &EditorState, time_ms: u64) -> Cmd {
                             let block = r.parent();
                             let at_end = r.parent_offset == block.content_size();
                             if at_end {
-                                let text = block.text_content();
+                                let text: Cow<'_, str> = if block.child_count() == 1 {
+                                    Cow::Borrowed(block.child(0).text().unwrap_or(""))
+                                } else {
+                                    Cow::Owned(block.text_content())
+                                };
                                 // Duragon code-fence close: ``` or \n``` at end of code block.
                                 if text == "```" || text.ends_with("\n```") {
                                     let fence = if text == "```" { 3 } else { 4 };
@@ -1215,6 +1281,8 @@ pub fn arrow_down_code_exit(state: &EditorState, time_ms: u64) -> Cmd {
 
 /// Default code-block Tab indentation width (Tiptap `CodeBlock` `DEFAULT_TAB_SIZE = 4`, spec 7.3).
 pub const CODE_TAB_SIZE: usize = 4;
+const CODE_INDENT: &str = "    ";
+const _: () = assert!(CODE_INDENT.len() == CODE_TAB_SIZE);
 
 /// Tab key (Duragon Tab rule + CodeBlock indentation + ListItem sink + ListKeymap Tab).
 ///
@@ -1229,9 +1297,8 @@ pub fn tab(state: &EditorState, time_ms: u64) -> Cmd {
         return run(state, Origin::Input, time_ms, |tr| {
             let doc = tr.doc().clone();
             let sel = tr.selection();
-            let indent = " ".repeat(CODE_TAB_SIZE);
             if sel.is_empty(&doc) {
-                return tr.insert_text(&indent, None).is_ok();
+                return tr.insert_text(CODE_INDENT, None).is_ok();
             }
             let (f, t) = (sel.from(&doc), sel.to(&doc));
             let Ok(rf) = doc.resolve(f) else { return false };
@@ -1245,7 +1312,7 @@ pub fn tab(state: &EditorState, time_ms: u64) -> Cmd {
             let selected = &block_text[rel_f..rel_t];
             let indented: String = selected
                 .split('\n')
-                .map(|line| format!("{indent}{line}"))
+                .map(|line| format!("{CODE_INDENT}{line}"))
                 .collect::<Vec<_>>()
                 .join("\n");
             let new_end = Pos::new(f.get() + indented.len() as u32);
@@ -1412,17 +1479,70 @@ pub fn select_all(state: &EditorState, time_ms: u64) -> Cmd {
     })
 }
 
-/// All textblocks in document order as `(content_start, content_end)`.
-fn all_textblock_ranges(doc: &Node) -> Vec<(Pos, Pos)> {
-    let mut out = Vec::new();
-    doc.nodes_between(0, doc.content_size(), &mut |node, pos, _, _| {
-        if node.is_textblock() {
-            out.push((Pos::new(pos + 1), Pos::new(pos + 1 + node.content_size())));
-            return false;
+pub(crate) fn first_textblock_in(node: &Node, node_pos: u32) -> Option<(Pos, Pos, Node)> {
+    if node.is_textblock() {
+        return Some((Pos::new(node_pos + 1), Pos::new(node_pos + 1 + node.content_size()), node.clone()));
+    }
+    if node.is_leaf() {
+        return None;
+    }
+    let mut cur = node_pos + 1;
+    for child in node.children() {
+        if let Some(found) = first_textblock_in(child, cur) {
+            return Some(found);
         }
-        true
-    });
-    out
+        cur += child.size();
+    }
+    None
+}
+
+pub(crate) fn last_textblock_in(node: &Node, node_pos: u32) -> Option<(Pos, Pos, Node)> {
+    if node.is_textblock() {
+        return Some((Pos::new(node_pos + 1), Pos::new(node_pos + 1 + node.content_size()), node.clone()));
+    }
+    if node.is_leaf() {
+        return None;
+    }
+    let mut cur_end = node_pos + node.size() - 1;
+    for child in node.children().iter().rev() {
+        cur_end -= child.size();
+        if let Some(found) = last_textblock_in(child, cur_end) {
+            return Some(found);
+        }
+    }
+    None
+}
+
+pub(crate) fn adjacent_textblock_from(r: &crate::pos::ResolvedPos, dir: i32) -> Option<(Pos, Pos, Node)> {
+    if r.depth() == 0 {
+        return None;
+    }
+    if dir < 0 {
+        for d in (1..=r.depth()).rev() {
+            let parent = r.node(d - 1);
+            let idx = r.index(d - 1);
+            let mut cur_end = r.before(d);
+            for sib in parent.children()[..idx].iter().rev() {
+                cur_end -= sib.size();
+                if let Some(found) = last_textblock_in(sib, cur_end) {
+                    return Some(found);
+                }
+            }
+        }
+    } else {
+        for d in (1..=r.depth()).rev() {
+            let parent = r.node(d - 1);
+            let idx = r.index(d - 1);
+            let mut cur_start = r.after(d);
+            for sib in &parent.children()[idx + 1..] {
+                if let Some(found) = first_textblock_in(sib, cur_start) {
+                    return Some(found);
+                }
+                cur_start += sib.size();
+            }
+        }
+    }
+    None
 }
 
 /// Moves `pos` by one character (or inline atom) in `dir` (`-1` left, `+1` right), crossing textblocks.
@@ -1430,32 +1550,24 @@ pub fn step_char_pos(doc: &Node, pos: Pos, dir: i32) -> Pos {
     let Ok(r) = doc.resolve(pos) else { return pos };
     if dir < 0 {
         if r.parent_offset > 0 {
-            let len = r
-                .node_before()
-                .map_or(1, |n| n.text().and_then(|t| t.chars().next_back()).map_or(n.size(), |c| c.len_utf8() as u32));
+            let len = if let Some(t) = r.text_before() {
+                t.chars().next_back().map_or(1, |c| c.len_utf8() as u32)
+            } else {
+                r.node_before().map_or(1, |n| n.size())
+            };
             return Pos::new(pos.get().saturating_sub(len));
         }
-        let ranges = all_textblock_ranges(doc);
-        if let Some(idx) = ranges.iter().position(|&(s, e)| pos >= s && pos <= e) {
-            if idx > 0 {
-                return ranges[idx - 1].1;
-            }
-        }
-        pos
+        adjacent_textblock_from(&r, -1).map_or(pos, |(_, end, _)| end)
     } else {
         if r.parent_offset < r.parent().content_size() {
-            let len = r
-                .node_after()
-                .map_or(1, |n| n.text().and_then(|t| t.chars().next()).map_or(n.size(), |c| c.len_utf8() as u32));
+            let len = if let Some(t) = r.text_after() {
+                t.chars().next().map_or(1, |c| c.len_utf8() as u32)
+            } else {
+                r.node_after().map_or(1, |n| n.size())
+            };
             return Pos::new(pos.get() + len);
         }
-        let ranges = all_textblock_ranges(doc);
-        if let Some(idx) = ranges.iter().position(|&(s, e)| pos >= s && pos <= e) {
-            if idx + 1 < ranges.len() {
-                return ranges[idx + 1].0;
-            }
-        }
-        pos
+        adjacent_textblock_from(&r, 1).map_or(pos, |(start, _, _)| start)
     }
 }
 
@@ -1527,41 +1639,28 @@ fn pos_for_byte(map: &[(usize, Pos)], byte: usize) -> Pos {
     }
 }
 
-/// Moves `pos` by one word in `dir` (`-1` left, `+1` right), crossing textblocks when at block edges.
-pub fn step_word_pos(doc: &Node, pos: Pos, dir: i32) -> Pos {
-    let Ok(r) = doc.resolve(pos) else { return pos };
-    let block_start = Pos::new(r.start(r.depth()));
-    let (text, map) = textblock_linear(r.parent(), block_start);
-    let byte = byte_for_pos(&map, pos);
-
+fn step_word_byte(text: &str, byte: usize, dir: i32) -> usize {
     if dir < 0 {
-        if byte == 0 {
-            return step_char_pos(doc, pos, -1);
-        }
-        let mut chars: Vec<(usize, char)> = text[..byte].char_indices().collect();
-        while let Some(&(_, c)) = chars.last() {
+        let mut iter = text[..byte].char_indices().rev().peekable();
+        while let Some(&(_, c)) = iter.peek() {
             if char_class(c) == CharClass::Space {
-                chars.pop();
+                iter.next();
             } else {
                 break;
             }
         }
-        if let Some(&(_, last)) = chars.last() {
+        if let Some(&(_, last)) = iter.peek() {
             let cls = char_class(last);
-            while let Some(&(_, c)) = chars.last() {
+            while let Some(&(_, c)) = iter.peek() {
                 if char_class(c) == cls {
-                    chars.pop();
+                    iter.next();
                 } else {
                     break;
                 }
             }
         }
-        let target_byte = chars.last().map_or(0, |&(i, c)| i + c.len_utf8());
-        pos_for_byte(&map, target_byte)
+        iter.peek().map_or(0, |&(i, c)| i + c.len_utf8())
     } else {
-        if byte >= text.len() {
-            return step_char_pos(doc, pos, 1);
-        }
         let mut iter = text[byte..].char_indices().peekable();
         while let Some(&(_, c)) = iter.peek() {
             if char_class(c) == CharClass::Space {
@@ -1580,9 +1679,38 @@ pub fn step_word_pos(doc: &Node, pos: Pos, dir: i32) -> Pos {
                 }
             }
         }
-        let target_byte = iter.peek().map_or(text.len(), |&(i, _)| byte + i);
-        pos_for_byte(&map, target_byte)
+        iter.peek().map_or(text.len(), |&(i, _)| byte + i)
     }
+}
+
+/// Moves `pos` by one word in `dir` (`-1` left, `+1` right), crossing textblocks when at block edges.
+pub fn step_word_pos(doc: &Node, pos: Pos, dir: i32) -> Pos {
+    let Ok(r) = doc.resolve(pos) else { return pos };
+    let parent = r.parent();
+    let block_start = Pos::new(r.start(r.depth()));
+
+    if parent.child_count() == 0 {
+        return step_char_pos(doc, pos, dir);
+    }
+    if parent.child_count() == 1 {
+        if let Some(text) = parent.child(0).text() {
+            let byte = (r.parent_offset as usize).min(text.len());
+            if (dir < 0 && byte == 0) || (dir >= 0 && byte >= text.len()) {
+                return step_char_pos(doc, pos, dir);
+            }
+            let target_byte = step_word_byte(text, byte, dir);
+            return Pos::new(block_start.get() + target_byte as u32);
+        }
+    }
+
+    let (text, map) = textblock_linear(parent, block_start);
+    let byte = byte_for_pos(&map, pos);
+
+    if (dir < 0 && byte == 0) || (dir >= 0 && byte >= text.len()) {
+        return step_char_pos(doc, pos, dir);
+    }
+    let target_byte = step_word_byte(&text, byte, dir);
+    pos_for_byte(&map, target_byte)
 }
 
 pub fn move_word(state: &EditorState, dir: i32, extend: bool) -> Selection {

@@ -89,3 +89,8 @@ required-features = ["test-support"]
 name = "e3_typing"
 path = "examples/e3_typing.rs"
 required-features = ["test-support"]
+
+[[example]]
+name = "perf_bench"
+path = "examples/perf_bench.rs"
+required-features = ["test-support"]

@@ -1,6 +1,6 @@
 //! Persistent document tree. Cloning is an `Arc` bump and an edit rebuilds only the path to the change.
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock, Weak};
 
 use crate::pos::{Pos, PosError, ResolvedPos};
 use crate::content::ContentMatch;
@@ -34,69 +34,170 @@ struct NodeInner {
     key: BlockKey,
 }
 
+/// ABA-free identity token for a `Node` allocation. Keeps the allocation address pinned via `Weak`
+/// without retaining the document contents after the doc is dropped.
+#[derive(Clone, Debug)]
+pub(crate) struct DocToken(Weak<NodeInner>);
+
+impl DocToken {
+    pub(crate) fn matches(&self, doc: &Node) -> bool {
+        std::ptr::eq(self.0.as_ptr(), Arc::as_ptr(&doc.0))
+    }
+}
+
 /// Callback of `nodes_between`: (node, absolute pos, parent, index); returns whether to descend.
 pub type Visit<'a> = dyn FnMut(&Node, u32, Option<&Node>, usize) -> bool + 'a;
 
-#[derive(Clone, Default)]
-pub struct Fragment(Arc<[Node]>);
+const ENDS_THRESHOLD: usize = 16;
+
+fn empty_nodes() -> Arc<[Node]> {
+    static EMPTY_NODES: OnceLock<Arc<[Node]>> = OnceLock::new();
+    Arc::clone(EMPTY_NODES.get_or_init(|| Arc::from([] as [Node; 0])))
+}
+
+#[derive(Clone)]
+pub struct Fragment {
+    nodes: Arc<[Node]>,
+    ends: Option<Arc<[u32]>>,
+    size: u32,
+}
+
+impl Default for Fragment {
+    fn default() -> Self {
+        Self::empty()
+    }
+}
 
 impl Fragment {
     pub fn empty() -> Self {
-        Self::default()
+        Self { nodes: empty_nodes(), ends: None, size: 0 }
+    }
+    fn from_arc(nodes: Arc<[Node]>) -> Self {
+        if nodes.is_empty() {
+            return Self::empty();
+        }
+        if nodes.len() >= ENDS_THRESHOLD {
+            let mut cur = 0u32;
+            let ends: Arc<[u32]> = nodes
+                .iter()
+                .map(|n| {
+                    cur += n.size();
+                    cur
+                })
+                .collect();
+            Self { nodes, ends: Some(ends), size: cur }
+        } else {
+            let size = nodes.iter().map(Node::size).sum();
+            Self { nodes, ends: None, size }
+        }
     }
     /// Drops empty text and merges adjacent text runs with equal marks.
     pub fn from_vec(nodes: Vec<Node>) -> Self {
+        if nodes.is_empty() {
+            return Self::empty();
+        }
         let mut out: Vec<Node> = Vec::with_capacity(nodes.len());
         for n in nodes {
             out_push(&mut out, n);
         }
-        Self(out.into())
+        Self::from_arc(Arc::from(out))
+    }
+    pub(crate) fn from_normalized_vec(nodes: Vec<Node>) -> Self {
+        if nodes.is_empty() {
+            return Self::empty();
+        }
+        Self::from_arc(Arc::from(nodes))
     }
     pub fn as_slice(&self) -> &[Node] {
-        &self.0
+        &self.nodes
     }
     pub fn len(&self) -> usize {
-        self.0.len()
+        self.nodes.len()
     }
     pub fn is_empty(&self) -> bool {
-        self.0.is_empty()
+        self.nodes.is_empty()
     }
     pub fn size(&self) -> u32 {
-        self.0.iter().map(Node::size).sum()
+        self.size
     }
     pub fn child(&self, i: usize) -> &Node {
-        &self.0[i]
+        &self.nodes[i]
     }
     pub fn iter(&self) -> std::slice::Iter<'_, Node> {
-        self.0.iter()
+        self.nodes.iter()
+    }
+    /// Offset of child `index` within this fragment.
+    pub fn offset_of(&self, index: usize) -> u32 {
+        let idx = index.min(self.nodes.len());
+        if idx == 0 {
+            return 0;
+        }
+        if let Some(ends) = &self.ends {
+            return ends[idx - 1];
+        }
+        self.nodes[..idx].iter().map(Node::size).sum()
     }
     /// Index of the child holding `offset` and the offset where that child starts. An offset at a boundary gives the
     /// child that starts there; the end of content gives `(len, size)`.
     pub fn find_index(&self, offset: u32) -> (usize, u32) {
+        if let Some(ends) = &self.ends {
+            let i = ends.partition_point(|&e| e < offset);
+            if i >= self.nodes.len() {
+                return (self.nodes.len(), self.size);
+            }
+            if ends[i] == offset && self.nodes[i].size() > 0 {
+                return (i + 1, offset);
+            }
+            let start = if i == 0 { 0 } else { ends[i - 1] };
+            return (i, start);
+        }
         let mut cur = 0;
-        for (i, c) in self.0.iter().enumerate() {
+        for (i, c) in self.nodes.iter().enumerate() {
             let end = cur + c.size();
             if end > offset || (end == offset && c.size() == 0) {
                 return (i, cur);
             }
             cur = end;
         }
-        (self.0.len(), cur)
+        (self.nodes.len(), cur)
     }
     pub fn append(&self, other: &Fragment) -> Fragment {
-        let mut v = self.0.to_vec();
+        if self.is_empty() {
+            return other.clone();
+        }
+        if other.is_empty() {
+            return self.clone();
+        }
+        let mut v = Vec::with_capacity(self.nodes.len() + other.nodes.len());
+        v.extend(self.nodes.iter().cloned());
         for n in other.iter() {
             out_push(&mut v, n.clone());
         }
-        Fragment(v.into())
+        Fragment::from_arc(Arc::from(v))
     }
     pub fn cut(&self, from: u32, to: u32) -> Fragment {
-        if from == 0 && to >= self.size() {
+        if from == 0 && to >= self.size {
             return self.clone();
         }
+        if from >= to {
+            return Fragment::empty();
+        }
+        let (start_idx, mut pos) = if let Some(ends) = &self.ends {
+            if from > 0 {
+                let idx = ends.partition_point(|&e| e <= from);
+                if idx >= self.nodes.len() {
+                    return Fragment::empty();
+                }
+                let p = if idx == 0 { 0 } else { ends[idx - 1] };
+                (idx, p)
+            } else {
+                (0, 0)
+            }
+        } else {
+            (0, 0)
+        };
         let mut out = Vec::new();
-        let mut pos = 0;
-        for c in self.0.iter() {
+        for c in &self.nodes[start_idx..] {
             if pos >= to {
                 break;
             }
@@ -114,35 +215,49 @@ impl Fragment {
             }
             pos = end;
         }
-        Fragment(out.into())
+        Fragment::from_arc(Arc::from(out))
     }
     pub fn first_child(&self) -> Option<&Node> {
-        self.0.first()
+        self.nodes.first()
     }
     pub fn last_child(&self) -> Option<&Node> {
-        self.0.last()
+        self.nodes.last()
     }
     pub fn maybe_child(&self, i: usize) -> Option<&Node> {
-        self.0.get(i)
+        self.nodes.get(i)
     }
     pub fn from_node(n: Node) -> Self {
-        Self(Arc::from(vec![n]))
+        let size = n.size();
+        Self { nodes: Arc::from([n]), ends: None, size }
     }
     /// ProseMirror's `cutByIndex`.
     pub fn cut_by_index(&self, from: usize, to: usize) -> Fragment {
         if from == to {
             return Fragment::empty();
         }
-        if from == 0 && to == self.0.len() {
+        if from == 0 && to == self.nodes.len() {
             return self.clone();
         }
-        Fragment(self.0[from..to].to_vec().into())
+        Fragment::from_arc(Arc::from(&self.nodes[from..to]))
     }
     /// ProseMirror's `Fragment.nodesBetween`; `f` gets (node, absolute pos, parent, index) and returns whether to
     /// descend.
     pub fn nodes_between(&self, from: u32, to: u32, f: &mut Visit<'_>, node_start: u32, parent: Option<&Node>) {
-        let mut pos = 0;
-        for (i, child) in self.0.iter().enumerate() {
+        let (start_idx, mut pos) = if let Some(ends) = &self.ends {
+            if from > 0 {
+                let idx = ends.partition_point(|&e| e <= from);
+                if idx >= self.nodes.len() {
+                    return;
+                }
+                let p = if idx == 0 { 0 } else { ends[idx - 1] };
+                (idx, p)
+            } else {
+                (0, 0)
+            }
+        } else {
+            (0, 0)
+        };
+        for (i, child) in self.nodes.iter().enumerate().skip(start_idx) {
             if pos >= to {
                 break;
             }
@@ -155,9 +270,35 @@ impl Fragment {
         }
     }
     pub fn replace_child(&self, i: usize, n: Node) -> Fragment {
-        let mut v = self.0.to_vec();
-        v[i] = n;
-        Fragment(v.into())
+        let old_size = self.nodes[i].size();
+        let new_size = n.size();
+        let total_size = self.size - old_size + new_size;
+        let mut replacement = Some(n);
+        let nodes: Arc<[Node]> = self
+            .nodes
+            .iter()
+            .enumerate()
+            .map(|(idx, existing)| {
+                if idx == i {
+                    replacement.take().unwrap()
+                } else {
+                    existing.clone()
+                }
+            })
+            .collect();
+        let ends = self.ends.as_ref().map(|old_ends| {
+            if old_size == new_size {
+                Arc::clone(old_ends)
+            } else {
+                let delta = new_size as i64 - old_size as i64;
+                old_ends
+                    .iter()
+                    .enumerate()
+                    .map(|(idx, &e)| if idx < i { e } else { (e as i64 + delta) as u32 })
+                    .collect()
+            }
+        });
+        Fragment { nodes, ends, size: total_size }
     }
 }
 
@@ -167,7 +308,11 @@ fn out_push(out: &mut Vec<Node>, n: Node) {
     }
     if let Some(last) = out.last_mut() {
         if last.is_text() && n.is_text() && last.marks() == n.marks() {
-            let joined = format!("{}{}", last.text().unwrap_or(""), n.text().unwrap_or(""));
+            let a = last.text().unwrap_or("");
+            let b = n.text().unwrap_or("");
+            let mut joined = String::with_capacity(a.len() + b.len());
+            joined.push_str(a);
+            joined.push_str(b);
             *last = Node::new_text(&joined, last.marks().clone());
             return;
         }
@@ -177,22 +322,26 @@ fn out_push(out: &mut Vec<Node>, n: Node) {
 
 impl PartialEq for Fragment {
     fn eq(&self, other: &Self) -> bool {
-        Arc::ptr_eq(&self.0, &other.0) || self.0.iter().eq(other.0.iter())
+        Arc::ptr_eq(&self.nodes, &other.nodes)
+            || (self.size == other.size
+                && self.nodes.len() == other.nodes.len()
+                && self.nodes.iter().eq(other.nodes.iter()))
     }
 }
 
 impl std::fmt::Debug for Fragment {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_list().entries(self.0.iter()).finish()
+        f.debug_list().entries(self.nodes.iter()).finish()
     }
 }
 
 impl PartialEq for Node {
     fn eq(&self, other: &Self) -> bool {
         Arc::ptr_eq(&self.0, &other.0)
-            || (self.0.ty == other.0.ty
-                && self.0.text == other.0.text
+            || (self.0.size == other.0.size
+                && self.0.ty == other.0.ty
                 && self.0.marks == other.0.marks
+                && self.0.text == other.0.text
                 && self.0.content == other.0.content)
     }
 }
@@ -208,10 +357,14 @@ impl std::fmt::Debug for Node {
 
 impl Node {
     pub fn new_text(text: &str, marks: MarkSet) -> Node {
+        Self::from_arc_text(Arc::from(text), marks)
+    }
+    pub fn from_arc_text(text: Arc<str>, marks: MarkSet) -> Node {
+        let size = text.len() as u32;
         Node(Arc::new(NodeInner {
             ty: NodeType::Text,
-            size: text.len() as u32,
-            text: Some(text.into()),
+            size,
+            text: Some(text),
             content: Fragment::empty(),
             marks,
             key: BlockKey::fresh(),
@@ -243,8 +396,11 @@ impl Node {
         Self::with_fragment(ty, self.0.content.clone(), self.0.marks.clone(), self.0.key)
     }
     pub fn with_marks(&self, marks: MarkSet) -> Node {
+        if self.0.marks == marks {
+            return self.clone();
+        }
         match &self.0.text {
-            Some(t) => Node::new_text(t, marks),
+            Some(t) => Node::from_arc_text(Arc::clone(t), marks),
             None => Self::with_fragment(self.0.ty.clone(), self.0.content.clone(), marks, self.0.key),
         }
     }
@@ -345,6 +501,9 @@ impl Node {
     pub fn ptr_eq(&self, other: &Node) -> bool {
         Arc::ptr_eq(&self.0, &other.0)
     }
+    pub(crate) fn token(&self) -> DocToken {
+        DocToken(Arc::downgrade(&self.0))
+    }
     /// Same type, attrs and marks, ignoring content.
     pub fn same_markup(&self, other: &Node) -> bool {
         self.0.ty == other.0.ty && self.0.marks == other.0.marks
@@ -384,16 +543,16 @@ impl Node {
     }
     /// The node whose opening token sits at `pos`, or the text node holding `pos`.
     pub fn node_at(&self, pos: Pos) -> Option<Node> {
-        let mut node = self.clone();
+        let mut node = self;
         let mut offset = pos.get();
         loop {
             let (i, start) = node.0.content.find_index(offset);
             if i >= node.child_count() {
                 return None;
             }
-            let child = node.child(i).clone();
+            let child = node.child(i);
             if start == offset || child.is_text() {
-                return Some(child);
+                return Some(child.clone());
             }
             offset -= start + 1;
             node = child;
@@ -429,5 +588,81 @@ impl Node {
             }
         }
         self.children().iter().try_for_each(Node::check)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn linear_find_index(frag: &Fragment, offset: u32) -> (usize, u32) {
+        let mut cur = 0;
+        for (i, c) in frag.iter().enumerate() {
+            let end = cur + c.size();
+            if end > offset || (end == offset && c.size() == 0) {
+                return (i, cur);
+            }
+            cur = end;
+        }
+        (frag.len(), cur)
+    }
+
+    #[test]
+    fn indexed_fragment_matches_linear_across_all_offsets_and_edits() {
+        let mut children = Vec::new();
+        for i in 0..24 {
+            if i % 3 == 0 {
+                children.push(Node::leaf(NodeType::Paragraph));
+            } else {
+                children.push(Node::branch(NodeType::Paragraph, vec![Node::new_text(&format!("p{i}"), MarkSet::new())]));
+            }
+        }
+        let mut frag = Fragment::from_vec(children);
+        assert!(frag.ends.is_some());
+        let expected_size: u32 = frag.iter().map(Node::size).sum();
+        assert_eq!(frag.size(), expected_size);
+        for off in 0..=frag.size() + 3 {
+            assert_eq!(frag.find_index(off), linear_find_index(&frag, off), "offset {off}");
+        }
+        for i in 0..=frag.len() {
+            let linear_off: u32 = frag.as_slice()[..i].iter().map(Node::size).sum();
+            assert_eq!(frag.offset_of(i), linear_off);
+        }
+
+        let same_sz = Node::branch(NodeType::Paragraph, vec![Node::new_text("xx", MarkSet::new())]);
+        frag = frag.replace_child(1, same_sz);
+        let bigger = Node::branch(NodeType::Paragraph, vec![Node::new_text("much longer text", MarkSet::new())]);
+        frag = frag.replace_child(10, bigger);
+        let expected_size: u32 = frag.iter().map(Node::size).sum();
+        assert_eq!(frag.size(), expected_size);
+        for off in 0..=frag.size() + 2 {
+            assert_eq!(frag.find_index(off), linear_find_index(&frag, off), "after edit offset {off}");
+        }
+
+        let doc = Node::with_fragment(NodeType::Doc, frag, MarkSet::new(), BlockKey::fresh());
+        let mid = doc.content().offset_of(12);
+        let end = doc.content().offset_of(18);
+        let mut visited = Vec::new();
+        doc.nodes_between(mid, end, &mut |n, pos, _, _| {
+            if n.is_textblock() {
+                visited.push(pos);
+                return false;
+            }
+            true
+        });
+        let expected: Vec<u32> = (12..18).map(|i| doc.content().offset_of(i)).collect();
+        assert_eq!(visited, expected);
+    }
+
+    #[test]
+    fn doc_token_matches_only_same_live_allocation() {
+        let a = Node::leaf(NodeType::Paragraph);
+        let b = Node::leaf(NodeType::Paragraph);
+        let tok = a.token();
+        assert!(tok.matches(&a));
+        assert!(!tok.matches(&b));
+        drop(a);
+        let c = Node::leaf(NodeType::Paragraph);
+        assert!(!tok.matches(&c));
     }
 }

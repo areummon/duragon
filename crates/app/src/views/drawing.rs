@@ -32,7 +32,8 @@ use crate::verify::test_id::{TestId, TestIdExt};
 
 const RASTER_SCALE: f32 = 2.0;
 const VIEWBOX_PAD: f32 = 6.0;
-const MAX_CACHE_ENTRIES: usize = 128;
+const MAX_CACHE_ENTRIES: usize = 64;
+const MAX_DRAWING_CACHE_BYTES: usize = 32 << 20;
 const STEP_INITIAL_MS: u64 = 120;
 const STEP_INTERVAL_MS: u64 = 1300;
 const STEP_FADE_MS: f32 = 450.0;
@@ -144,10 +145,18 @@ fn load_symbol_fallbacks(db: &mut resvg::usvg::fontdb::Database) {
     db.load_system_fonts();
 }
 
+struct StaticFont(&'static [u8]);
+
+impl AsRef<[u8]> for StaticFont {
+    fn as_ref(&self) -> &[u8] {
+        self.0
+    }
+}
+
 static FONT_DB: LazyLock<Arc<resvg::usvg::fontdb::Database>> = LazyLock::new(|| {
     let mut db = resvg::usvg::fontdb::Database::new();
     for bytes in fonts::FILES {
-        db.load_font_data(bytes.to_vec());
+        db.load_font_source(resvg::usvg::fontdb::Source::Binary(Arc::new(StaticFont(bytes))));
     }
     load_symbol_fallbacks(&mut db);
     db.set_serif_family(fonts::SERIF);
@@ -163,8 +172,6 @@ struct DrawingCacheKey {
     shown_steps: Option<usize>,
 }
 
-type DrawingCache = HashMap<DrawingCacheKey, Result<Arc<RenderedDrawing>, String>>;
-
 /// Rasterized SVG drawing split into a base layer plus one transparent layer per `<g data-step>`,
 /// all sharing the exact same cropped viewBox so steps fade in smoothly on the GPU without per-frame
 /// SVG re-rasterization.
@@ -177,15 +184,139 @@ pub struct LayeredDrawing {
     pub captions: Vec<String>,
 }
 
-type LayeredCache = HashMap<(u64, ThemeFingerprint), Result<Arc<LayeredDrawing>, String>>;
-
 /// Callback invoked when the user clicks "See it larger" on a drawing card.
 pub type OnLarger = Arc<dyn Fn(&mut Window, &mut App) + 'static>;
 
-static DRAWING_CACHE: LazyLock<Mutex<DrawingCache>> =
-    LazyLock::new(|| Mutex::new(HashMap::new()));
-static LAYERED_CACHE: LazyLock<Mutex<LayeredCache>> =
-    LazyLock::new(|| Mutex::new(HashMap::new()));
+fn image_bytes(width: f32, height: f32) -> usize {
+    let pw = (width * RASTER_SCALE).ceil().max(1.0) as usize;
+    let ph = (height * RASTER_SCALE).ceil().max(1.0) as usize;
+    pw * ph * 4
+}
+
+struct CacheEntry<V> {
+    value: Result<Arc<V>, String>,
+    bytes: usize,
+    last_used: u64,
+}
+
+#[derive(Default)]
+struct DrawingCaches {
+    single: HashMap<DrawingCacheKey, CacheEntry<RenderedDrawing>>,
+    layered: HashMap<(u64, ThemeFingerprint), CacheEntry<LayeredDrawing>>,
+    bytes: usize,
+    tick: u64,
+    evicted: Vec<Arc<RenderImage>>,
+}
+
+impl DrawingCaches {
+    fn total_entries(&self) -> usize {
+        self.single.len() + self.layered.len()
+    }
+
+    fn evict_until(&mut self, incoming_bytes: usize) {
+        while self.total_entries() > 0
+            && (self.total_entries() >= MAX_CACHE_ENTRIES || self.bytes + incoming_bytes > MAX_DRAWING_CACHE_BYTES)
+        {
+            let oldest_single = self.single.iter().min_by_key(|(_, e)| e.last_used).map(|(k, e)| (k.clone(), e.last_used));
+            let oldest_layered = self.layered.iter().min_by_key(|(_, e)| e.last_used).map(|(k, e)| (k.clone(), e.last_used));
+            match (oldest_single, oldest_layered) {
+                (Some((sk, st)), Some((_, lt))) if st <= lt => {
+                    if let Some(old) = self.single.remove(&sk) {
+                        self.bytes = self.bytes.saturating_sub(old.bytes);
+                        if let Ok(d) = old.value {
+                            self.evicted.push(d.image.clone());
+                        }
+                    }
+                }
+                (Some((sk, _)), None) => {
+                    if let Some(old) = self.single.remove(&sk) {
+                        self.bytes = self.bytes.saturating_sub(old.bytes);
+                        if let Ok(d) = old.value {
+                            self.evicted.push(d.image.clone());
+                        }
+                    }
+                }
+                (_, Some((lk, _))) => {
+                    if let Some(old) = self.layered.remove(&lk) {
+                        self.bytes = self.bytes.saturating_sub(old.bytes);
+                        if let Ok(d) = old.value {
+                            self.evicted.push(d.base.clone());
+                            for step in &d.steps {
+                                self.evicted.push(step.clone());
+                            }
+                        }
+                    }
+                }
+                (None, None) => break,
+            }
+        }
+    }
+
+    fn get_single(&mut self, key: &DrawingCacheKey) -> Option<Result<Arc<RenderedDrawing>, String>> {
+        let entry = self.single.get_mut(key)?;
+        entry.last_used = self.tick;
+        self.tick += 1;
+        Some(entry.value.clone())
+    }
+
+    fn insert_single(&mut self, key: DrawingCacheKey, value: Result<Arc<RenderedDrawing>, String>) {
+        if let Some(old) = self.single.remove(&key) {
+            self.bytes = self.bytes.saturating_sub(old.bytes);
+            if let Ok(d) = old.value {
+                self.evicted.push(d.image.clone());
+            }
+        }
+        let bytes = value.as_ref().map_or(0, |d| image_bytes(d.width, d.height));
+        if bytes > MAX_DRAWING_CACHE_BYTES {
+            return;
+        }
+        self.evict_until(bytes);
+        let last_used = self.tick;
+        self.tick += 1;
+        self.bytes += bytes;
+        self.single.insert(key, CacheEntry { value, bytes, last_used });
+    }
+
+    fn get_layered(&mut self, key: &(u64, ThemeFingerprint)) -> Option<Result<Arc<LayeredDrawing>, String>> {
+        let entry = self.layered.get_mut(key)?;
+        entry.last_used = self.tick;
+        self.tick += 1;
+        Some(entry.value.clone())
+    }
+
+    fn insert_layered(&mut self, key: (u64, ThemeFingerprint), value: Result<Arc<LayeredDrawing>, String>) {
+        if let Some(old) = self.layered.remove(&key) {
+            self.bytes = self.bytes.saturating_sub(old.bytes);
+            if let Ok(d) = old.value {
+                self.evicted.push(d.base.clone());
+                for step in &d.steps {
+                    self.evicted.push(step.clone());
+                }
+            }
+        }
+        let bytes = value.as_ref().map_or(0, |d| (1 + d.steps.len()) * image_bytes(d.width, d.height));
+        self.evict_until(bytes);
+        let last_used = self.tick;
+        self.tick += 1;
+        self.bytes += bytes;
+        self.layered.insert(key, CacheEntry { value, bytes, last_used });
+    }
+}
+
+static DRAWING_CACHES: LazyLock<Mutex<DrawingCaches>> = LazyLock::new(|| Mutex::new(DrawingCaches::default()));
+
+/// Removes evicted drawing rasters from `window`'s sprite atlas so GPU tiles do not pile up.
+pub fn release_evicted_images(window: &mut Window) {
+    let evicted = std::mem::take(&mut DRAWING_CACHES.lock().unwrap_or_else(|e| e.into_inner()).evicted);
+    for image in evicted {
+        let _ = window.drop_image(image);
+    }
+}
+
+#[cfg(feature = "test-support")]
+pub fn cache_bytes() -> usize {
+    DRAWING_CACHES.lock().unwrap_or_else(|e| e.into_inner()).bytes
+}
 
 #[cfg(feature = "test-support")]
 type DrawingCanvasState = (Bounds<Pixels>, bool);
@@ -287,22 +418,38 @@ pub fn preprocess_svg(svg: &str, t: &Theme, shown_steps: Option<usize>) -> Strin
     let wash_css = rgba_css(theme::over(t.c.riddle_wash, t.c.paper));
     let line_css = rgba_css(t.c.riddle_line);
 
-    let mut out = svg
-        .replace("var(--ink)", &ink_hex)
-        .replace("var(--paper)", &paper_hex)
-        .replace("var(--graphite)", &graphite_hex)
-        .replace("var(--faint)", &faint_hex)
-        .replace("var(--rule)", &rule_hex)
-        .replace("var(--riddle)", &riddle_hex)
-        .replace("var(--riddle-wash)", &wash_css)
-        .replace("var(--riddle-line)", &line_css)
-        .replace("var(--shelf)", &shelf_hex)
-        .replace("var(--code)", &code_hex)
-        // Drawings always keep serif lettering for `--font-voice`.
-        .replace("var(--font-voice)", fonts::SERIF)
-        .replace("var(--font-serif)", fonts::SERIF)
-        .replace("var(--font-sans)", fonts::SANS)
-        .replace("var(--font-mono)", fonts::mono());
+    let mut out = String::with_capacity(svg.len() + 640);
+    let mut rest = svg;
+    while let Some(idx) = rest.find("var(--") {
+        out.push_str(&rest[..idx]);
+        let after = &rest[idx + 6..];
+        if let Some(close) = after.find(')') {
+            let replacement = match &after[..close] {
+                "ink" => Some(ink_hex.as_str()),
+                "paper" => Some(paper_hex.as_str()),
+                "graphite" => Some(graphite_hex.as_str()),
+                "faint" => Some(faint_hex.as_str()),
+                "rule" => Some(rule_hex.as_str()),
+                "riddle" => Some(riddle_hex.as_str()),
+                "riddle-wash" => Some(wash_css.as_str()),
+                "riddle-line" => Some(line_css.as_str()),
+                "shelf" => Some(shelf_hex.as_str()),
+                "code" => Some(code_hex.as_str()),
+                "font-voice" | "font-serif" => Some(fonts::SERIF),
+                "font-sans" => Some(fonts::SANS),
+                "font-mono" => Some(fonts::mono()),
+                _ => None,
+            };
+            if let Some(rep) = replacement {
+                out.push_str(rep);
+                rest = &after[close + 1..];
+                continue;
+            }
+        }
+        out.push_str("var(--");
+        rest = after;
+    }
+    out.push_str(rest);
 
     // Inject arrowhead markers and paper halo behind text right after the opening `<svg ...>` tag.
     let defs_and_style = format!(
@@ -427,18 +574,15 @@ pub fn render_drawing(svg: &str, t: &Theme, shown_steps: Option<usize>) -> Resul
         shown_steps,
     };
     {
-        let cache = DRAWING_CACHE.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(hit) = cache.get(&key) {
-            return hit.clone();
+        let mut cache = DRAWING_CACHES.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(hit) = cache.get_single(&key) {
+            return hit;
         }
     }
 
     let result = rasterize_drawing(svg, t, shown_steps);
-    let mut cache = DRAWING_CACHE.lock().unwrap_or_else(|e| e.into_inner());
-    if cache.len() >= MAX_CACHE_ENTRIES {
-        cache.clear();
-    }
-    cache.insert(key, result.clone());
+    let mut cache = DRAWING_CACHES.lock().unwrap_or_else(|e| e.into_inner());
+    cache.insert_single(key, result.clone());
     result
 }
 
@@ -508,8 +652,7 @@ struct RasterizedTree {
     height: f32,
 }
 
-fn rasterize_svg_tree(active_svg: &str, opts: &resvg::usvg::Options<'static>) -> Result<RasterizedTree, String> {
-    let tree = resvg::usvg::Tree::from_str(active_svg, opts).map_err(|e| e.to_string())?;
+fn rasterize_parsed_tree(tree: &resvg::usvg::Tree, need_rgba: bool) -> Result<RasterizedTree, String> {
     let sz = tree.size();
     let logical_w = sz.width().max(1.0);
     let logical_h = sz.height().max(1.0);
@@ -517,13 +660,15 @@ fn rasterize_svg_tree(active_svg: &str, opts: &resvg::usvg::Options<'static>) ->
     let ph = (logical_h * RASTER_SCALE).ceil().max(1.0) as u32;
 
     let mut pm = resvg::tiny_skia::Pixmap::new(pw, ph).ok_or_else(|| "pixmap allocation failed".to_string())?;
-    resvg::render(&tree, resvg::tiny_skia::Transform::from_scale(RASTER_SCALE, RASTER_SCALE), &mut pm.as_mut());
+    resvg::render(tree, resvg::tiny_skia::Transform::from_scale(RASTER_SCALE, RASTER_SCALE), &mut pm.as_mut());
 
     // Convert premultiplied tiny_skia RGBA to unpremultiplied BGRA for GPUI RenderImage.
     let src = pm.data();
     let mut bgra = vec![0u8; src.len()];
     #[cfg(any(test, feature = "test-support"))]
-    let mut rgba = vec![0u8; src.len()];
+    let mut rgba = if need_rgba { vec![0u8; src.len()] } else { Vec::new() };
+    #[cfg(not(any(test, feature = "test-support")))]
+    let _ = need_rgba;
     for (i, (s, d_bgra)) in src
         .as_chunks::<4>()
         .0
@@ -544,7 +689,7 @@ fn rasterize_svg_tree(active_svg: &str, opts: &resvg::usvg::Options<'static>) ->
         d_bgra[2] = ur;
         d_bgra[3] = a;
         #[cfg(any(test, feature = "test-support"))]
-        {
+        if need_rgba {
             let base = i * 4;
             rgba[base] = ur;
             rgba[base + 1] = ug;
@@ -566,24 +711,26 @@ fn rasterize_svg_tree(active_svg: &str, opts: &resvg::usvg::Options<'static>) ->
     })
 }
 
+fn rasterize_svg_tree(active_svg: &str, opts: &resvg::usvg::Options<'static>, need_rgba: bool) -> Result<RasterizedTree, String> {
+    let tree = resvg::usvg::Tree::from_str(active_svg, opts).map_err(|e| e.to_string())?;
+    rasterize_parsed_tree(&tree, need_rgba)
+}
+
 /// Renders an AI SVG drawing into cached per-step layers (`base` + `steps[0..N]`) sharing a single
 /// cropped viewBox, so step appearance animates smoothly via GPU layer opacity with 0 per-frame
 /// rasterization.
 pub fn render_layered_drawing(svg: &str, t: &Theme) -> Result<Arc<LayeredDrawing>, String> {
     let key = (hash_svg(svg), ThemeFingerprint::of(t));
     {
-        let cache = LAYERED_CACHE.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(hit) = cache.get(&key) {
-            return hit.clone();
+        let mut cache = DRAWING_CACHES.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(hit) = cache.get_layered(&key) {
+            return hit;
         }
     }
 
     let result = rasterize_layered_drawing(svg, t);
-    let mut cache = LAYERED_CACHE.lock().unwrap_or_else(|e| e.into_inner());
-    if cache.len() >= MAX_CACHE_ENTRIES {
-        cache.clear();
-    }
-    cache.insert(key, result.clone());
+    let mut cache = DRAWING_CACHES.lock().unwrap_or_else(|e| e.into_inner());
+    cache.insert_layered(key, result.clone());
     result
 }
 
@@ -606,16 +753,16 @@ fn rasterize_layered_drawing(svg: &str, t: &Theme) -> Result<Arc<LayeredDrawing>
     let full_svg = prepared_svg(svg, t, &opts)?;
 
     if captions.is_empty() {
-        let r = rasterize_svg_tree(&full_svg, &opts)?;
+        let r = rasterize_svg_tree(&full_svg, &opts, false)?;
         return Ok(Arc::new(LayeredDrawing { base: r.image, steps: Vec::new(), width: r.width, height: r.height, captions }));
     }
 
     let base_svg = isolate_step_layer(&full_svg, None);
-    let base = rasterize_svg_tree(&base_svg, &opts)?;
+    let base = rasterize_svg_tree(&base_svg, &opts, false)?;
     let mut steps = Vec::with_capacity(captions.len());
     for step_idx in 1..=captions.len() {
         let step_svg = isolate_step_layer(&full_svg, Some(step_idx));
-        steps.push(rasterize_svg_tree(&step_svg, &opts)?.image);
+        steps.push(rasterize_svg_tree(&step_svg, &opts, false)?.image);
     }
 
     Ok(Arc::new(LayeredDrawing { base: base.image, steps, width: base.width, height: base.height, captions }))
@@ -628,10 +775,16 @@ fn rasterize_drawing(svg: &str, t: &Theme, shown_steps: Option<usize>) -> Result
     // Measure full-visibility bounding box so vertical cropping stays identical across all steps.
     let full_svg = preprocess_svg(svg, t, None);
     let full_tree = resvg::usvg::Tree::from_str(&full_svg, &opts).map_err(|e| e.to_string())?;
-    let crop_vb = if let Some((vx, _vy, vw, _vh)) = parse_viewbox(&full_svg) {
+    let crop_vb = if let Some((vx, vy, vw, vh)) = parse_viewbox(&full_svg) {
         let bbox = full_tree.root().bounding_box();
         if bbox.height() > 0.0 && vw > 0.0 {
-            Some((vx, bbox.top() - VIEWBOX_PAD, vw, bbox.height() + VIEWBOX_PAD * 2.0))
+            let ny = bbox.top() - VIEWBOX_PAD;
+            let nh = bbox.height() + VIEWBOX_PAD * 2.0;
+            if (ny - vy).abs() < 1e-3 && (nh - vh).abs() < 1e-3 {
+                None
+            } else {
+                Some((vx, ny, vw, nh))
+            }
         } else {
             None
         }
@@ -639,12 +792,19 @@ fn rasterize_drawing(svg: &str, t: &Theme, shown_steps: Option<usize>) -> Result
         None
     };
 
-    let mut active_svg = preprocess_svg(svg, t, shown_steps);
-    if let Some((x, y, w, h)) = crop_vb {
-        active_svg = replace_viewbox(&active_svg, x, y, w, h);
-    }
-
-    let r = rasterize_svg_tree(&active_svg, &opts)?;
+    let need_rgba = cfg!(any(test, feature = "test-support"));
+    let r = if shown_steps.is_none() && crop_vb.is_none() {
+        rasterize_parsed_tree(&full_tree, need_rgba)?
+    } else {
+        let mut active_svg = match shown_steps {
+            Some(limit) => hide_steps_after(&full_svg, limit),
+            None => full_svg,
+        };
+        if let Some((x, y, w, h)) = crop_vb {
+            active_svg = replace_viewbox(&active_svg, x, y, w, h);
+        }
+        rasterize_svg_tree(&active_svg, &opts, need_rgba)?
+    };
     Ok(Arc::new(RenderedDrawing {
         image: r.image,
         width: r.width,
@@ -664,6 +824,7 @@ enum StepTransition {
 #[derive(Clone, Debug)]
 struct PlaybackState {
     svg_hash: u64,
+    captions: Arc<[String]>,
     shown: usize,
     playing: bool,
     started_at: Instant,
@@ -689,6 +850,11 @@ impl PlaybackState {
             }
         }
     }
+}
+
+fn fit_drawing_size(w: f32, h: f32, max_w: f32, max_h: f32) -> (f32, f32) {
+    let scale = (max_w / w).min(max_h / h).min(2.0);
+    ((w * scale).round(), (h * scale).round())
 }
 
 /// Renders an AI drawing card (`pending` / `failed` / `done`) with step playback controls and optional
@@ -732,32 +898,44 @@ pub fn render_drawing_card(
             let Some(svg_str) = svg else {
                 return div().into_any_element();
             };
-            let captions = extract_step_captions(svg_str);
-            let total = captions.len();
             let svg_h = hash_svg(svg_str);
             let now = cx.background_executor().now();
             let should_play = fresh && forced_step.is_none();
 
-            let state = window.use_keyed_state((id.clone(), "playback"), cx, |_, _| PlaybackState {
-                svg_hash: svg_h,
-                shown: if should_play { 0 } else { total },
-                playing: should_play,
-                started_at: now,
-                transitions: vec![None; total],
-                waking_for: None,
+            let state = window.use_keyed_state((id.clone(), "playback"), cx, |_, _| {
+                let captions: Arc<[String]> = extract_step_captions(svg_str).into();
+                let total = captions.len();
+                PlaybackState {
+                    svg_hash: svg_h,
+                    captions,
+                    shown: if should_play { 0 } else { total },
+                    playing: should_play,
+                    started_at: now,
+                    transitions: vec![None; total],
+                    waking_for: None,
+                }
             });
 
             let rm = t.reduced_motion;
-            let (shown, step_opacities, step_draws, fading, wake) = {
+            let (captions, total, shown, step_opacities, step_draws, fading, wake) = {
                 let mut st = state.read(cx).clone();
                 let mut mutated = false;
-                if st.svg_hash != svg_h || st.transitions.len() != total {
+                if st.svg_hash != svg_h {
+                    let captions: Arc<[String]> = extract_step_captions(svg_str).into();
+                    let total = captions.len();
                     st.svg_hash = svg_h;
+                    st.captions = captions;
                     st.shown = if should_play { 0 } else { total };
                     st.playing = should_play;
                     st.started_at = now;
                     st.transitions = vec![None; total];
                     st.waking_for = None;
+                    mutated = true;
+                }
+                let captions = st.captions.clone();
+                let total = captions.len();
+                if st.transitions.len() != total {
+                    st.transitions = vec![None; total];
                     mutated = true;
                 }
 
@@ -862,7 +1040,7 @@ pub fn render_drawing_card(
                 if mutated {
                     state.update(cx, |s, _| *s = st.clone());
                 }
-                (st.shown, opacities, draws, fading, wake)
+                (captions, total, st.shown, opacities, draws, fading, wake)
             };
 
             if fading {
@@ -880,25 +1058,69 @@ pub fn render_drawing_card(
                 }
             }
 
-            let Ok(rendered) = render_layered_drawing(svg_str, &t) else {
-                return div()
-                    .py(px(6.))
-                    .font_family(t.font.serif)
-                    .text_size(px(14.))
-                    .text_color(t.c.faint)
-                    .child("Couldn’t sketch that.")
-                    .into_any_element();
-            };
-
             let (max_w, max_h) = match size {
                 DrawingSize::Margin => (320.0, 320.0),
                 DrawingSize::Large => (416.0, 440.0),
                 DrawingSize::Dialog => (640.0, 560.0),
             };
-            // Scale SVG proportionally to fit within (max_w, max_h), preserving aspect ratio.
-            let scale = (max_w / rendered.width).min(max_h / rendered.height).min(2.0);
-            let draw_w = (rendered.width * scale).round();
-            let draw_h = (rendered.height * scale).round();
+
+            let settled = !fading
+                && wake.is_none()
+                && step_opacities
+                    .iter()
+                    .enumerate()
+                    .all(|(i, &op)| if i < shown { op >= 0.999 } else { op <= 0.001 });
+
+            let failed_fallback = || {
+                div()
+                    .py(px(6.))
+                    .font_family(t.font.serif)
+                    .text_size(px(14.))
+                    .text_color(t.c.faint)
+                    .child("Couldn’t sketch that.")
+                    .into_any_element()
+            };
+
+            let stack = if settled {
+                let Ok(rendered) = render_drawing(svg_str, &t, if shown == total { None } else { Some(shown) }) else {
+                    return failed_fallback();
+                };
+                let (draw_w, draw_h) = fit_drawing_size(rendered.width, rendered.height, max_w, max_h);
+                div().relative().w(px(draw_w)).h(px(draw_h)).child(
+                    div()
+                        .absolute()
+                        .inset_0()
+                        .child(img(ImageSource::Render(rendered.image.clone())).w(px(draw_w)).h(px(draw_h))),
+                )
+            } else {
+                let Ok(rendered) = render_layered_drawing(svg_str, &t) else {
+                    return failed_fallback();
+                };
+                let (draw_w, draw_h) = fit_drawing_size(rendered.width, rendered.height, max_w, max_h);
+                let mut stack = div().relative().w(px(draw_w)).h(px(draw_h)).child(
+                    div()
+                        .absolute()
+                        .inset_0()
+                        .child(img(ImageSource::Render(rendered.base.clone())).w(px(draw_w)).h(px(draw_h))),
+                );
+                for (i, (step_img, &op)) in rendered.steps.iter().zip(&step_opacities).enumerate() {
+                    if op > 0.001 {
+                        let source = step_draws[i].and_then(|ms| stroke::frame_image(svg_str, &t, i, ms, window)).unwrap_or_else(|| step_img.clone());
+                        stack = stack.child(
+                            div()
+                                .absolute()
+                                .inset_0()
+                                .opacity(op)
+                                .child(
+                                    img(ImageSource::Render(source))
+                                        .w(px(draw_w))
+                                        .h(px(draw_h)),
+                                ),
+                        );
+                    }
+                }
+                stack
+            };
 
             let mut figure = div().flex().flex_col().w_full();
             figure = match size {
@@ -906,29 +1128,6 @@ pub fn render_drawing_card(
                 DrawingSize::Large => figure,
                 DrawingSize::Dialog => figure.max_w(px(640.)).mx_auto(),
             };
-
-            let mut stack = div().relative().w(px(draw_w)).h(px(draw_h)).child(
-                div()
-                    .absolute()
-                    .inset_0()
-                    .child(img(ImageSource::Render(rendered.base.clone())).w(px(draw_w)).h(px(draw_h))),
-            );
-            for (i, (step_img, &op)) in rendered.steps.iter().zip(&step_opacities).enumerate() {
-                if op > 0.001 {
-                    let source = step_draws[i].and_then(|ms| stroke::frame_image(svg_str, &t, i, ms, window)).unwrap_or_else(|| step_img.clone());
-                    stack = stack.child(
-                        div()
-                            .absolute()
-                            .inset_0()
-                            .opacity(op)
-                            .child(
-                                img(ImageSource::Render(source))
-                                    .w(px(draw_w))
-                                    .h(px(draw_h)),
-                            ),
-                    );
-                }
-            }
 
             let canvas_el: AnyElement = if let Some(ref cb) = on_larger {
                 if size != DrawingSize::Dialog {
@@ -1381,5 +1580,39 @@ mod tests {
         for glyph in ["\u{2192}", "\u{2260}", "\u{2022}"] {
             assert_ne!(lettered(glyph), tofu, "{glyph} must draw a real glyph, not the missing-glyph box");
         }
+    }
+
+    #[test]
+    fn drawing_caches_evict_lru_within_byte_budget_and_queue_atlas_drops() {
+        let mut caches = DrawingCaches::default();
+        let theme = ThemeFingerprint::of(&Theme::resolve(&ThemeInputs::default(), false));
+        let make_img = || {
+            let buf = image::RgbaImage::from_raw(1, 1, vec![0, 0, 0, 0]).expect("1x1");
+            Arc::new(RenderImage::new(smallvec![image::Frame::new(buf)]))
+        };
+        for i in 0..3u64 {
+            let d = Arc::new(RenderedDrawing {
+                image: make_img(),
+                width: 1024.0,
+                height: 1024.0,
+                captions: Vec::new(),
+                rgba: Arc::from([]),
+            });
+            caches.insert_single(DrawingCacheKey { svg_hash: i, theme: theme.clone(), shown_steps: None }, Ok(d));
+        }
+        assert!(caches.bytes <= MAX_DRAWING_CACHE_BYTES, "bytes {} exceeded cap", caches.bytes);
+        assert_eq!(caches.single.len(), 2);
+        assert_eq!(caches.evicted.len(), 1);
+
+        let huge = Arc::new(RenderedDrawing {
+            image: make_img(),
+            width: 2048.0,
+            height: 2048.0,
+            captions: Vec::new(),
+            rgba: Arc::from([]),
+        });
+        caches.insert_single(DrawingCacheKey { svg_hash: 99, theme, shown_steps: None }, Ok(huge));
+        assert!(caches.bytes <= MAX_DRAWING_CACHE_BYTES);
+        assert_eq!(caches.single.len(), 2);
     }
 }

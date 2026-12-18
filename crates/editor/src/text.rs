@@ -68,6 +68,35 @@ fn walk(n: &Node, out: &mut Vec<Block>) {
     }
 }
 
+fn raw_append_block_text(v: &Value, first: &mut bool, out: &mut String) {
+    let kind = v.get("type").and_then(Value::as_str);
+    if matches!(kind, Some("title" | "paragraph" | "heading" | "codeBlock")) {
+        if !*first {
+            out.push('\n');
+        }
+        *first = false;
+        raw_inline(v, out);
+    } else {
+        for c in v.get("content").and_then(Value::as_array).into_iter().flatten() {
+            raw_append_block_text(c, first, out);
+        }
+    }
+}
+
+pub(crate) fn append_block_text(n: &Node, first: &mut bool, out: &mut String) {
+    if let NodeType::Opaque(v) = n.ty() {
+        raw_append_block_text(v, first, out);
+    } else if n.ty().is_textblock() {
+        if !*first {
+            out.push('\n');
+        }
+        *first = false;
+        n.children().iter().for_each(|c| inline_text(c, out));
+    } else {
+        n.children().iter().for_each(|c| append_block_text(c, first, out));
+    }
+}
+
 /// The textblocks in reading order (title first); equals `duragon_core::doc::blocks` of the stored doc.
 pub fn textblocks(doc: &Node) -> Vec<Block> {
     let mut out = Vec::new();
@@ -77,19 +106,22 @@ pub fn textblocks(doc: &Node) -> Vec<Block> {
 
 /// One string per top-level block: its textblocks joined by `\n`, as the frontend's `blockTexts`.
 pub fn block_texts(doc: &Node) -> Vec<String> {
-    doc.children()
-        .iter()
-        .map(|b| {
-            let mut v = Vec::new();
-            walk(b, &mut v);
-            v.into_iter().map(|b| b.text).collect::<Vec<_>>().join("\n")
-        })
-        .collect()
+    let mut out = Vec::with_capacity(doc.child_count());
+    for b in doc.children() {
+        let mut s = String::new();
+        let mut first = true;
+        append_block_text(b, &mut first, &mut s);
+        out.push(s);
+    }
+    out
 }
 
 /// Block text joined by newlines, as `duragon_core::doc::plain_text`.
 pub fn plain(doc: &Node) -> String {
-    textblocks(doc).into_iter().map(|b| b.text).collect::<Vec<_>>().join("\n")
+    let mut out = String::with_capacity(doc.content_size() as usize);
+    let mut first = true;
+    append_block_text(doc, &mut first, &mut out);
+    out
 }
 
 /// Which occurrence of `target` (counted without overlaps) starts at char/byte offset `at` of `texts` joined by `\n`.

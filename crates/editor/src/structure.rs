@@ -243,7 +243,7 @@ impl Transaction {
             if !(node.is_textblock() && !node.has_markup(ty, None)) {
                 return true;
             }
-            let pos_now = self.mapping().slice_from(map_from).map(Pos::new(pos), crate::Assoc::After);
+            let pos_now = self.mapping().map_from(map_from, Pos::new(pos), crate::Assoc::After);
             let can_change = self.doc().resolve(pos_now).is_ok_and(|r| {
                 let index = r.index(r.depth());
                 r.parent().can_replace_with(index, index + 1, ty, None)
@@ -267,11 +267,10 @@ impl Transaction {
         if convert == Some(false) {
             self.replace_linebreaks(node, Pos::new(pos), map_from)?;
         }
-        let at = self.mapping().slice_from(map_from).map(Pos::new(pos), crate::Assoc::After);
+        let at = self.mapping().map_from(map_from, Pos::new(pos), crate::Assoc::After);
         self.clear_incompatible(at, ty, None, convert.is_none())?;
-        let mapping = self.mapping().slice_from(map_from);
-        let start = mapping.map(Pos::new(pos), crate::Assoc::After);
-        let end = mapping.map(Pos::new(pos + node.size()), crate::Assoc::After);
+        let start = self.mapping().map_from(map_from, Pos::new(pos), crate::Assoc::After);
+        let end = self.mapping().map_from(map_from, Pos::new(pos + node.size()), crate::Assoc::After);
         let new = Node::with_fragment(ty.clone(), Fragment::empty(), node.marks().clone(), node.key());
         self.step(Step::ReplaceAround {
             from: start,

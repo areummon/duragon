@@ -69,7 +69,13 @@ impl Selection {
                 if !h.parent().ty().inline_content() {
                     return near(&h, 1);
                 }
-                let anchor = resolve_lenient(doc, mapping.map(anchor, Assoc::After)).filter(|a| a.parent().ty().inline_content()).map_or(h.pos, |a| a.pos);
+                let anchor = if anchor == head {
+                    h.pos
+                } else {
+                    resolve_lenient(doc, mapping.map(anchor, Assoc::After))
+                        .filter(|a| a.parent().ty().inline_content())
+                        .map_or(h.pos, |a| a.pos)
+                };
                 Self::Text { anchor, head: h.pos }
             }
             Self::Node { pos } => {
@@ -339,22 +345,24 @@ impl EditorState {
     /// that restores it is appended to the same history event (ProseMirror's `appendTransaction`).
     pub fn apply(&self, tr: Transaction) -> Applied {
         let mut state = self.apply_inner(&tr);
-        let mut mapping = Mapping::new();
         let mut doc_changed = tr.doc_changed();
         let typing = tr.origin().is_typing();
-        for m in tr.mapping().maps() {
-            mapping.append_map(m.clone(), None);
-        }
-        if !state.doc.last_child().is_some_and(is_empty_line) {
-            let mut append = state.tr(Origin::Normalize, tr.time_ms());
-            append.mark_appended(&tr);
+        let mut append = if !state.doc.last_child().is_some_and(is_empty_line) {
+            let mut a = state.tr(Origin::Normalize, tr.time_ms());
+            a.mark_appended(&tr);
+            Some(a)
+        } else {
+            None
+        };
+        let mut mapping = tr.into_mapping();
+        if let Some(ref mut append) = append {
             let end = Pos::new(state.doc.content_size());
             if append.insert(end, vec![Node::leaf(NodeType::Paragraph)]).is_ok() {
                 for m in append.mapping().maps() {
                     mapping.append_map(m.clone(), None);
                 }
                 doc_changed |= append.doc_changed();
-                state = state.apply_inner(&append);
+                state = state.apply_inner(append);
             }
         }
         Applied { state, mapping, doc_changed, typing }

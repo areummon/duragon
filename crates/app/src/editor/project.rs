@@ -768,8 +768,11 @@ impl Projection {
     ) -> Rc<Projected> {
         let sel_rel = selection.map(|(a, h)| (i64::from(a.get()) - i64::from(origin.get()), i64::from(h.get()) - i64::from(origin.get())));
         let (mut bit, mut mask) = (0u32, 0u64);
-        if sel_rel.is_some() {
-            math_touched_mask(block, 0, sel_rel, &mut bit, &mut mask);
+        if let Some((a, h)) = sel_rel {
+            let limit = i64::from(block.size());
+            if (0..=limit).contains(&a) || (0..=limit).contains(&h) {
+                math_touched_mask(block, 0, sel_rel, &mut bit, &mut mask);
+            }
         }
         if let Some((node, theme, cached_mask, p)) = self.cache.get(&block.key()) {
             if (node.ptr_eq(block) || node == block) && Arc::ptr_eq(theme, &style.theme) && *cached_mask == mask {

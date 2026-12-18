@@ -40,24 +40,195 @@ struct TrashFile<B> {
 
 /// A note in the trash, and the file that holds it.
 struct Kept {
-    id: NoteId,
     path: PathBuf,
     file: TrashFile<NoteBundle>,
 }
 
-fn parse(bytes: &[u8], id: &NoteId) -> Result<TrashFile<NoteBundle>> {
-    #[derive(Deserialize)]
-    #[serde(rename_all = "camelCase")]
-    struct Version {
-        duragon_trash: u32,
+struct DocHeader;
+impl<'de> Deserialize<'de> for DocHeader {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> std::result::Result<Self, D::Error> {
+        use serde::de::{Error, IgnoredAny, MapAccess, SeqAccess, Visitor};
+
+        struct IsDoc;
+        impl<'de> Visitor<'de> for IsDoc {
+            type Value = bool;
+            fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+                f.write_str("doc type")
+            }
+            fn visit_str<E>(self, v: &str) -> std::result::Result<bool, E> {
+                Ok(v == "doc")
+            }
+            fn visit_bool<E>(self, _: bool) -> std::result::Result<bool, E> { Ok(false) }
+            fn visit_i64<E>(self, _: i64) -> std::result::Result<bool, E> { Ok(false) }
+            fn visit_u64<E>(self, _: u64) -> std::result::Result<bool, E> { Ok(false) }
+            fn visit_f64<E>(self, _: f64) -> std::result::Result<bool, E> { Ok(false) }
+            fn visit_unit<E>(self) -> std::result::Result<bool, E> { Ok(false) }
+            fn visit_none<E>(self) -> std::result::Result<bool, E> { Ok(false) }
+            fn visit_seq<A: SeqAccess<'de>>(self, mut s: A) -> std::result::Result<bool, A::Error> {
+                while s.next_element::<IgnoredAny>()?.is_some() {}
+                Ok(false)
+            }
+            fn visit_map<A: MapAccess<'de>>(self, mut m: A) -> std::result::Result<bool, A::Error> {
+                while m.next_entry::<IgnoredAny, IgnoredAny>()?.is_some() {}
+                Ok(false)
+            }
+        }
+        struct IsDocWrap(bool);
+        impl<'de> Deserialize<'de> for IsDocWrap {
+            fn deserialize<D: serde::Deserializer<'de>>(d: D) -> std::result::Result<Self, D::Error> {
+                d.deserialize_any(IsDoc).map(Self)
+            }
+        }
+
+        struct IsArray;
+        impl<'de> Visitor<'de> for IsArray {
+            type Value = bool;
+            fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+                f.write_str("doc content array")
+            }
+            fn visit_seq<A: SeqAccess<'de>>(self, mut s: A) -> std::result::Result<bool, A::Error> {
+                while s.next_element::<IgnoredAny>()?.is_some() {}
+                Ok(true)
+            }
+            fn visit_bool<E>(self, _: bool) -> std::result::Result<bool, E> { Ok(false) }
+            fn visit_i64<E>(self, _: i64) -> std::result::Result<bool, E> { Ok(false) }
+            fn visit_u64<E>(self, _: u64) -> std::result::Result<bool, E> { Ok(false) }
+            fn visit_f64<E>(self, _: f64) -> std::result::Result<bool, E> { Ok(false) }
+            fn visit_str<E>(self, _: &str) -> std::result::Result<bool, E> { Ok(false) }
+            fn visit_unit<E>(self) -> std::result::Result<bool, E> { Ok(false) }
+            fn visit_none<E>(self) -> std::result::Result<bool, E> { Ok(false) }
+            fn visit_map<A: MapAccess<'de>>(self, mut m: A) -> std::result::Result<bool, A::Error> {
+                while m.next_entry::<IgnoredAny, IgnoredAny>()?.is_some() {}
+                Ok(false)
+            }
+        }
+        struct IsArrayWrap(bool);
+        impl<'de> Deserialize<'de> for IsArrayWrap {
+            fn deserialize<D: serde::Deserializer<'de>>(d: D) -> std::result::Result<Self, D::Error> {
+                d.deserialize_any(IsArray).map(Self)
+            }
+        }
+
+        enum DocKey {
+            Type,
+            Content,
+            Other,
+        }
+        impl<'de> Deserialize<'de> for DocKey {
+            fn deserialize<D: serde::Deserializer<'de>>(d: D) -> std::result::Result<Self, D::Error> {
+                struct V;
+                impl<'de> Visitor<'de> for V {
+                    type Value = DocKey;
+                    fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+                        f.write_str("doc key")
+                    }
+                    fn visit_str<E>(self, v: &str) -> std::result::Result<DocKey, E> {
+                        Ok(match v {
+                            "type" => DocKey::Type,
+                            "content" => DocKey::Content,
+                            _ => DocKey::Other,
+                        })
+                    }
+                }
+                d.deserialize_identifier(V)
+            }
+        }
+
+        struct DocMap;
+        impl<'de> Visitor<'de> for DocMap {
+            type Value = DocHeader;
+            fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+                f.write_str("a TipTap doc object")
+            }
+            fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> std::result::Result<DocHeader, A::Error> {
+                let mut is_doc = false;
+                let mut has_content = false;
+                while let Some(k) = map.next_key::<DocKey>()? {
+                    match k {
+                        DocKey::Type => is_doc = map.next_value::<IsDocWrap>()?.0,
+                        DocKey::Content => has_content = map.next_value::<IsArrayWrap>()?.0,
+                        DocKey::Other => {
+                            map.next_value::<IgnoredAny>()?;
+                        }
+                    }
+                }
+                if is_doc && has_content {
+                    Ok(DocHeader)
+                } else {
+                    Err(A::Error::custom("the note has no document"))
+                }
+            }
+        }
+
+        d.deserialize_map(DocMap)
     }
-    let Version { duragon_trash } = serde_json::from_slice(bytes)?;
-    ensure!(duragon_trash == FORMAT, "trash file version {duragon_trash}");
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct NoteHeader {
+    id: String,
+    title: String,
+    #[serde(rename = "folderId")]
+    _folder_id: Option<serde::de::IgnoredAny>,
+    #[serde(rename = "updatedAt")]
+    _updated_at: i64,
+    #[serde(rename = "hasOpenQuestion")]
+    _has_open_question: bool,
+    #[serde(rename = "doc")]
+    _doc: DocHeader,
+    #[serde(rename = "riddlerId")]
+    _riddler_id: serde::de::IgnoredAny,
+    #[serde(rename = "mode")]
+    _mode: ReadingMode,
+    #[serde(rename = "voiceOn")]
+    _voice_on: bool,
+    #[serde(rename = "webOn")]
+    _web_on: bool,
+    #[serde(rename = "brief")]
+    _brief: serde::de::IgnoredAny,
+    #[serde(rename = "createdAt")]
+    _created_at: i64,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct TrashHeader {
+    duragon_trash: u32,
+    deleted_at: i64,
+    note: NoteHeader,
+    #[serde(rename = "plain")]
+    _plain: serde::de::IgnoredAny,
+    #[serde(rename = "threads")]
+    _threads: serde::de::IgnoredAny,
+    #[serde(rename = "chat")]
+    _chat: serde::de::IgnoredAny,
+    #[serde(rename = "summary")]
+    _summary: serde::de::IgnoredAny,
+    #[serde(default, rename = "revisions")]
+    _revisions: serde::de::IgnoredAny,
+}
+
+struct KeptHeader {
+    id: NoteId,
+    title: String,
+    deleted_at: i64,
+}
+
+fn parse(bytes: &[u8], id: &NoteId) -> Result<TrashFile<NoteBundle>> {
     let file: TrashFile<NoteBundle> = serde_json::from_slice(bytes)?;
+    ensure!(file.duragon_trash == FORMAT, "trash file version {}", file.duragon_trash);
     let note = &file.bundle.note;
     ensure!(note.meta.id == id.to_string(), "the file holds another note");
     ensure!(note.doc["type"] == "doc" && note.doc["content"].is_array(), "the note has no document");
     Ok(file)
+}
+
+fn parse_header(bytes: &[u8], id: &NoteId) -> Result<TrashHeader> {
+    let header: TrashHeader = serde_json::from_slice(bytes)?;
+    ensure!(header.duragon_trash == FORMAT, "trash file version {}", header.duragon_trash);
+    ensure!(header.note.id == id.to_string(), "the file holds another note");
+    Ok(header)
 }
 
 /// The id a file's name ends in.
@@ -71,7 +242,14 @@ fn open(path: PathBuf) -> Result<Kept> {
     let id = named(&path).ok_or_else(|| anyhow!("not named like a note"))?;
     ensure!(fs::symlink_metadata(&path)?.is_file(), "not a file");
     let file = parse(&fs::read(&path)?, &id)?;
-    Ok(Kept { id, path, file })
+    Ok(Kept { path, file })
+}
+
+fn open_header(path: &Path) -> Result<KeptHeader> {
+    let id = named(path).ok_or_else(|| anyhow!("not named like a note"))?;
+    ensure!(fs::symlink_metadata(path)?.is_file(), "not a file");
+    let header = parse_header(&fs::read(path)?, &id)?;
+    Ok(KeptHeader { id, title: header.note.title, deleted_at: header.deleted_at })
 }
 
 /// The title as it can appear in a file name on any system.
@@ -180,12 +358,18 @@ impl Trash {
         self.dir.join(format!(".{id}.tmp"))
     }
 
-    /// Removes every copy of a note, and what an interrupted write left of it.
-    fn remove(&self, id: &NoteId) -> Result<()> {
+    fn remove_unsynced(&self, id: &NoteId) -> Result<()> {
         unlink(&self.tmp(id))?;
-        for c in self.copies(id)? {
-            unlink(&c.path)?;
+        for path in self.files()? {
+            if named(&path).as_ref() == Some(id) && open_header(&path).is_ok() {
+                unlink(&path)?;
+            }
         }
+        Ok(())
+    }
+
+    fn remove(&self, id: &NoteId) -> Result<()> {
+        self.remove_unsynced(id)?;
         self.sync_dir()
     }
 
@@ -209,10 +393,14 @@ impl Trash {
     }
 
     fn write(&self, id: &NoteId, bundle: &NoteBundle) -> Result<PathBuf> {
+        ensure!(bundle.note.meta.id == id.to_string(), "the file holds another note");
+        ensure!(
+            bundle.note.doc["type"] == "doc" && bundle.note.doc["content"].is_array(),
+            "the note has no document"
+        );
         let bytes = serde_json::to_vec_pretty(&TrashFile { duragon_trash: FORMAT, deleted_at: now_ms(), bundle })?;
-        parse(&bytes, id).context("the note could not be read back")?;
 
-        self.remove(id)?;
+        self.remove_unsynced(id)?;
         let tmp = self.tmp(id);
         let mut f = private::options().create_new(true).open(&tmp)?;
         f.write_all(&bytes)?;
@@ -267,9 +455,9 @@ impl Trash {
         let mut notes: Vec<TrashedNote> = Vec::new();
         let mut unreadable = 0;
         for path in self.files()? {
-            match open(path) {
+            match open_header(&path) {
                 Ok(c) if live.contains(&c.id.to_string()) => {}
-                Ok(c) => notes.push(TrashedNote { id: c.id, title: c.file.bundle.note.meta.title, deleted_at: c.file.deleted_at }),
+                Ok(c) => notes.push(TrashedNote { id: c.id, title: c.title, deleted_at: c.deleted_at }),
                 Err(_) => unreadable += 1,
             }
         }
@@ -283,7 +471,7 @@ impl Trash {
     }
 
     fn live(&self) -> Result<HashSet<String>> {
-        Ok(self.db.list_notes()?.into_iter().map(|n| n.id).collect())
+        self.db.list_note_ids()
     }
 
     /// Puts a note back with everything it had. One that is already live is returned as it is.

@@ -3,6 +3,7 @@
 //! Keeps live `AnyView` instances across renders keyed by `WidgetKey` so drafts, ink-in animations,
 //! and drawing step states survive re-renders while never entering the document tree.
 use std::collections::{HashMap, HashSet};
+use std::rc::Rc;
 use std::sync::Arc;
 
 use duragon_core::model::{AiTask, Author, DrawingState};
@@ -14,7 +15,7 @@ use crate::state::{Layer, Modal, Models, Threads};
 use crate::theme::{theme, ThemeState};
 use crate::ui::{self, icon_with_stroke, r, Icon, Stroke};
 use crate::views::drawing::{render_drawing_card, DrawingSize, OnLarger};
-use crate::views::ink_text::{render_ink_text, InkTextProps};
+use crate::views::ink_text::{parse_reply, render_ink_blocks, Block, InkTextProps};
 use crate::views::thread_card::{
     render_sources, render_thread_menu, OnMenuClose, ThreadCard, ThreadMenuProps, ThreadVariant,
 };
@@ -105,6 +106,7 @@ pub struct InlineAnswerView {
     draft: String,
     menu_open: bool,
     motion: (f32, f32),
+    parsed: Option<(String, Rc<Vec<Block>>)>,
 }
 
 impl InlineAnswerView {
@@ -123,6 +125,7 @@ impl InlineAnswerView {
             draft: String::new(),
             menu_open: false,
             motion: (1.0, 0.0),
+            parsed: None,
         }
     }
 
@@ -232,6 +235,14 @@ impl Render for InlineAnswerView {
         let mut content = div().flex().flex_col().w_full().pr(px(32.));
 
         if let Some(m) = first_mind {
+            let blocks = match &self.parsed {
+                Some((src, blocks)) if src == &m.text => blocks.clone(),
+                _ => {
+                    let blocks = Rc::new(parse_reply(&m.text));
+                    self.parsed = Some((m.text.clone(), blocks.clone()));
+                    blocks
+                }
+            };
             let tid_click = self.thread_id.to_string();
             let threads_click = self.threads.clone();
             content = content.child(
@@ -243,7 +254,7 @@ impl Render for InlineAnswerView {
                         cx.stop_propagation();
                         threads_click.update(cx, |th, cx| th.open_thread_in(Some(tid_click.clone()), window, cx));
                     })
-                    .child(render_ink_text(
+                    .child(render_ink_blocks(
                         InkTextProps {
                             id: SharedString::from(format!("inline-answer-ink-{}", m.id)).into(),
                             text: &m.text,
@@ -257,6 +268,7 @@ impl Render for InlineAnswerView {
                             symbols: &m.symbols,
                             on_ask: None,
                         },
+                        &blocks,
                         window,
                         cx,
                     )),

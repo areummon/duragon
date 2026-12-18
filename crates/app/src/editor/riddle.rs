@@ -188,20 +188,20 @@ pub fn compute_decorations(
         Some(t) => {
             let r = t.read(cx);
             (
-                r.anchor_requests(),
+                Some(r.anchor_requests()),
                 r.open.clone(),
                 r.hover.clone(),
                 r.fresh_anchor_ids(cx),
             )
         }
-        None => (Vec::new(), None, None, Vec::new()),
+        None => (None, None, None, Vec::new()),
     };
     let reading_targets = reading_target_ranges(&state.doc, riddle.threads.as_ref(), &riddle.quotes, cx);
     Decorations::compute(&DecoInputs {
         state,
         find,
         anchors: &riddle.anchors,
-        threads: &requests,
+        threads: requests.as_deref().map_or(&[], Vec::as_slice),
         open_thread: open_thread.as_deref(),
         hover_thread: hover_thread.as_deref(),
         fresh_threads: &fresh_threads,

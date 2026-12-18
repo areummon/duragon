@@ -43,13 +43,13 @@ impl InlineMenuState {
         self.active.is_some()
     }
 
-    /// Recomputes the active menu match from the current editor state and library notes.
+    /// Recomputes the active menu match from the current editor state, loading library notes only when needed.
     pub fn sync(
         &mut self,
         state: &duragon_editor::EditorState,
         vim_insert_or_off: bool,
         current_note_id: Option<&str>,
-        notes: &[NoteLinkCandidate],
+        load_notes: impl FnOnce() -> Vec<NoteLinkCandidate>,
     ) {
         let next = self.menus.current(state, vim_insert_or_off);
         let Some(m) = next else {
@@ -59,7 +59,10 @@ impl InlineMenuState {
         };
         let count = match m.kind {
             MenuKind::Slash => filter_slash_items(&m.query).len(),
-            MenuKind::NoteLink => filter_note_links(notes, current_note_id, &m.query).len(),
+            MenuKind::NoteLink => {
+                let notes = load_notes();
+                filter_note_links(&notes, current_note_id, &m.query).len()
+            }
         };
         if count == 0 {
             self.active = None;
@@ -154,7 +157,11 @@ pub fn render_inline_menu(
     let m = ed.inline_menu().active.clone()?;
     let active_idx = ed.inline_menu().index;
     let scroll_handle = ed.inline_menu().scroll.clone();
-    let notes = library_candidates(cx);
+    let notes = if m.kind == MenuKind::NoteLink {
+        library_candidates(cx)
+    } else {
+        Vec::new()
+    };
     let items = display_items(&m, ed.note_id(), &notes);
     if items.is_empty() {
         return None;

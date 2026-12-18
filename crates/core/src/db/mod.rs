@@ -16,7 +16,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::doc;
-use crate::model::BUILTIN_RIDDLER_ID;
+use crate::model::{Settings, BUILTIN_RIDDLER_ID};
 use crate::private;
 
 const MIGRATIONS: &[&str] = &[r#"
@@ -88,13 +88,26 @@ r#"CREATE TABLE IF NOT EXISTS note_links(
   to_note_id TEXT NOT NULL,
   PRIMARY KEY (from_note_id, to_note_id)
 );
-CREATE INDEX IF NOT EXISTS idx_note_links_to ON note_links(to_note_id);"#];
+CREATE INDEX IF NOT EXISTS idx_note_links_to ON note_links(to_note_id);"#,
+r#"DROP TRIGGER IF EXISTS notes_au;
+CREATE TRIGGER notes_au AFTER UPDATE OF title, plain ON notes
+WHEN old.title IS NOT new.title OR old.plain IS NOT new.plain BEGIN
+  INSERT INTO notes_fts(notes_fts, rowid, title, plain) VALUES ('delete', old.rowid, old.title, old.plain);
+  INSERT INTO notes_fts(rowid, title, plain) VALUES (new.rowid, new.title, new.plain);
+END;
+CREATE INDEX IF NOT EXISTS idx_notes_meta ON notes(updated_at DESC, id, title, folder_id);
+CREATE INDEX IF NOT EXISTS idx_messages_chat ON messages(note_id, created_at) WHERE thread_id IS NULL;
+CREATE INDEX IF NOT EXISTS idx_messages_note_threads ON messages(note_id, created_at) WHERE thread_id IS NOT NULL;
+CREATE INDEX IF NOT EXISTS idx_messages_thread_order ON messages(thread_id, created_at);
+CREATE INDEX IF NOT EXISTS idx_threads_note_created ON threads(note_id, created_at);
+DROP INDEX IF EXISTS threads_note;"#];
 
 const NOTE_LINKS_MIGRATION_INDEX: usize = 9;
 
 #[derive(Clone)]
 pub struct Db {
     conn: Arc<Mutex<Connection>>,
+    pub(super) settings_cache: Arc<Mutex<Option<(i64, Settings)>>>,
 }
 
 pub(crate) fn now_ms() -> i64 {
@@ -133,7 +146,7 @@ impl Db {
         let _ = conn.busy_timeout(std::time::Duration::from_secs(5));
         let _ = conn.pragma_update(None, "cache_size", -2000);
         let _ = conn.pragma_update(None, "mmap_size", 0);
-        Ok(Self { conn: Arc::new(Mutex::new(conn)) })
+        Ok(Self { conn: Arc::new(Mutex::new(conn)), settings_cache: Arc::new(Mutex::new(None)) })
     }
 
     pub fn open_in_memory() -> Result<Self> {
@@ -149,7 +162,7 @@ impl Db {
         conn.pragma_update(None, "temp_store", "MEMORY")?;
         conn.pragma_update(None, "cache_size", -2000)?;
         conn.pragma_update(None, "mmap_size", 0)?;
-        let db = Self { conn: Arc::new(Mutex::new(conn)) };
+        let db = Self { conn: Arc::new(Mutex::new(conn)), settings_cache: Arc::new(Mutex::new(None)) };
         db.migrate()?;
         db.seed()?;
         Ok(db)

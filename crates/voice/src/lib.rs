@@ -16,7 +16,7 @@ use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
-use audio::{Capture, Player};
+use audio::{Capture, Player, PlayerCancel};
 use models::Kind;
 use stt::{ListenModel, Recognizer, Stt};
 use tts::Tts;
@@ -27,6 +27,7 @@ pub type Emit = Arc<dyn Fn(&str, Value) + Send + Sync>;
 
 const MAX_HOLD_SECONDS: usize = 300;
 const IDLE_UNLOAD: Duration = Duration::from_secs(180);
+const MAX_TTS_LOOKAHEAD_SECS: usize = 4;
 
 /// Ask glibc to return freed ONNX / model arenas to the OS on Linux.
 pub fn trim_heap() {
@@ -68,6 +69,7 @@ struct Listen {
 
 struct Speak {
     cancel: Arc<AtomicBool>,
+    player: Option<PlayerCancel>,
     join: JoinHandle<()>,
 }
 
@@ -109,6 +111,7 @@ pub struct Voice {
     emit: Emit,
     inner: Arc<Mutex<Inner>>,
     stt: Arc<Mutex<Option<Cached<Stt>>>>,
+    vad: Arc<Mutex<Option<Cached<sherpa_onnx::VoiceActivityDetector>>>>,
     tts: Arc<Mutex<Option<Cached<Tts>>>>,
 }
 
@@ -135,6 +138,7 @@ impl Voice {
                 speak: None,
             })),
             stt: Arc::default(),
+            vad: Arc::default(),
             tts: Arc::default(),
         }
     }
@@ -228,6 +232,22 @@ impl Voice {
         Ok(s)
     }
 
+    fn vad_model(&self) -> Result<Arc<sherpa_onnx::VoiceActivityDetector>> {
+        let mut cell = lock(&self.vad);
+        if let Some(c) = cell.as_mut() {
+            c.last_used = Instant::now();
+            c.model.reset();
+            c.model.clear();
+            return Ok(c.model.clone());
+        }
+        if !models::is_ready(&self.models, Kind::Vad) {
+            bail!("Hands-free listening needs Silero VAD. Install it in Customize → Voice models.");
+        }
+        let v = Arc::new(stt::new_vad(&self.models)?);
+        *cell = Some(Cached { model: v.clone(), last_used: Instant::now() });
+        Ok(v)
+    }
+
     fn tts_model(&self) -> Result<Arc<Tts>> {
         let mut cell = lock(&self.tts);
         if let Some(c) = cell.as_mut() {
@@ -253,6 +273,11 @@ impl Voice {
             let mut cell = lock(&self.stt);
             if cell.as_ref().is_some_and(|c| c.last_used.elapsed() >= max_idle) {
                 *cell = None;
+                dropped = true;
+            }
+            let mut vad_cell = lock(&self.vad);
+            if vad_cell.as_ref().is_some_and(|c| c.last_used.elapsed() >= max_idle) {
+                *vad_cell = None;
                 dropped = true;
             }
         }
@@ -307,7 +332,7 @@ impl Voice {
             ListenModel::Parakeet => Recognizer::Parakeet(self.stt_model()?),
             ListenModel::Whisper(w) => Recognizer::Whisper(w),
         };
-        let vad = if hands_free { Some(stt::new_vad(&self.models)?) } else { None };
+        let vad = if hands_free { Some(self.vad_model()?) } else { None };
         let (tx, rx) = mpsc::channel();
         let capture = Capture::start(tx)?;
         let emit = self.emit.clone();
@@ -344,40 +369,47 @@ impl Voice {
         }
         let tts = self.tts_model()?;
         let player = Player::open()?;
+        let player_cancel = player.cancel_handle();
         let cancel = Arc::new(AtomicBool::new(false));
         let (cancel2, emit, voice) = (cancel.clone(), self.emit.clone(), voice.to_string());
         let join = thread::Builder::new().name("duragon-speak".into()).spawn(move || {
             let event = |playing: bool| emit("voice:speaking", json!({ "messageId": message_id, "playing": playing }));
             event(true);
             let rate = tts.sample_rate();
+            let max_buffered = player.rate() as usize * MAX_TTS_LOOKAHEAD_SECS;
             for s in &sentences {
-                if cancel2.load(Ordering::Relaxed) {
+                if cancel2.load(Ordering::Relaxed) || !player.wait_for_room(max_buffered) {
                     break;
                 }
                 match tts.synth(s, &voice, speed) {
-                    Ok(audio) => player.push(&audio, rate),
+                    Ok(audio) => {
+                        if cancel2.load(Ordering::Relaxed) {
+                            break;
+                        }
+                        player.push(&audio, rate);
+                    }
                     Err(e) => {
                         eprintln!("duragon: speech failed: {e:#}");
                         break;
                     }
                 }
             }
-            while !cancel2.load(Ordering::Relaxed) && player.queued() > 0 {
-                thread::sleep(Duration::from_millis(20));
-            }
-            if !cancel2.load(Ordering::Relaxed) {
-                thread::sleep(Duration::from_millis(200));
+            if !cancel2.load(Ordering::Relaxed) && player.wait_until_drained() {
+                player.wait_tail(Duration::from_millis(200));
             }
             drop(player);
             event(false);
         })?;
-        lock(&self.inner).speak = Some(Speak { cancel, join });
+        lock(&self.inner).speak = Some(Speak { cancel, player: Some(player_cancel), join });
         Ok(())
     }
 
     pub fn stop_speaking(&self) {
         if let Some(s) = lock(&self.inner).speak.take() {
             s.cancel.store(true, Ordering::Relaxed);
+            if let Some(p) = s.player {
+                p.cancel();
+            }
             let _ = s.join.join();
         }
     }
@@ -386,7 +418,7 @@ impl Voice {
 fn run_listen(
     rx: mpsc::Receiver<Vec<f32>>,
     stt: Recognizer,
-    vad: Option<sherpa_onnx::VoiceActivityDetector>,
+    vad: Option<Arc<sherpa_onnx::VoiceActivityDetector>>,
     emit: Emit,
 ) -> String {
     let (seg_tx, seg_rx) = mpsc::channel::<Vec<f32>>();
@@ -414,16 +446,28 @@ fn run_listen(
         }
     };
     let mut held: Vec<f32> = Vec::new();
-    let mut meter: Vec<f32> = Vec::new();
+    let mut meter_sum_sq: f64 = 0.0;
+    let mut meter_count: usize = 0;
     let mut last_level = Instant::now();
     for chunk in rx {
-        meter.extend_from_slice(&chunk);
+        for &x in &chunk {
+            let xf = x as f64;
+            meter_sum_sq += xf * xf;
+        }
+        meter_count += chunk.len();
         if last_level.elapsed() >= Duration::from_millis(50) {
-            emit("voice:level", json!(audio::level(&meter)));
-            meter.clear();
+            let lvl = if meter_count == 0 {
+                0.0f32
+            } else {
+                let rms = (meter_sum_sq / meter_count as f64).sqrt() as f32;
+                (rms * 5.0).min(1.0)
+            };
+            emit("voice:level", json!(lvl));
+            meter_sum_sq = 0.0;
+            meter_count = 0;
             last_level = Instant::now();
         }
-        match &vad {
+        match vad.as_deref() {
             Some(v) => {
                 v.accept_waveform(&chunk);
                 drain(v);
@@ -433,7 +477,7 @@ fn run_listen(
         }
     }
     emit("voice:level", json!(0.0));
-    match &vad {
+    match vad.as_deref() {
         Some(v) => {
             v.flush();
             drain(v);
@@ -457,7 +501,7 @@ mod tests {
         let join = thread::spawn(move || {
             let _ = ended.recv();
         });
-        lock(&voice.inner).speak = Some(Speak { cancel: Arc::default(), join });
+        lock(&voice.inner).speak = Some(Speak { cancel: Arc::default(), player: None, join });
         assert!(voice.is_busy(), "busy while it speaks");
 
         drop(end);

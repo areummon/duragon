@@ -5,8 +5,11 @@
 //! the mark is live: one seamless 7200ms loop in which the edge flows and the body swells.
 //! The reading mark past a passage uses the same live loop as the waiting mark.
 //! The reading mark past a passage uses the same live loop as the waiting mark.
+use std::cell::RefCell;
+use std::collections::HashMap;
 use std::f64::consts::TAU;
 use std::fmt::Write;
+use std::sync::LazyLock;
 
 use gpui_kit::*;
 
@@ -101,14 +104,40 @@ fn smooth(pts: &Outline) -> (Pt, [(Pt, Pt); POINTS]) {
     (mid(pts[POINTS - 1], pts[0]), std::array::from_fn(|i| (pts[i], mid(pts[i], pts[(i + 1) % POINTS]))))
 }
 
+const IDLE_CACHE_CAP: usize = 64;
+
+static DURAGON_IDLE: LazyLock<Outline> = LazyLock::new(|| Mark::new("duragon").shape(None));
+
+thread_local! {
+    static IDLE_CACHE: RefCell<HashMap<Box<str>, Outline>> = RefCell::new(HashMap::new());
+}
+
+fn idle_outline(seed: &str) -> Outline {
+    if seed == "duragon" {
+        return *DURAGON_IDLE;
+    }
+    IDLE_CACHE.with(|cell| {
+        let mut cache = cell.borrow_mut();
+        if let Some(&outline) = cache.get(seed) {
+            return outline;
+        }
+        let outline = Mark::new(seed).shape(None);
+        if cache.len() >= IDLE_CACHE_CAP {
+            cache.clear();
+        }
+        cache.insert(seed.into(), outline);
+        outline
+    })
+}
+
 /// The idle outline of the mark for `seed`, in `-13..13` viewBox space.
 pub fn blot_points(seed: &str) -> Outline {
-    Mark::new(seed).shape(None)
+    idle_outline(seed)
 }
 
 /// SVG `d` attribute string of the idle mark for `seed`: the closed body.
 pub fn blot_path(seed: &str) -> String {
-    let (start, segments) = smooth(&Mark::new(seed).shape(None));
+    let (start, segments) = smooth(&idle_outline(seed));
     let mut d = String::with_capacity(POINTS * 28 + 32);
     let _ = write!(d, "M{:.2} {:.2}", start.0, start.1);
     for (c, to) in segments {
@@ -160,7 +189,7 @@ fn mark_box(shape: Outline, size: Rems, view: View, color: Rgba) -> Div {
 
 /// Paints the idle ink mark of `size` (in rems so it scales cleanly inside `ScaleBox`).
 pub fn blot(seed: &str, size: Rems, color: Rgba) -> Div {
-    mark_box(Mark::new(seed).shape(None), size, View::FULL, color)
+    mark_box(idle_outline(seed), size, View::FULL, color)
 }
 
 /// `ink-wait` under reduced motion: opacity 0.45 to 0.95, `ease-in-out`, 1800ms, forever.
@@ -217,14 +246,18 @@ pub fn landing_values(id: &ElementId, window: &mut Window, cx: &mut App) -> Land
 /// Paints the live "waiting / thinking" mark: the drop flows while the model works.
 pub fn blot_waiting(id: impl Into<ElementId>, seed: &str, size: Rems, color: Rgba, window: &mut Window, cx: &mut App) -> AnyElement {
     let (opacity, phase) = waiting_values(&id.into(), window, cx);
-    mark_box(Mark::new(seed).shape(phase), size, View::FULL, color).opacity(opacity).into_any_element()
+    let shape = match phase {
+        None => idle_outline(seed),
+        Some(p) => Mark::new(seed).shape(Some(p)),
+    };
+    mark_box(shape, size, View::FULL, color).opacity(opacity).into_any_element()
 }
 
 /// Paints a freshly landed ink mark: the splat and the drying on the body, and the paper sheen on the body only,
 /// scaled to 45% at (-1.6, -1.6).
 pub fn blot_landing(id: impl Into<ElementId>, seed: &str, size: Rems, color: Rgba, paper: Rgba, window: &mut Window, cx: &mut App) -> AnyElement {
     let Landing { scale, opacity, body, sheen } = landing_values(&id.into(), window, cx);
-    let shape = Mark::new(seed).shape(None);
+    let shape = idle_outline(seed);
     div()
         .flex_none()
         .size(size)

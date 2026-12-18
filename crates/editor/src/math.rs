@@ -43,17 +43,21 @@ fn is_ascii_digit(ch: Option<char>) -> bool {
 /// Byte index of the next `close` at or after `from` that is not escaped by `\`, or `None`.
 fn closing(text: &str, close: &str, from: usize, stop_at_newline: bool) -> Option<usize> {
     let bytes = text.as_bytes();
+    let close_bytes = close.as_bytes();
+    let close_first = close_bytes[0];
     let mut i = from;
     while i < bytes.len() {
         let b = bytes[i];
         if b == b'\\' {
-            if text[i..].starts_with(close) {
+            if bytes[i..].starts_with(close_bytes) {
                 return Some(i);
             }
             // Skip `\` and the following UTF-8 character.
             i += 1;
             if i < bytes.len() {
-                if let Some(next_ch) = text[i..].chars().next() {
+                if bytes[i] < 0x80 {
+                    i += 1;
+                } else if let Some(next_ch) = text[i..].chars().next() {
                     i += next_ch.len_utf8();
                 }
             }
@@ -62,11 +66,10 @@ fn closing(text: &str, close: &str, from: usize, stop_at_newline: bool) -> Optio
         if stop_at_newline && b == b'\n' {
             return None;
         }
-        if text[i..].starts_with(close) {
+        if b == close_first && bytes[i..].starts_with(close_bytes) {
             return Some(i);
         }
-        let ch = text[i..].chars().next()?;
-        i += ch.len_utf8();
+        i += 1;
     }
     None
 }
@@ -100,15 +103,16 @@ pub fn find_math(text: &str) -> Vec<RawMathRange> {
             }
             i += 1;
             if i < bytes.len() {
-                if let Some(next_ch) = text[i..].chars().next() {
+                if bytes[i] < 0x80 {
+                    i += 1;
+                } else if let Some(next_ch) = text[i..].chars().next() {
                     i += next_ch.len_utf8();
                 }
             }
             continue;
         }
         if b != b'$' {
-            let Some(ch) = text[i..].chars().next() else { break };
-            i += ch.len_utf8();
+            i += 1;
             continue;
         }
         if bytes.get(i + 1) == Some(&b'$') {
@@ -158,6 +162,14 @@ const OPAQUE_BYTE: u8 = 0x00;
 /// (relative to its top-level block, or absolute in the document).
 pub fn scan_block(block: &Node, start: Pos) -> Vec<MathRange> {
     if !block.is_textblock() || matches!(block.ty(), NodeType::Title | NodeType::CodeBlock { .. }) {
+        return Vec::new();
+    }
+    let has_delim = block.children().iter().any(|c| {
+        c.is_text()
+            && !c.marks().contains(&Mark::Code)
+            && c.text().is_some_and(|t| t.as_bytes().iter().any(|&b| b == b'$' || b == b'\\'))
+    });
+    if !has_delim {
         return Vec::new();
     }
     let content_size = block.content_size() as usize;

@@ -2,17 +2,59 @@
 use reqwest::Client;
 use serde_json::Value;
 use std::net::{IpAddr, SocketAddr};
-use std::sync::LazyLock;
+use std::sync::{Arc, LazyLock};
 use std::time::Duration;
 
 const MAX_FETCH_BYTES: usize = 2 * 1024 * 1024;
 const MAX_FETCH_CHARS: usize = 24_000;
 const MAX_FETCH_REDIRECTS: usize = 3;
 
-static FETCH_CLIENT: LazyLock<Client> = LazyLock::new(|| {
+struct SsrfResolver;
+
+impl reqwest::dns::Resolve for SsrfResolver {
+    fn resolve(&self, name: reqwest::dns::Name) -> reqwest::dns::Resolving {
+        let host = name.as_str().to_owned();
+        Box::pin(async move {
+            let resolved: Vec<SocketAddr> = tokio::net::lookup_host((host.as_str(), 0))
+                .await
+                .map_err(|e| {
+                    Box::new(std::io::Error::new(
+                        e.kind(),
+                        format!("DNS resolution failed: {e}"),
+                    )) as Box<dyn std::error::Error + Send + Sync>
+                })?
+                .collect();
+            if resolved.is_empty() {
+                return Err(Box::new(std::io::Error::new(
+                    std::io::ErrorKind::NotFound,
+                    "DNS resolution returned no addresses",
+                )) as Box<dyn std::error::Error + Send + Sync>);
+            }
+            for addr in &resolved {
+                if !is_public_ip(addr.ip()) {
+                    return Err(Box::new(std::io::Error::new(
+                        std::io::ErrorKind::PermissionDenied,
+                        format!("blocked non-public IP address: {}", addr.ip()),
+                    )) as Box<dyn std::error::Error + Send + Sync>);
+                }
+            }
+            let addrs: reqwest::dns::Addrs = Box::new(resolved.into_iter());
+            Ok(addrs)
+        })
+    }
+}
+
+static PUBLIC_FETCH_CLIENT: LazyLock<Client> = LazyLock::new(|| {
+    fetch_client_builder()
+        .dns_resolver(Arc::new(SsrfResolver))
+        .build()
+        .expect("reqwest public web_fetch client")
+});
+
+static PRIVATE_FETCH_CLIENT: LazyLock<Client> = LazyLock::new(|| {
     fetch_client_builder()
         .build()
-        .expect("reqwest web_fetch client")
+        .expect("reqwest private web_fetch client")
 });
 
 fn fetch_client_builder() -> reqwest::ClientBuilder {
@@ -21,6 +63,18 @@ fn fetch_client_builder() -> reqwest::ClientBuilder {
         .redirect(reqwest::redirect::Policy::none())
         .timeout(Duration::from_secs(20))
         .user_agent(concat!("Duragon/", env!("CARGO_PKG_VERSION")))
+}
+
+fn format_reqwest_err(e: reqwest::Error) -> String {
+    let mut cur: Option<&(dyn std::error::Error + 'static)> = std::error::Error::source(&e);
+    while let Some(src) = cur {
+        let msg = src.to_string();
+        if msg.starts_with("blocked non-public IP address:") || msg.starts_with("DNS resolution") {
+            return msg;
+        }
+        cur = src.source();
+    }
+    format!("request failed: {}", e.without_url())
 }
 
 /// Returns `true` only if `ip` is a globally routable public address.
@@ -92,12 +146,13 @@ fn starts_with_tag(bytes: &[u8], pos: usize, tag: &[u8]) -> bool {
 
 struct CollapsedText {
     out: String,
+    chars: usize,
     pending_space: bool,
 }
 
 impl CollapsedText {
     fn with_capacity(cap: usize) -> Self {
-        Self { out: String::with_capacity(cap), pending_space: false }
+        Self { out: String::with_capacity(cap), chars: 0, pending_space: false }
     }
 
     fn mark_space(&mut self) {
@@ -112,9 +167,11 @@ impl CollapsedText {
         } else {
             if self.pending_space {
                 self.out.push(' ');
+                self.chars += 1;
                 self.pending_space = false;
             }
             self.out.push(ch);
+            self.chars += 1;
         }
     }
 }
@@ -123,14 +180,27 @@ impl CollapsedText {
 /// blocks, HTML tags, decoding common entities, and collapsing whitespace.
 fn extract_html_text(html: &str) -> (Option<String>, String) {
     let bytes = html.as_bytes();
-    let mut body = CollapsedText::with_capacity(html.len() / 2);
+    let mut body = CollapsedText::with_capacity((html.len() / 2).min(MAX_FETCH_CHARS + 128));
     let mut title_buf = CollapsedText::with_capacity(64);
     let mut title: Option<String> = None;
     let mut in_title = false;
+    let mut past_head = false;
     let mut i = 0;
 
     while i < bytes.len() {
+        if !in_title
+            && body.chars > MAX_FETCH_CHARS
+            && (past_head || title.is_some() || body.chars > MAX_FETCH_CHARS + 256)
+        {
+            break;
+        }
         if bytes[i] == b'<' {
+            if !past_head
+                && ((bytes.get(i + 1) == Some(&b'/') && starts_with_tag(bytes, i + 2, b"head"))
+                    || starts_with_tag(bytes, i + 1, b"body"))
+            {
+                past_head = true;
+            }
             if in_title && bytes.get(i + 1) == Some(&b'/') && starts_with_tag(bytes, i + 2, b"title") {
                 in_title = false;
                 if title.is_none() && !title_buf.out.is_empty() {
@@ -148,6 +218,7 @@ fn extract_html_text(html: &str) -> (Option<String>, String) {
                     if !self_closing {
                         in_title = true;
                         title_buf.out.clear();
+                        title_buf.chars = 0;
                         title_buf.pending_space = false;
                     }
                     continue;
@@ -239,43 +310,19 @@ pub async fn fetch_web_page(url: &str, allow_private: bool) -> Result<String, St
         }
         let host = current.host_str().ok_or_else(|| "URL has no host".to_string())?;
         let host_clean = host.trim_start_matches('[').trim_end_matches(']');
-        let port = current
-            .port_or_known_default()
-            .ok_or_else(|| "URL has no port".to_string())?;
+        if current.port_or_known_default().is_none() {
+            return Err("URL has no port".to_string());
+        }
+        if let Ok(ip) = host_clean.parse::<IpAddr>() {
+            if !allow_private && !is_public_ip(ip) {
+                return Err(format!("blocked non-public IP address: {ip}"));
+            }
+        }
 
-        let (domain_to_pin, addrs): (Option<String>, Vec<SocketAddr>) =
-            if let Ok(ip) = host_clean.parse::<IpAddr>() {
-                if !allow_private && !is_public_ip(ip) {
-                    return Err(format!("blocked non-public IP address: {ip}"));
-                }
-                (None, vec![SocketAddr::new(ip, port)])
-            } else {
-                let resolved: Vec<SocketAddr> = tokio::net::lookup_host((host_clean, port))
-                    .await
-                    .map_err(|e| format!("DNS resolution failed: {e}"))?
-                    .collect();
-                if resolved.is_empty() {
-                    return Err("DNS resolution returned no addresses".into());
-                }
-                if !allow_private {
-                    for addr in &resolved {
-                        if !is_public_ip(addr.ip()) {
-                            return Err(format!("blocked non-public IP address: {}", addr.ip()));
-                        }
-                    }
-                }
-                (Some(host_clean.to_string()), resolved)
-            };
-
-        let pinned_client;
-        let client = if let Some(domain) = domain_to_pin.as_deref() {
-            pinned_client = fetch_client_builder()
-                .resolve_to_addrs(domain, &addrs)
-                .build()
-                .map_err(|e| format!("failed to build HTTP client: {e}"))?;
-            &pinned_client
+        let client = if allow_private {
+            &*PRIVATE_FETCH_CLIENT
         } else {
-            &*FETCH_CLIENT
+            &*PUBLIC_FETCH_CLIENT
         };
 
         let mut resp = client
@@ -286,7 +333,7 @@ pub async fn fetch_web_page(url: &str, allow_private: bool) -> Result<String, St
             )
             .send()
             .await
-            .map_err(|e| format!("request failed: {}", e.without_url()))?;
+            .map_err(format_reqwest_err)?;
 
         if resp.status().is_redirection() {
             if hop == MAX_FETCH_REDIRECTS {
@@ -351,9 +398,9 @@ pub async fn fetch_web_page(url: &str, allow_private: bool) -> Result<String, St
         };
 
         let mut out = format!("Source: {current}\n\n{body}");
-        if out.chars().count() > MAX_FETCH_CHARS {
-            let truncated: String = out.chars().take(MAX_FETCH_CHARS).collect();
-            out = format!("{truncated}\n\n[Truncated]");
+        if let Some((idx, _)) = out.char_indices().nth(MAX_FETCH_CHARS) {
+            out.truncate(idx);
+            out.push_str("\n\n[Truncated]");
         }
         return Ok(out);
     }

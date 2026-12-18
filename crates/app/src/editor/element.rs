@@ -103,9 +103,14 @@ impl EditorElement {
     }
 }
 
+pub struct EditorPrepaint {
+    hand_hitboxes: Vec<Hitbox>,
+    dotted_rects: Vec<Vec<Bounds<Pixels>>>,
+}
+
 impl Element for EditorElement {
     type RequestLayoutState = ();
-    type PrepaintState = Vec<Hitbox>;
+    type PrepaintState = EditorPrepaint;
 
     fn id(&self) -> Option<ElementId> {
         None
@@ -118,7 +123,7 @@ impl Element for EditorElement {
         (self.child.request_layout(window, cx), ())
     }
 
-    fn prepaint(&mut self, _: Option<&GlobalElementId>, _: Option<&InspectorElementId>, bounds: Bounds<Pixels>, _: &mut (), window: &mut Window, cx: &mut App) -> Vec<Hitbox> {
+    fn prepaint(&mut self, _: Option<&GlobalElementId>, _: Option<&InspectorElementId>, bounds: Bounds<Pixels>, _: &mut (), window: &mut Window, cx: &mut App) -> EditorPrepaint {
         let (_, mut host) = collect_leaf_geometry(std::mem::take(&mut self.decorations), || self.child.prepaint(window, cx));
         let mut frame = self.geometry.borrow_mut();
         frame.origin = Some(point(bounds.origin.x, bounds.origin.y - px(self.flow_offset_y)));
@@ -136,15 +141,23 @@ impl Element for EditorElement {
                 hand_hitboxes.push(window.insert_hitbox(rect, HitboxBehavior::Normal));
             }
         }
-        hand_hitboxes
+        let mut dotted_rects = Vec::with_capacity(self.dotted_underlines.len());
+        for d in &self.dotted_underlines {
+            let rects = frame.line_rects(d.range.clone());
+            for &rect in &rects {
+                hand_hitboxes.push(window.insert_hitbox(rect, HitboxBehavior::Normal));
+            }
+            dotted_rects.push(rects);
+        }
+        EditorPrepaint { hand_hitboxes, dotted_rects }
     }
 
-    fn paint(&mut self, _: Option<&GlobalElementId>, _: Option<&InspectorElementId>, bounds: Bounds<Pixels>, _: &mut (), hand_hitboxes: &mut Vec<Hitbox>, window: &mut Window, cx: &mut App) {
+    fn paint(&mut self, _: Option<&GlobalElementId>, _: Option<&InspectorElementId>, bounds: Bounds<Pixels>, _: &mut (), prepaint: &mut EditorPrepaint, window: &mut Window, cx: &mut App) {
         if let Some((focus, entity)) = &self.input_handler {
             window.handle_input(focus, ElementInputHandler::new(bounds, entity.clone()), cx);
         }
         self.child.paint(window, cx);
-        for hitbox in hand_hitboxes.iter() {
+        for hitbox in prepaint.hand_hitboxes.iter() {
             window.set_cursor_style(crate::cursors::hand(), hitbox);
         }
         let frame = self.geometry.borrow();
@@ -169,8 +182,8 @@ impl Element for EditorElement {
                     }
                 }
             }
-            for d in &self.dotted_underlines {
-                for r in frame.line_rects(d.range.clone()) {
+            for (d, rects) in self.dotted_underlines.iter().zip(&prepaint.dotted_rects) {
+                for &r in rects {
                     let y = r.bottom() + px(2.0);
                     if d.solid {
                         window.paint_quad(fill(Bounds::new(point(r.left(), y), size(r.size.width, px(d.thickness))), d.color));

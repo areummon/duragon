@@ -138,7 +138,12 @@ fn joinable(before: &ResolvedPos, after: &ResolvedPos, depth: u32) -> Result<Nod
 fn add_node(child: Node, target: &mut Vec<Node>) {
     if let Some(last) = target.last_mut() {
         if child.is_text() && last.is_text() && child.marks() == last.marks() {
-            *last = Node::new_text(&format!("{}{}", last.text().unwrap_or(""), child.text().unwrap_or("")), child.marks().clone());
+            let a = last.text().unwrap_or("");
+            let b = child.text().unwrap_or("");
+            let mut joined = String::with_capacity(a.len() + b.len());
+            joined.push_str(a);
+            joined.push_str(b);
+            *last = Node::new_text(&joined, child.marks().clone());
             return;
         }
     }
@@ -225,19 +230,159 @@ fn prepare_slice_for_replace(slice: &Slice, along: &ResolvedPos) -> Result<(Reso
     Ok((r(slice.open_start + extra)?, r(end)?))
 }
 
+fn same_text_marks(a: &Node, b: &Node) -> bool {
+    a.is_text() && a.marks() == b.marks()
+}
+
+fn replace_flat_inline(parent: &Node, from: &ResolvedPos, to: &ResolvedPos, insert: &Fragment) -> Result<Node, StepError> {
+    let c = parent.content();
+    let depth = from.depth();
+    let (fi, fo) = (from.index(depth), from.text_offset());
+    let (ti, to_off) = (to.index(depth), to.text_offset());
+
+    if insert.len() <= 1 && insert.first_child().is_none_or(Node::is_text) {
+        let ins_node = insert.first_child();
+        let target = if from.pos == to.pos {
+            if fo > 0 {
+                Some((fi, fo, fo))
+            } else if fi > 0 && c.child(fi - 1).is_text() && ins_node.is_none_or(|ins| c.child(fi - 1).marks() == ins.marks()) {
+                let sz = c.child(fi - 1).size();
+                Some((fi - 1, sz, sz))
+            } else if fi < c.len() && c.child(fi).is_text() && ins_node.is_none_or(|ins| c.child(fi).marks() == ins.marks()) {
+                Some((fi, 0, 0))
+            } else {
+                None
+            }
+        } else if fi == ti {
+            Some((fi, fo, to_off))
+        } else if ti == fi + 1 && to_off == 0 {
+            Some((fi, fo, c.child(fi).size()))
+        } else {
+            None
+        };
+        if let Some((idx, lo, hi)) = target {
+            let child = c.child(idx);
+            if child.is_text() && ins_node.is_none_or(|ins| ins.marks() == child.marks()) {
+                let existing = child.text().unwrap_or("");
+                let ins_text = ins_node.and_then(Node::text).unwrap_or("");
+                let new_len = existing.len() - (hi - lo) as usize + ins_text.len();
+                let safe_left = lo > 0 || idx == 0 || !same_text_marks(c.child(idx - 1), child);
+                let safe_right = hi < child.size() || idx + 1 == c.len() || !same_text_marks(c.child(idx + 1), child);
+                if new_len > 0 && safe_left && safe_right {
+                    let mut s = String::with_capacity(new_len);
+                    s.push_str(&existing[..lo as usize]);
+                    s.push_str(ins_text);
+                    s.push_str(&existing[hi as usize..]);
+                    let merged = Node::new_text(&s, child.marks().clone());
+                    return close(parent, c.replace_child(idx, merged));
+                }
+            }
+        }
+    }
+
+    enum PendingText<'a> {
+        Whole(&'a Node),
+        Slice(&'a str, &'a crate::schema::MarkSet),
+        Owned(String, crate::schema::MarkSet),
+    }
+
+    fn flush(out: &mut Vec<Node>, pending: &mut Option<PendingText<'_>>) {
+        match pending.take() {
+            Some(PendingText::Whole(n)) => out.push(n.clone()),
+            Some(PendingText::Slice(s, m)) if !s.is_empty() => out.push(Node::new_text(s, m.clone())),
+            Some(PendingText::Owned(s, m)) if !s.is_empty() => out.push(Node::new_text(&s, m)),
+            _ => {}
+        }
+    }
+
+    fn push_slice<'a>(out: &mut Vec<Node>, pending: &mut Option<PendingText<'a>>, s: &'a str, marks: &'a crate::schema::MarkSet) {
+        if s.is_empty() {
+            return;
+        }
+        match pending {
+            Some(PendingText::Whole(n)) if n.marks() == marks => {
+                let prev = n.text().unwrap_or("");
+                let mut buf = String::with_capacity(prev.len() + s.len());
+                buf.push_str(prev);
+                buf.push_str(s);
+                *pending = Some(PendingText::Owned(buf, marks.clone()));
+            }
+            Some(PendingText::Slice(prev, pm)) if *pm == marks => {
+                let mut buf = String::with_capacity(prev.len() + s.len());
+                buf.push_str(prev);
+                buf.push_str(s);
+                *pending = Some(PendingText::Owned(buf, marks.clone()));
+            }
+            Some(PendingText::Owned(buf, pm)) if pm == marks => {
+                buf.push_str(s);
+            }
+            _ => {
+                flush(out, pending);
+                *pending = Some(PendingText::Slice(s, marks));
+            }
+        }
+    }
+
+    fn push_node<'a>(out: &mut Vec<Node>, pending: &mut Option<PendingText<'a>>, n: &'a Node) {
+        if n.is_text() {
+            let s = n.text().unwrap_or("");
+            if s.is_empty() {
+                return;
+            }
+            let same = match pending {
+                Some(PendingText::Whole(prev)) => prev.marks() == n.marks(),
+                Some(PendingText::Slice(_, pm)) => *pm == n.marks(),
+                Some(PendingText::Owned(_, pm)) => pm == n.marks(),
+                None => false,
+            };
+            if same {
+                push_slice(out, pending, s, n.marks());
+            } else {
+                flush(out, pending);
+                *pending = Some(PendingText::Whole(n));
+            }
+        } else {
+            flush(out, pending);
+            out.push(n.clone());
+        }
+    }
+
+    let suffix_start = if to_off > 0 { ti + 1 } else { ti };
+    let cap = fi + insert.len() + (c.len() - suffix_start) + usize::from(fo > 0) + usize::from(to_off > 0);
+    let mut out = Vec::with_capacity(cap);
+    let mut pending: Option<PendingText<'_>> = None;
+
+    for child in &c.as_slice()[..fi] {
+        push_node(&mut out, &mut pending, child);
+    }
+    if fo > 0 {
+        let ch = c.child(fi);
+        push_slice(&mut out, &mut pending, &ch.text().unwrap_or("")[..fo as usize], ch.marks());
+    }
+    for child in insert.iter() {
+        push_node(&mut out, &mut pending, child);
+    }
+    if to_off > 0 {
+        let ch = c.child(ti);
+        push_slice(&mut out, &mut pending, &ch.text().unwrap_or("")[to_off as usize..], ch.marks());
+    }
+    for child in &c.as_slice()[suffix_start..] {
+        push_node(&mut out, &mut pending, child);
+    }
+    flush(&mut out, &mut pending);
+    close(parent, Fragment::from_normalized_vec(out))
+}
+
 fn replace_outer(from: &ResolvedPos, to: &ResolvedPos, slice: &Slice, depth: u32) -> Result<Node, StepError> {
     let index = from.index(depth);
     let node = from.node(depth);
     if index == to.index(depth) && depth + slice.open_start < from.depth() {
         let inner = replace_outer(from, to, slice, depth + 1)?;
         Ok(node.copy(node.content().replace_child(index, inner)))
+    } else if slice.open_start == 0 && slice.open_end == 0 && from.depth() == depth && to.depth() == depth {
+        replace_flat_inline(from.parent(), from, to, &slice.content)
     } else if slice.content.size() == 0 {
         close(node, replace_two_way(from, to, depth)?)
-    } else if slice.open_start == 0 && slice.open_end == 0 && from.depth() == depth && to.depth() == depth {
-        let parent = from.parent();
-        let c = parent.content();
-        let joined = c.cut(0, from.parent_offset).append(&slice.content).append(&c.cut(to.parent_offset, c.size()));
-        close(parent, joined)
     } else {
         let (start, end) = prepare_slice_for_replace(slice, from)?;
         close(node, replace_three_way(from, &start, &end, to, depth)?)
@@ -246,7 +391,8 @@ fn replace_outer(from: &ResolvedPos, to: &ResolvedPos, slice: &Slice, depth: u32
 
 /// `doc` with `[from, to)` replaced by `slice`.
 pub fn replace(doc: &Node, from: Pos, to: Pos, slice: &Slice) -> Result<Node, StepError> {
-    let (f, t) = (doc.resolve(from).map_err(|e| StepError(e.to_string()))?, doc.resolve(to).map_err(|e| StepError(e.to_string()))?);
+    let f = doc.resolve(from).map_err(|e| StepError(e.to_string()))?;
+    let t = if from == to { f.clone() } else { doc.resolve(to).map_err(|e| StepError(e.to_string()))? };
     if slice.open_start > f.depth() {
         return err("Inserted content deeper than insertion position");
     }

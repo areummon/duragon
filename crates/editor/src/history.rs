@@ -2,6 +2,8 @@
 //! `newGroupDelay` 500, no `historyPreserveItems`). Items hold the inverse of each step and its forward map; an event
 //! starts at the item that carries a selection bookmark. Grouping, adjacency, `addToHistory: false` edits and the
 //! rebasing of stored steps over them follow the source exactly.
+use std::sync::{Arc, OnceLock};
+
 use crate::mapping::{Assoc, Mapping, StepMap};
 use crate::pos::Pos;
 use crate::state::{near_at, Bookmark, EditorState};
@@ -36,10 +38,21 @@ impl Item {
     }
 }
 
-#[derive(Clone, Debug, Default)]
+fn empty_items() -> Arc<Vec<Arc<Item>>> {
+    static EMPTY: OnceLock<Arc<Vec<Arc<Item>>>> = OnceLock::new();
+    Arc::clone(EMPTY.get_or_init(|| Arc::new(Vec::new())))
+}
+
+#[derive(Clone, Debug)]
 struct Branch {
-    items: Vec<Item>,
+    items: Arc<Vec<Arc<Item>>>,
     event_count: usize,
+}
+
+impl Default for Branch {
+    fn default() -> Self {
+        Self { items: empty_items(), event_count: 0 }
+    }
 }
 
 struct Popped {
@@ -73,7 +86,7 @@ impl Branch {
         let mut remap: Option<Mapping> = None;
         let mut map_from = 0usize;
         let mut transform = state.tr(origin, time_ms);
-        let (mut add_after, mut add_before): (Vec<Item>, Vec<Item>) = (Vec::new(), Vec::new());
+        let (mut add_after, mut add_before): (Vec<Arc<Item>>, Vec<Arc<Item>>) = (Vec::new(), Vec::new());
         let mut selection = None;
         let mut remaining = None;
         let mut any_step_failed = false;
@@ -86,17 +99,22 @@ impl Branch {
                     remap = Some(r);
                 }
                 map_from -= 1;
-                add_before.push(item.clone());
+                add_before.push(Arc::clone(item));
                 continue;
             };
             match remap.as_mut() {
                 Some(remap) => {
-                    add_before.push(Item::map_only(item.map.clone()));
+                    add_before.push(Arc::new(Item::map_only(item.map.clone())));
                     let mut map = None;
-                    if let Some(mapped) = step.map(&remap.slice_from(map_from)) {
+                    if let Some(mapped) = step.map(&remap.view_from(map_from)) {
                         if transform.step(mapped).is_ok() {
                             if let Some(m) = transform.last_map().cloned() {
-                                add_after.push(Item { map: m.clone(), step: None, selection: None, mirror_offset: Some(add_after.len() + add_before.len()) });
+                                add_after.push(Arc::new(Item {
+                                    map: m.clone(),
+                                    step: None,
+                                    selection: None,
+                                    mirror_offset: Some(add_after.len() + add_before.len()),
+                                }));
                                 map = Some(m);
                             }
                         } else {
@@ -116,14 +134,14 @@ impl Branch {
             }
             if let Some(sel) = item.selection {
                 selection = Some(match &remap {
-                    Some(r) => sel.map(&r.slice_from(map_from)),
+                    Some(r) => sel.map(&r.view_from(map_from)),
                     None => sel,
                 });
-                let mut items = self.items[..end].to_vec();
-                add_before.reverse();
-                items.extend(add_before.iter().cloned());
-                items.extend(add_after.iter().cloned());
-                remaining = Some(Branch { items, event_count: self.event_count - 1 });
+                let mut items = Vec::with_capacity(end + add_before.len() + add_after.len());
+                items.extend(self.items[..end].iter().cloned());
+                items.extend(add_before.into_iter().rev());
+                items.extend(add_after);
+                remaining = Some(Branch { items: Arc::new(items), event_count: self.event_count - 1 });
                 break;
             }
         }
@@ -138,59 +156,98 @@ impl Branch {
     fn add_transform(&self, tr: &Transaction, selection: Option<Bookmark>) -> Branch {
         let mut selection = selection;
         let mut event_count = self.event_count;
-        let mut old_items = self.items.clone();
-        let mut new_items: Vec<Item> = Vec::new();
-        let mut last_item = old_items.last().cloned();
+        let mut items = Vec::with_capacity(self.items.len() + tr.steps().len());
+        items.extend(self.items.iter().cloned());
+        let mut old_len = items.len();
         for (i, (step, doc)) in tr.steps().iter().zip(tr.step_docs()).enumerate() {
             let inverse = step.invert(doc);
             let mut item = Item { map: tr.mapping().maps()[i].clone(), step: Some(inverse), selection, mirror_offset: None };
-            if let Some(merged) = last_item.as_ref().and_then(|l| l.merge(&item)) {
+            if let Some(merged) = items.last().and_then(|l| l.merge(&item)) {
                 item = merged;
-                if i > 0 {
-                    new_items.pop();
-                } else {
-                    old_items.pop();
+                items.pop();
+                if i == 0 {
+                    old_len = old_len.saturating_sub(1);
                 }
             }
-            new_items.push(item.clone());
+            items.push(Arc::new(item));
             if selection.is_some() {
                 event_count += 1;
                 selection = None;
             }
-            last_item = Some(item);
         }
         let overflow = event_count.saturating_sub(DEPTH);
         if overflow > DEPTH_OVERFLOW {
-            old_items = cut_off_events(old_items, overflow);
+            let cut = cut_off_index(&items[..old_len], overflow);
+            items.drain(..cut);
             event_count -= overflow;
         }
-        old_items.extend(new_items);
-        Branch { items: old_items, event_count }
+        Branch { items: Arc::new(items), event_count }
     }
 
     fn add_maps(&self, maps: &[StepMap]) -> Branch {
-        if self.event_count == 0 {
+        if self.event_count == 0 || maps.is_empty() {
             return self.clone();
         }
-        let mut items = self.items.clone();
-        items.extend(maps.iter().map(|m| Item::map_only(m.clone())));
-        Branch { items, event_count: self.event_count }
+        let mut items = Vec::with_capacity(self.items.len() + maps.len());
+        items.extend(self.items.iter().cloned());
+        items.extend(maps.iter().map(|m| Arc::new(Item::map_only(m.clone()))));
+        Branch { items: Arc::new(items), event_count: self.event_count }
     }
 }
 
-fn cut_off_events(items: Vec<Item>, n: usize) -> Vec<Item> {
-    let mut n = n;
-    let mut cut = 0;
+fn cut_off_index(items: &[Arc<Item>], mut n: usize) -> usize {
     for (i, item) in items.iter().enumerate() {
         if item.selection.is_some() {
             if n == 0 {
-                cut = i;
-                break;
+                return i;
             }
             n -= 1;
         }
     }
-    items[cut..].to_vec()
+    0
+}
+
+#[derive(Clone, Debug)]
+enum SmallRanges {
+    Inline { data: [u32; 4], len: u8 },
+    Heap(Vec<u32>),
+}
+
+impl SmallRanges {
+    fn new() -> Self {
+        Self::Inline { data: [0; 4], len: 0 }
+    }
+    fn push_pair(&mut self, a: u32, b: u32) {
+        match self {
+            Self::Inline { data, len } => {
+                let n = usize::from(*len);
+                if n + 2 <= 4 {
+                    data[n] = a;
+                    data[n + 1] = b;
+                    *len += 2;
+                } else {
+                    let mut v = Vec::with_capacity(n + 2);
+                    v.extend_from_slice(&data[..n]);
+                    v.push(a);
+                    v.push(b);
+                    *self = Self::Heap(v);
+                }
+            }
+            Self::Heap(v) => {
+                v.push(a);
+                v.push(b);
+            }
+        }
+    }
+    fn is_empty(&self) -> bool {
+        self.as_slice().is_empty()
+    }
+    fn as_slice(&self) -> &[u32] {
+        match self {
+            Self::Inline { data, len } => &data[..usize::from(*len)],
+            Self::Heap(v) => v,
+        }
+    }
 }
 
 /// The history state: both branches plus what grouping needs (`HistoryState` in the source).
@@ -198,7 +255,7 @@ fn cut_off_events(items: Vec<Item>, n: usize) -> Vec<Item> {
 pub struct History {
     done: Branch,
     undone: Branch,
-    prev_ranges: Option<Vec<u32>>,
+    prev_ranges: Option<SmallRanges>,
     prev_time: u64,
     prev_composition: i64,
 }
@@ -209,10 +266,10 @@ impl Default for History {
     }
 }
 
-fn ranges_for(maps: &[StepMap]) -> Vec<u32> {
-    let mut result = Vec::new();
+fn ranges_for(maps: &[StepMap]) -> SmallRanges {
+    let mut result = SmallRanges::new();
     for m in maps.iter().rev() {
-        m.for_each(|_, _, from, to| result.extend([from, to]));
+        m.for_each(|_, _, from, to| result.push_pair(from, to));
         if !result.is_empty() {
             break;
         }
@@ -220,23 +277,24 @@ fn ranges_for(maps: &[StepMap]) -> Vec<u32> {
     result
 }
 
-fn map_ranges(ranges: &Option<Vec<u32>>, mapping: &Mapping) -> Option<Vec<u32>> {
-    let ranges = ranges.as_ref()?;
-    let mut result = Vec::new();
-    for pair in ranges.chunks(2) {
+fn map_ranges(ranges: Option<&SmallRanges>, mapping: &Mapping) -> Option<SmallRanges> {
+    let ranges = ranges?;
+    let mut result = SmallRanges::new();
+    for pair in ranges.as_slice().chunks(2) {
         let (from, to) = (mapping.map(Pos::new(pair[0]), Assoc::After), mapping.map(Pos::new(pair[1]), Assoc::Before));
         if from <= to {
-            result.extend([from.get(), to.get()]);
+            result.push_pair(from.get(), to.get());
         }
     }
     Some(result)
 }
 
-fn is_adjacent_to(tr: &Transaction, prev_ranges: &Option<Vec<u32>>) -> bool {
+fn is_adjacent_to(tr: &Transaction, prev_ranges: Option<&SmallRanges>) -> bool {
     let Some(prev) = prev_ranges else { return false };
     if !tr.doc_changed() {
         return true;
     }
+    let prev = prev.as_slice();
     let mut adjacent = false;
     tr.mapping().maps()[0].for_each(|start, end, _, _| {
         for pair in prev.chunks(2) {
@@ -275,42 +333,59 @@ impl History {
 
     /// `applyTransaction`: the history after `tr`, applied to `state` (the state before `tr`).
     pub(crate) fn apply(&self, state: &EditorState, tr: &Transaction) -> History {
-        let mut history = self.clone();
-        if tr.closes_history_group() {
-            history = History { done: history.done, undone: history.undone, prev_ranges: None, prev_time: 0, prev_composition: -1 };
-        }
-        let appended = tr.appended();
+        let closes = tr.closes_history_group();
         if tr.steps().is_empty() {
-            return history;
+            return if closes {
+                History { done: self.done.clone(), undone: self.undone.clone(), prev_ranges: None, prev_time: 0, prev_composition: -1 }
+            } else {
+                self.clone()
+            };
         }
+        let prev_ranges_ref = if closes { None } else { self.prev_ranges.as_ref() };
+        let prev_time = if closes { 0 } else { self.prev_time };
+        let prev_composition = if closes { -1 } else { self.prev_composition };
+        let appended = tr.appended();
         if let Some(root) = appended.filter(|r| r.history_redo.is_some()) {
             // Appended to an undo or redo: the change joins the other branch without a new event.
             return if root.history_redo == Some(true) {
-                History { done: history.done.add_transform(tr, None), prev_ranges: Some(ranges_for(tr.mapping().maps())), ..history }
+                History {
+                    done: self.done.add_transform(tr, None),
+                    undone: self.undone.clone(),
+                    prev_ranges: Some(ranges_for(tr.mapping().maps())),
+                    prev_time,
+                    prev_composition,
+                }
             } else {
-                History { undone: history.undone.add_transform(tr, None), prev_ranges: None, ..history }
+                History {
+                    done: self.done.clone(),
+                    undone: self.undone.add_transform(tr, None),
+                    prev_ranges: None,
+                    prev_time,
+                    prev_composition,
+                }
             };
         }
         if tr.add_to_history() && appended.is_none_or(|r| r.recorded) {
             let composition = tr.composition();
-            let new_group = history.prev_time == 0
+            let new_group = prev_time == 0
                 || (appended.is_none()
-                    && Some(history.prev_composition) != composition
-                    && (history.prev_time + GROUP_DELAY_MS < tr.time_ms() || !is_adjacent_to(tr, &history.prev_ranges)));
-            let prev_ranges = if appended.is_some() { map_ranges(&history.prev_ranges, tr.mapping()) } else { Some(ranges_for(tr.mapping().maps())) };
+                    && Some(prev_composition) != composition
+                    && (prev_time + GROUP_DELAY_MS < tr.time_ms() || !is_adjacent_to(tr, prev_ranges_ref)));
+            let prev_ranges = if appended.is_some() { map_ranges(prev_ranges_ref, tr.mapping()) } else { Some(ranges_for(tr.mapping().maps())) };
             return History {
-                done: history.done.add_transform(tr, new_group.then(|| state.selection.bookmark())),
+                done: self.done.add_transform(tr, new_group.then(|| state.selection.bookmark())),
                 undone: Branch::default(),
                 prev_ranges,
                 prev_time: tr.time_ms(),
-                prev_composition: composition.unwrap_or(history.prev_composition),
+                prev_composition: composition.unwrap_or(prev_composition),
             };
         }
         History {
-            done: history.done.add_maps(tr.mapping().maps()),
-            undone: history.undone.add_maps(tr.mapping().maps()),
-            prev_ranges: map_ranges(&history.prev_ranges, tr.mapping()),
-            ..history
+            done: self.done.add_maps(tr.mapping().maps()),
+            undone: self.undone.add_maps(tr.mapping().maps()),
+            prev_ranges: map_ranges(prev_ranges_ref, tr.mapping()),
+            prev_time,
+            prev_composition,
         }
     }
 

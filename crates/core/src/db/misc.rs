@@ -1,24 +1,43 @@
 use anyhow::{anyhow, Result};
-use rusqlite::{params, OptionalExtension, Row};
+use rusqlite::{params, Connection, OptionalExtension, Row};
 
 use super::{new_id, now_ms, Db};
 use crate::model::*;
 
 fn riddler_row(r: &Row) -> rusqlite::Result<Riddler> {
-    let tone: String = r.get(4)?;
-    let freq: String = r.get(5)?;
+    let tone = r.get_ref(4)?.as_str()?;
+    let freq = r.get_ref(5)?.as_str()?;
     Ok(Riddler {
         id: r.get(0)?,
         name: r.get(1)?,
         description: r.get(2)?,
         how_it_thinks: r.get(3)?,
-        tone: Tone::parse(&tone).unwrap_or(Tone::Plain),
-        frequency: Frequency::parse(&freq).unwrap_or(Frequency::Matters),
+        tone: Tone::parse(tone).unwrap_or(Tone::Plain),
+        frequency: Frequency::parse(freq).unwrap_or(Frequency::Matters),
         builtin: r.get(6)?,
     })
 }
 
-const RIDDLER_COLS: &str = "id,name,description,how_it_thinks,tone,frequency,builtin";
+macro_rules! riddler_cols {
+    () => {
+        "id,name,description,how_it_thinks,tone,frequency,builtin"
+    };
+}
+
+const SELECT_RIDDLERS: &str = concat!(
+    "SELECT ",
+    riddler_cols!(),
+    " FROM riddlers ORDER BY builtin DESC, name COLLATE NOCASE, rowid"
+);
+const SELECT_RIDDLER_BY_ID: &str = concat!("SELECT ", riddler_cols!(), " FROM riddlers WHERE id=?1");
+
+fn read_stored_settings(conn: &Connection) -> Result<Option<Settings>> {
+    let raw: Option<String> = conn
+        .prepare_cached("SELECT value FROM kv WHERE key='settings'")?
+        .query_row([], |r| r.get(0))
+        .optional()?;
+    Ok(raw.and_then(|s| serde_json::from_str(&s).ok()))
+}
 
 impl Db {
     pub fn list_folders(&self) -> Result<Vec<Folder>> {
@@ -32,16 +51,16 @@ impl Db {
 
     pub fn create_folder(&self, name: &str) -> Result<Folder> {
         let f = Folder { id: new_id(), name: name.trim().to_string(), parent_id: None, created_at: now_ms() };
-        self.conn().execute(
-            "INSERT INTO folders(id,name,created_at) VALUES (?1,?2,?3)",
-            params![f.id, f.name, f.created_at],
-        )?;
+        self.conn()
+            .prepare_cached("INSERT INTO folders(id,name,created_at) VALUES (?1,?2,?3)")?
+            .execute(params![f.id, f.name, f.created_at])?;
         Ok(f)
     }
 
     pub fn rename_folder(&self, id: &str, name: &str) -> Result<()> {
         self.conn()
-            .execute("UPDATE folders SET name=?2 WHERE id=?1", params![id, name.trim()])?;
+            .prepare_cached("UPDATE folders SET name=?2 WHERE id=?1")?
+            .execute(params![id, name.trim()])?;
         Ok(())
     }
 
@@ -54,11 +73,13 @@ impl Db {
                 return Err(anyhow!("a folder can't go inside itself"));
             }
             let up: Option<Option<String>> = conn
-                .query_row("SELECT parent_id FROM folders WHERE id=?1", [&p], |r| r.get(0))
+                .prepare_cached("SELECT parent_id FROM folders WHERE id=?1")?
+                .query_row([&p], |r| r.get(0))
                 .optional()?;
             at = up.ok_or_else(|| anyhow!("no folder {p}"))?;
         }
-        conn.execute("UPDATE folders SET parent_id=?2 WHERE id=?1", params![id, parent_id])?;
+        conn.prepare_cached("UPDATE folders SET parent_id=?2 WHERE id=?1")?
+            .execute(params![id, parent_id])?;
         Ok(())
     }
 
@@ -67,71 +88,83 @@ impl Db {
         let mut conn = self.conn();
         let tx = conn.transaction()?;
         let parent: Option<String> = tx
-            .query_row("SELECT parent_id FROM folders WHERE id=?1", [id], |r| r.get(0))
+            .prepare_cached("SELECT parent_id FROM folders WHERE id=?1")?
+            .query_row([id], |r| r.get(0))
             .optional()?
             .flatten();
-        tx.execute("UPDATE notes SET folder_id=?2 WHERE folder_id=?1", params![id, parent])?;
-        tx.execute("UPDATE folders SET parent_id=?2 WHERE parent_id=?1", params![id, parent])?;
-        tx.execute("DELETE FROM folders WHERE id=?1", [id])?;
+        tx.prepare_cached("UPDATE notes SET folder_id=?2 WHERE folder_id=?1")?
+            .execute(params![id, parent])?;
+        tx.prepare_cached("UPDATE folders SET parent_id=?2 WHERE parent_id=?1")?
+            .execute(params![id, parent])?;
+        tx.prepare_cached("DELETE FROM folders WHERE id=?1")?.execute([id])?;
         tx.commit()?;
         Ok(())
     }
 
     /// The saved settings, or `None` when there are none or they can't be parsed.
     pub(crate) fn stored_settings(&self) -> Result<Option<Settings>> {
-        let raw: Option<String> = self
-            .conn()
-            .query_row("SELECT value FROM kv WHERE key='settings'", [], |r| r.get(0))
-            .optional()?;
-        Ok(raw.and_then(|s| serde_json::from_str(&s).ok()))
+        read_stored_settings(&self.conn())
     }
 
     pub fn get_settings(&self) -> Result<Settings> {
-        let mut settings = self.stored_settings()?.unwrap_or_default();
+        let conn = self.conn();
+        let dv: i64 = conn.pragma_query_value(None, "data_version", |r| r.get(0))?;
+        {
+            let cache = self.settings_cache.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some((cached_dv, ref cached)) = *cache {
+                if cached_dv == dv {
+                    return Ok(cached.clone());
+                }
+            }
+        }
+        let mut settings = read_stored_settings(&conn)?.unwrap_or_default();
         settings.providers = settings.resolved_providers();
+        *self.settings_cache.lock().unwrap_or_else(|e| e.into_inner()) = Some((dv, settings.clone()));
         Ok(settings)
     }
 
     pub fn save_settings(&self, settings: &Settings) -> Result<()> {
-        self.conn().execute(
+        let conn = self.conn();
+        conn.prepare_cached(
             "INSERT INTO kv(key,value) VALUES('settings',?1) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
-            [serde_json::to_string(settings)?],
-        )?;
+        )?
+        .execute([serde_json::to_string(settings)?])?;
+        let dv: i64 = conn.pragma_query_value(None, "data_version", |r| r.get(0))?;
+        let mut resolved = settings.clone();
+        resolved.providers = resolved.resolved_providers();
+        *self.settings_cache.lock().unwrap_or_else(|e| e.into_inner()) = Some((dv, resolved));
         Ok(())
     }
 
     pub fn get_local_whisper(&self) -> Result<LocalWhisperConfig> {
         let raw: Option<String> = self
             .conn()
-            .query_row("SELECT value FROM kv WHERE key='local_whisper'", [], |r| r.get(0))
+            .prepare_cached("SELECT value FROM kv WHERE key='local_whisper'")?
+            .query_row([], |r| r.get(0))
             .optional()?;
         Ok(raw.and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default())
     }
 
     pub fn save_local_whisper(&self, config: &LocalWhisperConfig) -> Result<()> {
-        self.conn().execute(
-            "INSERT INTO kv(key,value) VALUES('local_whisper',?1) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
-            [serde_json::to_string(config)?],
-        )?;
+        self.conn()
+            .prepare_cached(
+                "INSERT INTO kv(key,value) VALUES('local_whisper',?1) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+            )?
+            .execute([serde_json::to_string(config)?])?;
         Ok(())
     }
 
     pub fn list_riddlers(&self) -> Result<Vec<Riddler>> {
         let conn = self.conn();
-        let mut st = conn.prepare_cached(&format!(
-            "SELECT {RIDDLER_COLS} FROM riddlers ORDER BY builtin DESC, name COLLATE NOCASE, rowid"
-        ))?;
+        let mut st = conn.prepare_cached(SELECT_RIDDLERS)?;
         let rows = st.query_map([], riddler_row)?.collect::<Result<_, _>>()?;
         Ok(rows)
     }
 
     pub fn get_riddler(&self, id: &str) -> Result<Riddler> {
         self.conn()
-            .query_row(
-                &format!("SELECT {RIDDLER_COLS} FROM riddlers WHERE id=?1"),
-                [id],
-                riddler_row,
-            )
+            .prepare_cached(SELECT_RIDDLER_BY_ID)?
+            .query_row([id], riddler_row)
             .optional()?
             .ok_or_else(|| anyhow!("riddler not found: {id}"))
     }
@@ -139,26 +172,38 @@ impl Db {
     /// Inserts or updates a custom Riddler. The builtin one is read-only.
     pub fn save_riddler(&self, r: &Riddler) -> Result<Riddler> {
         let id = if r.id.is_empty() { new_id() } else { r.id.clone() };
-        if let Ok(existing) = self.get_riddler(&id) {
+        let conn = self.conn();
+        if let Some(existing) = conn.prepare_cached(SELECT_RIDDLER_BY_ID)?.query_row([&id], riddler_row).optional()? {
             if existing.builtin {
                 return Err(anyhow!("the builtin Riddler cannot be edited"));
             }
         }
-        self.conn().execute(
+        conn.prepare_cached(
             "INSERT INTO riddlers(id,name,description,how_it_thinks,tone,frequency,builtin) VALUES (?1,?2,?3,?4,?5,?6,0)
              ON CONFLICT(id) DO UPDATE SET name=excluded.name, description=excluded.description,
                how_it_thinks=excluded.how_it_thinks, tone=excluded.tone, frequency=excluded.frequency",
-            params![id, r.name, r.description, r.how_it_thinks, r.tone.as_str(), r.frequency.as_str()],
-        )?;
-        self.get_riddler(&id)
+        )?
+        .execute(params![id, r.name, r.description, r.how_it_thinks, r.tone.as_str(), r.frequency.as_str()])?;
+        Ok(Riddler {
+            id,
+            name: r.name.clone(),
+            description: r.description.clone(),
+            how_it_thinks: r.how_it_thinks.clone(),
+            tone: r.tone,
+            frequency: r.frequency,
+            builtin: false,
+        })
     }
 
     /// Notes using the deleted Riddler fall back to the builtin one.
     pub fn delete_riddler(&self, id: &str) -> Result<()> {
         let conn = self.conn();
-        conn.execute("UPDATE notes SET riddler_id=?2 WHERE riddler_id=?1 AND ?1 IN (SELECT id FROM riddlers WHERE builtin=0)",
-            params![id, BUILTIN_RIDDLER_ID])?;
-        conn.execute("DELETE FROM riddlers WHERE id=?1 AND builtin=0", [id])?;
+        conn.prepare_cached(
+            "UPDATE notes SET riddler_id=?2 WHERE riddler_id=?1 AND ?1 IN (SELECT id FROM riddlers WHERE builtin=0)",
+        )?
+        .execute(params![id, BUILTIN_RIDDLER_ID])?;
+        conn.prepare_cached("DELETE FROM riddlers WHERE id=?1 AND builtin=0")?
+            .execute([id])?;
         Ok(())
     }
 }

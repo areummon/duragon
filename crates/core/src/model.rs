@@ -1,6 +1,7 @@
 //! Domain types shared with the frontend.
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::Value;
+use std::sync::LazyLock;
 use uuid::Uuid;
 
 pub const BUILTIN_RIDDLER_ID: &str = "00000000-0000-4000-8000-000000000001";
@@ -218,7 +219,7 @@ pub struct ProviderCredentialStatus {
 
 pub const DEFAULT_PROVIDER_ID: &str = "claude-cli";
 
-pub fn default_providers() -> Vec<ProviderConfig> {
+static DEFAULT_PROVIDERS: LazyLock<Vec<ProviderConfig>> = LazyLock::new(|| {
     let s = |v: &[&str]| v.iter().map(|x| (*x).to_string()).collect::<Vec<_>>();
     let server = |id: &str, name: &str, kind, url: &str| ProviderConfig {
         id: id.into(),
@@ -369,6 +370,14 @@ pub fn default_providers() -> Vec<ProviderConfig> {
             builtin: true,
         },
     ]
+});
+
+pub fn default_providers() -> Vec<ProviderConfig> {
+    DEFAULT_PROVIDERS.clone()
+}
+
+pub fn default_providers_ref() -> &'static [ProviderConfig] {
+    &DEFAULT_PROVIDERS
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -641,42 +650,70 @@ impl Default for Settings {
 impl Settings {
     /// Returns all providers, merging in any newly added built-in presets and refreshing built-in model lists.
     pub fn resolved_providers(&self) -> Vec<ProviderConfig> {
-        let mut out = if self.providers.is_empty() { default_providers() } else { self.providers.clone() };
-        for preset in default_providers() {
+        let defaults = default_providers_ref();
+        if self.providers.is_empty() {
+            return defaults.to_vec();
+        }
+        let mut out = self.providers.clone();
+        for preset in defaults {
             if let Some(existing) = out.iter_mut().find(|p| p.id == preset.id) {
                 if existing.builtin {
-                    existing.models = preset.models;
+                    existing.models = preset.models.clone();
                 }
             } else {
-                out.push(preset);
+                out.push(preset.clone());
             }
         }
         out
     }
 
     pub fn provider(&self, id: &str) -> ProviderConfig {
+        let defaults = default_providers_ref();
         let lookup = |target: &str| -> Option<ProviderConfig> {
             if let Some(existing) = self.providers.iter().find(|p| p.id == target) {
                 let mut p = existing.clone();
                 if p.builtin {
-                    if let Some(preset) = default_providers().into_iter().find(|d| d.id == target) {
-                        p.models = preset.models;
+                    if let Some(preset) = defaults.iter().find(|d| d.id == target) {
+                        p.models = preset.models.clone();
                     }
                 }
                 return Some(p);
             }
-            default_providers().into_iter().find(|p| p.id == target)
+            defaults.iter().find(|p| p.id == target).cloned()
         };
         lookup(id)
             .or_else(|| lookup(DEFAULT_PROVIDER_ID))
-            .unwrap_or_else(|| default_providers().into_iter().next().unwrap())
+            .unwrap_or_else(|| defaults[0].clone())
     }
 }
 
 /// Leaves out what can't be read, so one provider never costs the rest of the settings.
 fn readable<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<ProviderConfig>, D::Error> {
-    let all = Vec::<serde_json::Value>::deserialize(d)?;
-    Ok(all.into_iter().filter_map(|p| serde_json::from_value(p).ok()).collect())
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum MaybeProvider {
+        Ok(ProviderConfig),
+        Skip(serde::de::IgnoredAny),
+    }
+
+    struct ProvidersVisitor;
+    impl<'de> serde::de::Visitor<'de> for ProvidersVisitor {
+        type Value = Vec<ProviderConfig>;
+        fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+            f.write_str("a sequence of provider configs")
+        }
+        fn visit_seq<A: serde::de::SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
+            let mut out = Vec::with_capacity(seq.size_hint().unwrap_or(0));
+            while let Some(item) = seq.next_element::<MaybeProvider>()? {
+                if let MaybeProvider::Ok(p) = item {
+                    out.push(p);
+                }
+            }
+            Ok(out)
+        }
+    }
+
+    d.deserialize_seq(ProvidersVisitor)
 }
 
 /// Distinguishes an absent field (`None`) from an explicit `null` (`Some(None)`).

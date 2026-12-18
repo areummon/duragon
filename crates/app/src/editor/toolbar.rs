@@ -172,6 +172,12 @@ impl SelectionToolbar {
         self.pinned_range.clone()
     }
 
+    /// Whether the toolbar has active, asking, pinned, or dismissed state that needs editor
+    /// notifications even when the editor's current selection is empty.
+    pub fn needs_editor_notify(&self) -> bool {
+        self.asking || self.last_position.is_some() || self.dismissed_sel.is_some() || self.pinned_range.is_some()
+    }
+
     /// Whether the toolbar is currently visible for the active editor selection.
     pub fn is_active(&self, cx: &App) -> bool {
         self.visible_selection(cx).is_some()

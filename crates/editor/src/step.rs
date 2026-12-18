@@ -131,11 +131,11 @@ impl Step {
 
     pub fn step_map(&self) -> StepMap {
         match self {
-            Step::Replace { from, to, slice, .. } => StepMap::new(vec![(from.get(), to.get() - from.get(), slice.size())]),
-            Step::ReplaceAround { from, to, gap_from, gap_to, slice, insert, .. } => StepMap::new(vec![
+            Step::Replace { from, to, slice, .. } => StepMap::one(from.get(), to.get() - from.get(), slice.size()),
+            Step::ReplaceAround { from, to, gap_from, gap_to, slice, insert, .. } => StepMap::two(
                 (from.get(), gap_from.get() - from.get(), *insert),
                 (gap_to.get(), to.get() - gap_to.get(), slice.size() - insert),
-            ]),
+            ),
             _ => StepMap::empty(),
         }
     }

@@ -99,13 +99,20 @@ const TTS_REQUIRED: &[&str] = &[
     "espeak-ng-data",
 ];
 
+fn stt_ready(models: &Path) -> bool {
+    STT_REQUIRED.iter().all(|f| models.join(STT_DIR).join(f).exists())
+}
+
+fn tts_ready(models: &Path) -> bool {
+    TTS_REQUIRED.iter().all(|f| models.join(TTS_DIR).join(f).exists())
+}
+
 fn disk_status(models: &Path) -> VoiceStatus {
     let ready = |ok: bool| if ok { ModelState::Ready } else { ModelState::Missing };
-    let all = |dir: &str, files: &[&str]| files.iter().all(|f| models.join(dir).join(f).exists());
     VoiceStatus {
-        stt: ready(all(STT_DIR, STT_REQUIRED)),
+        stt: ready(stt_ready(models)),
         vad: ready(models.join(VAD_FILE).is_file()),
-        tts: ready(all(TTS_DIR, TTS_REQUIRED)),
+        tts: ready(tts_ready(models)),
         progress: 0.0,
         error: None,
         listening: false,
@@ -396,18 +403,23 @@ impl VoiceClient {
 
     /// Listens with the model `chosen` names, or the first one there is.
     pub async fn listen_start(&self, hands_free: bool, chosen: &str, whisper: &LocalWhisperConfig) -> Result<()> {
-        let whisper = whisper.clone();
-        let models = tokio::task::spawn_blocking({
-            let me = self.clone();
-            move || me.listen_models(&whisper)
-        })
-        .await?;
-        let model = models
-            .iter()
-            .find(|m| m.id() == chosen)
-            .or(models.first())
-            .ok_or_else(|| anyhow!("Speech to text needs a model. Get one in Customize → Voice."))?;
-        self.call(json!({ "cmd": "listen_start", "handsFree": hands_free, "model": model.spec() })).await?;
+        let spec = if chosen == "parakeet" && stt_ready(&self.shared.models) {
+            ListenModel::Parakeet.spec()
+        } else {
+            let whisper = whisper.clone();
+            let models = tokio::task::spawn_blocking({
+                let me = self.clone();
+                move || me.listen_models(&whisper)
+            })
+            .await?;
+            let model = models
+                .iter()
+                .find(|m| m.id() == chosen)
+                .or(models.first())
+                .ok_or_else(|| anyhow!("Speech to text needs a model. Get one in Customize → Voice."))?;
+            model.spec()
+        };
+        self.call(json!({ "cmd": "listen_start", "handsFree": hands_free, "model": spec })).await?;
         Ok(())
     }
 
@@ -444,23 +456,37 @@ impl VoiceClient {
     /// Speaks with `voice`, or the first voice there is when that one is gone.
     pub async fn speak(&self, message_id: Option<String>, text: &str, voice: &str, speed: f32) -> Result<()> {
         let ticket = self.shared.asked.fetch_add(1, Ordering::SeqCst) + 1;
-        let voices = tokio::task::spawn_blocking({
-            let me = self.clone();
-            move || me.voices(false)
-        })
-        .await?;
-        let wanted = VoiceId::parse(voice).id();
-        let chosen = voices
-            .iter()
-            .find(|v| v.id == wanted)
-            .or(voices.first())
-            .ok_or_else(|| anyhow!("Speaking needs a voice. Get one in Customize → Voice models."))?;
+        let parsed_wanted = VoiceId::parse(voice);
+        let fast_kokoro = match &parsed_wanted {
+            VoiceId::Kokoro(name)
+                if KOKORO_VOICES.iter().any(|(id, _, _)| id == name) && tts_ready(&self.shared.models) =>
+            {
+                Some(name.clone())
+            }
+            _ => None,
+        };
+        let resolved: (VoiceId, Option<String>) = if let Some(name) = fast_kokoro {
+            (VoiceId::Kokoro(name), None)
+        } else {
+            let voices = tokio::task::spawn_blocking({
+                let me = self.clone();
+                move || me.voices(false)
+            })
+            .await?;
+            let wanted = parsed_wanted.id();
+            let chosen = voices
+                .iter()
+                .find(|v| v.id == wanted)
+                .or(voices.first())
+                .ok_or_else(|| anyhow!("Speaking needs a voice. Get one in Customize → Voice models."))?;
+            (VoiceId::parse(&chosen.id), chosen.language.clone())
+        };
         let mut speaking = self.shared.speaking.lock().await;
         if self.shared.asked.load(Ordering::SeqCst) != ticket {
             return Ok(());
         }
         self.hush(&mut speaking).await?;
-        match VoiceId::parse(&chosen.id) {
+        match resolved.0 {
             VoiceId::Kokoro(name) => {
                 self.call(json!({ "cmd": "speak", "messageId": message_id, "text": text, "voice": name, "speed": speed }))
                     .await?;
@@ -468,7 +494,7 @@ impl VoiceClient {
             #[cfg(target_os = "linux")]
             VoiceId::Speechd { module, name } => {
                 let (events, text) = (self.shared.events.clone(), text.to_string());
-                let voice = super::speechd::SdVoice { module, name, language: chosen.language.clone().unwrap_or_default() };
+                let voice = super::speechd::SdVoice { module, name, language: resolved.1.unwrap_or_default() };
                 let on_playing = move |playing: bool| events.emit(CoreEvent::Voice(VoiceEvent::Speaking { message_id: message_id.clone(), playing }));
                 let rate = super::speechd::rate(speed as f64);
                 let speech = tokio::task::spawn_blocking(move || super::speechd::connect()?.speak(&voice, rate, None, &text, on_playing));

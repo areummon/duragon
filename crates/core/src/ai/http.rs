@@ -172,27 +172,39 @@ pub async fn run_openai(req: &AiRequest) -> Result<Value, AiError> {
         }
         rounds += 1;
 
-        let parsed: Value = serde_json::from_str(&text)
+        let mut parsed: Value = serde_json::from_str(&text)
             .map_err(|e| AiError::Failed(format!("{} invalid JSON response: {e}", req.provider.name)))?;
-        let msg = &parsed["choices"][0]["message"];
+        let msg = parsed
+            .get_mut("choices")
+            .and_then(Value::as_array_mut)
+            .and_then(|arr| arr.first_mut())
+            .and_then(|choice| choice.get_mut("message"))
+            .map(Value::take)
+            .unwrap_or(Value::Null);
 
-        if let Some(calls) = msg.get("tool_calls").and_then(Value::as_array) {
-            if !calls.is_empty() {
-                messages.push(msg.clone());
-                for call in calls {
-                    let id = call.get("id").and_then(Value::as_str).unwrap_or("");
-                    let name = call["function"].get("name").and_then(Value::as_str).unwrap_or("");
+        if msg.get("tool_calls").and_then(Value::as_array).is_some_and(|c| !c.is_empty()) {
+            let calls: Vec<(String, String, Value)> = msg["tool_calls"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .map(|call| {
+                    let id = call.get("id").and_then(Value::as_str).unwrap_or("").to_string();
+                    let name = call["function"].get("name").and_then(Value::as_str).unwrap_or("").to_string();
                     let args_str = call["function"].get("arguments").and_then(Value::as_str).unwrap_or("{}");
                     let args: Value = serde_json::from_str(args_str).unwrap_or(json!({}));
-                    let out = run_tool(req, name, &args).await;
-                    messages.push(json!({
-                        "role": "tool",
-                        "tool_call_id": id,
-                        "content": out,
-                    }));
-                }
-                continue;
+                    (id, name, args)
+                })
+                .collect();
+            messages.push(msg);
+            for (id, name, args) in calls {
+                let out = run_tool(req, &name, &args).await;
+                messages.push(json!({
+                    "role": "tool",
+                    "tool_call_id": id,
+                    "content": out,
+                }));
             }
+            continue;
         }
 
         let content = msg.get("content").and_then(Value::as_str).unwrap_or("");
@@ -302,20 +314,21 @@ pub async fn run_anthropic(req: &AiRequest) -> Result<Value, AiError> {
         }
         rounds += 1;
 
-        let parsed: Value = serde_json::from_str(&text)
+        let mut parsed: Value = serde_json::from_str(&text)
             .map_err(|e| AiError::Failed(format!("Anthropic invalid JSON: {e}")))?;
-        let content = parsed
-            .get("content")
-            .and_then(Value::as_array)
-            .cloned()
+        let mut content = parsed
+            .get_mut("content")
+            .and_then(Value::as_array_mut)
+            .map(std::mem::take)
             .unwrap_or_default();
 
         // Check for `respond` tool call first.
-        for block in &content {
+        for block in &mut content {
             if block.get("type").and_then(Value::as_str) == Some("tool_use")
                 && block.get("name").and_then(Value::as_str) == Some("respond")
             {
-                return Ok(strip_nulls(block.get("input").cloned().unwrap_or(json!({}))));
+                let input = block.get_mut("input").map(Value::take).unwrap_or(json!({}));
+                return Ok(strip_nulls(input));
             }
         }
 
@@ -441,11 +454,16 @@ pub async fn run_gemini(req: &AiRequest) -> Result<Value, AiError> {
             return fail(format!("Gemini HTTP {}: {preview}", status.as_u16()));
         }
 
-        let parsed: Value = serde_json::from_str(&text)
+        let mut parsed: Value = serde_json::from_str(&text)
             .map_err(|e| AiError::Failed(format!("Gemini invalid JSON: {e}")))?;
-        let parts = parsed["candidates"][0]["content"]["parts"]
-            .as_array()
-            .cloned()
+        let parts = parsed
+            .get_mut("candidates")
+            .and_then(Value::as_array_mut)
+            .and_then(|c| c.first_mut())
+            .and_then(|c| c.get_mut("content"))
+            .and_then(|c| c.get_mut("parts"))
+            .and_then(Value::as_array_mut)
+            .map(std::mem::take)
             .unwrap_or_default();
 
         // Check for function calls.

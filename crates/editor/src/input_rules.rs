@@ -4,6 +4,7 @@
 //! rules match anywhere in a textblock that allows marks (outside an active `code` mark). Every
 //! firing rule records its inverted steps as an `UndoableRule` on the transaction so an immediate
 //! Backspace restores the raw typed text.
+use std::borrow::Cow;
 use std::sync::Arc;
 
 use crate::mapping::Assoc;
@@ -93,6 +94,10 @@ fn try_apply_input_rules(tr: &mut Transaction) -> bool {
     if !parent.is_textblock() || matches!(parent.ty().kind(), Kind::Title | Kind::CodeBlock) {
         return false;
     }
+    let Some(last_ch) = r.text_before().and_then(|t| t.chars().next_back()) else { return false };
+    if !(last_ch.is_whitespace() || matches!(last_ch, '-' | '*' | '_' | '~' | '`')) {
+        return false;
+    }
     let block_start = r.start(r.depth());
     let Some(before) = text_before_caret(parent, r.parent_offset) else { return false };
     if before.is_empty() {
@@ -134,8 +139,18 @@ fn record_undoable_rule(tr: &mut Transaction, step_start: usize, sel_before: Sel
 
 /// Extracts plain text inside `parent` from offset `0` up to `parent_offset`, returning `None` if an
 /// inline non-text node (atom/hardBreak) appears in that prefix (no input rule spans atoms).
-fn text_before_caret(parent: &Node, parent_offset: u32) -> Option<String> {
-    let mut out = String::new();
+fn text_before_caret<'a>(parent: &'a Node, parent_offset: u32) -> Option<Cow<'a, str>> {
+    if parent_offset == 0 {
+        return Some(Cow::Borrowed(""));
+    }
+    if let Some(first) = parent.first_child() {
+        let t = first.text()?;
+        let need = parent_offset as usize;
+        if need <= t.len() {
+            return t.is_char_boundary(need).then(|| Cow::Borrowed(&t[..need]));
+        }
+    }
+    let mut out = String::with_capacity(parent_offset as usize);
     let mut rem = parent_offset;
     for child in parent.children() {
         if rem == 0 {
@@ -149,7 +164,7 @@ fn text_before_caret(parent: &Node, parent_offset: u32) -> Option<String> {
         out.push_str(&t[..take]);
         rem -= take as u32;
     }
-    Some(out)
+    Some(Cow::Owned(out))
 }
 
 fn in_code_mark(r: &crate::pos::ResolvedPos, tr: &Transaction) -> bool {

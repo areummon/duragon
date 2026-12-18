@@ -176,7 +176,22 @@ impl MarkSet {
     }
     /// Builds a set from stored order, applying the schema's sort and exclusion rules.
     pub fn from_marks(marks: impl IntoIterator<Item = Mark>) -> Self {
-        marks.into_iter().fold(Self::new(), |set, m| set.with(&m))
+        let iter = marks.into_iter();
+        let mut set = Self(Vec::with_capacity(iter.size_hint().0));
+        for m in iter {
+            set.insert(m);
+        }
+        set
+    }
+    fn insert(&mut self, m: Mark) {
+        for other in &self.0 {
+            if *other == m || (!m.excludes(other) && other.excludes(&m)) {
+                return;
+            }
+        }
+        self.0.retain(|other| !m.excludes(other));
+        let pos = self.0.iter().position(|other| other.rank() > m.rank()).unwrap_or(self.0.len());
+        self.0.insert(pos, m);
     }
     pub fn as_slice(&self) -> &[Mark] {
         &self.0
@@ -195,17 +210,16 @@ impl MarkSet {
     }
     /// ProseMirror's `Mark.addToSet`.
     pub fn with(&self, m: &Mark) -> MarkSet {
+        for other in &self.0 {
+            if other == m || (!m.excludes(other) && other.excludes(m)) {
+                return self.clone();
+            }
+        }
         let mut out = Vec::with_capacity(self.0.len() + 1);
         let mut placed = false;
         for other in &self.0 {
-            if other == m {
-                return self.clone();
-            }
             if m.excludes(other) {
                 continue;
-            }
-            if other.excludes(m) {
-                return self.clone();
             }
             if !placed && other.rank() > m.rank() {
                 out.push(m.clone());
@@ -219,9 +233,15 @@ impl MarkSet {
         MarkSet(out)
     }
     pub fn without(&self, m: &Mark) -> MarkSet {
+        if !self.0.iter().any(|o| o == m) {
+            return self.clone();
+        }
         MarkSet(self.0.iter().filter(|o| *o != m).cloned().collect())
     }
     pub fn without_type(&self, m: &Mark) -> MarkSet {
+        if !self.0.iter().any(|o| o.same_type(m)) {
+            return self.clone();
+        }
         MarkSet(self.0.iter().filter(|o| !o.same_type(m)).cloned().collect())
     }
 }

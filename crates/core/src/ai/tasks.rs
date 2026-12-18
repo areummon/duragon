@@ -8,10 +8,10 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use super::budget::{fit, Section, Stage};
-use super::local::payload_budget;
+use super::local::payload_budget_and_window;
 use super::notes_mcp::NotesSearch;
 use super::prompts;
-use super::runner::{cancel, cancellable, run_ai, AiError, AiRequest, CancelKey, WebAccess};
+use super::runner::{cancel, cancellable, run_ai, run_ai_with_window, AiError, AiRequest, CancelKey, WebAccess};
 use super::search::SearchClient;
 use super::spec::TaskSpec;
 use super::svg;
@@ -95,7 +95,7 @@ struct Reply<'a> {
 /// Where a reply goes, which decides how it is announced: a new thread arrives whole as `ai:thread`,
 /// anything else as `ai:message`.
 enum Lands<'a> {
-    NewThread(&'a Thread),
+    NewThread(Thread),
     InThread(&'a Thread),
     InChat,
 }
@@ -103,7 +103,8 @@ enum Lands<'a> {
 impl Lands<'_> {
     fn thread(&self) -> Option<&Thread> {
         match self {
-            Lands::NewThread(t) | Lands::InThread(t) => Some(t),
+            Lands::NewThread(t) => Some(t),
+            Lands::InThread(t) => Some(t),
             Lands::InChat => None,
         }
     }
@@ -275,19 +276,20 @@ impl Ai {
         );
         if notes_exclude.is_some() {
             system_prompt.push_str(prompts::NOTES_SEARCH);
-            let links: Vec<(String, String)> = doc::linked_note_ids(&ctx.note.doc)
+            let linked_ids: Vec<String> = doc::linked_note_ids(&ctx.note.doc)
                 .into_iter()
                 .filter(|id| id != &ctx.note.meta.id)
-                .filter_map(|id| {
-                    let linked = self.db.get_note(&id).ok()?;
-                    let title = if linked.meta.title.trim().is_empty() {
-                        "Untitled".to_string()
-                    } else {
-                        linked.meta.title
-                    };
-                    Some((id, title))
-                })
+                .collect();
+            let links: Vec<(String, String)> = self
+                .db
+                .list_note_titles_by_ids(&linked_ids)
+                .unwrap_or_default()
+                .into_iter()
                 .take(12)
+                .map(|(id, title)| {
+                    let title = if title.trim().is_empty() { "Untitled".to_string() } else { title };
+                    (id, title)
+                })
                 .collect();
             system_prompt.push_str(&prompts::linked_notes_hint(&links));
         }
@@ -322,10 +324,12 @@ impl Ai {
         let mut trimmed = false;
         let called = async {
             let mut req = self.request(ctx, task)?;
-            let (payload, cut) = fit(&payload, cancellable(req.cancel.clone(), payload_budget(&req, task.spec().budget)).await?);
+            let (budget, local_window) =
+                cancellable(req.cancel.clone(), payload_budget_and_window(&req, task.spec().budget)).await?;
+            let (payload, cut) = fit(&payload, budget);
             trimmed = cut.contains(&Stage::DistantNote);
             req.payload = payload;
-            run_ai(req).await
+            run_ai_with_window(req, local_window).await
         }
         .await;
         let out = match called {
@@ -384,7 +388,10 @@ impl Ai {
             trimmed: reply.trimmed,
         })?;
         match to {
-            Lands::NewThread(t) => self.events.emit(CoreEvent::Thread(self.db.get_thread(&t.id)?)),
+            Lands::NewThread(mut t) => {
+                t.messages.push(msg.clone());
+                self.events.emit(CoreEvent::Thread(t));
+            }
             Lands::InThread(_) | Lands::InChat => self.events.emit(CoreEvent::Message(msg.clone())),
         }
         if reply.drawing {
@@ -412,7 +419,7 @@ impl Ai {
     pub async fn read(&self, note_id: &str, target: &str, nth: usize) -> Result<()> {
         let ctx = self.ctx(note_id)?;
         self.thinking(note_id, target, AiTask::Read);
-        let threads = self.db.list_threads(note_id)?;
+        let threads = self.db.list_open_threads(note_id)?;
         let payload = prompts::target_payload(
             &ctx.note.meta.title,
             &doc::blocks(&ctx.note.doc),
@@ -436,7 +443,7 @@ impl Ai {
         };
         let thread = self.db.create_thread(note_id, out.kind, &quote)?;
         let reply = Reply { text: message, drawing: out.drawing, sources: &out.sources, symbols: &out.symbols, trimmed };
-        self.deliver(&ctx, Lands::NewThread(&thread), reply).await?;
+        self.deliver(&ctx, Lands::NewThread(thread), reply).await?;
         if out.kind == ThreadKind::Reply {
             self.spawn_learn(&ctx, target);
         }
@@ -447,7 +454,7 @@ impl Ai {
     pub async fn answer(&self, note_id: &str, target: &str, nth: usize) -> Result<()> {
         let ctx = self.ctx(note_id)?;
         self.thinking(note_id, target, AiTask::Answer);
-        let threads = self.db.list_threads(note_id)?;
+        let threads = self.db.list_open_threads(note_id)?;
         let payload = prompts::target_payload(
             &ctx.note.meta.title,
             &doc::blocks(&ctx.note.doc),
@@ -465,17 +472,17 @@ impl Ai {
             return Ok(());
         }
         let thread = self.db.create_thread(note_id, ThreadKind::Reply, target.trim_end())?;
-        self.deliver(&ctx, Lands::NewThread(&thread), out.reply(trimmed)).await?;
+        self.deliver(&ctx, Lands::NewThread(thread), out.reply(trimmed)).await?;
         self.spawn_learn(&ctx, target);
         Ok(())
     }
 
     pub async fn reply(&self, thread_id: &str, text: &str) -> Result<()> {
-        let thread = self.db.get_thread(thread_id)?;
+        let mut thread = self.db.get_thread(thread_id)?;
         let note_id = thread.note_id.clone();
         let ctx = self.ctx(&note_id)?;
-        self.db.add_message(&note_id, Some(thread_id), Author::You, text, DrawingState::None)?;
-        let thread = self.db.get_thread(thread_id)?;
+        let user_msg = self.db.add_message(&note_id, Some(thread_id), Author::You, text, DrawingState::None)?;
+        thread.messages.push(user_msg);
         self.thinking(&note_id, text, AiTask::Reply);
         let payload = prompts::reply_payload(
             &ctx.note.meta.title,
@@ -549,9 +556,17 @@ impl Ai {
             return Ok(false);
         }
         let fold = &pending[..SUMMARIZE_FOLD];
-        let ctx = self.ctx(note_id)?;
-        let payload = prompts::summarize_payload(&prev.text, fold, &ctx.riddler.name);
-        let Some(out) = self.background::<SummaryOut>(AiTask::Summarize, &ctx.settings, payload).await else {
+        let riddler_id = self
+            .db
+            .note_riddler_id(note_id)?
+            .ok_or_else(|| anyhow::anyhow!("note not found: {note_id}"))?;
+        let riddler = self
+            .db
+            .get_riddler(&riddler_id)
+            .or_else(|_| self.db.get_riddler(BUILTIN_RIDDLER_ID))?;
+        let settings = self.db.get_settings()?;
+        let payload = prompts::summarize_payload(&prev.text, fold, &riddler.name);
+        let Some(out) = self.background::<SummaryOut>(AiTask::Summarize, &settings, payload).await else {
             return Ok(false);
         };
         let text: String = out.summary.trim().chars().take(SUMMARY_MAX_CHARS).collect();
@@ -673,7 +688,7 @@ impl Ai {
             target,
             nth,
             prompts::TargetIs::Selected(question),
-            &self.db.list_threads(note_id)?,
+            &self.db.list_open_threads(note_id)?,
             &ctx.riddler.name,
         );
         let Some(Called { out, trimmed }) = self.call::<AskOut>(&ctx, AiTask::Ask, payload).await else {
@@ -684,12 +699,13 @@ impl Ai {
             return Ok(());
         }
         let quote = resolve_quote(target, &out.quote).unwrap_or_else(|| target.trim().to_string());
-        let thread = self.db.create_thread(note_id, ThreadKind::Question, &quote)?;
+        let mut thread = self.db.create_thread(note_id, ThreadKind::Question, &quote)?;
         if let Some(q) = question {
-            self.db.add_message(note_id, Some(&thread.id), Author::You, q, DrawingState::None)?;
+            let q_msg = self.db.add_message(note_id, Some(&thread.id), Author::You, q, DrawingState::None)?;
+            thread.messages.push(q_msg);
         }
         let reply = Reply { text: &out.message, drawing: out.drawing, sources: &out.sources, symbols: &out.symbols, trimmed };
-        self.deliver(&ctx, Lands::NewThread(&thread), reply).await?;
+        self.deliver(&ctx, Lands::NewThread(thread), reply).await?;
         if let Some(q) = question {
             self.spawn_learn(&ctx, q);
         }
@@ -709,6 +725,6 @@ impl Ai {
         }
         let thread = self.db.create_thread(note_id, ThreadKind::Question, target.trim())?;
         let reply = Reply { text: &out.message, drawing: true, sources: &[], symbols: &[], trimmed };
-        self.deliver(&ctx, Lands::NewThread(&thread), reply).await
+        self.deliver(&ctx, Lands::NewThread(thread), reply).await
     }
 }

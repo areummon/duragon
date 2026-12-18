@@ -210,13 +210,60 @@ struct StepStrokes {
     lengths: Vec<(usize, f32)>,
 }
 
+impl StepStrokes {
+    fn heap_bytes(&self) -> usize {
+        self.tagged.len() + self.lengths.len() * std::mem::size_of::<(usize, f32)>()
+    }
+}
+
+const MAX_STEP_STROKES_BYTES: usize = 4 << 20;
+
 type StepKey = (u64, ThemeFingerprint, usize);
-static STEPS: LazyLock<Mutex<HashMap<StepKey, Arc<StepStrokes>>>> = LazyLock::new(|| Mutex::new(HashMap::new()));
+
+#[derive(Default)]
+struct StepStrokesCache {
+    entries: HashMap<StepKey, (Arc<StepStrokes>, usize, u64)>,
+    bytes: usize,
+    tick: u64,
+}
+
+impl StepStrokesCache {
+    fn get(&mut self, key: &StepKey) -> Option<Arc<StepStrokes>> {
+        let entry = self.entries.get_mut(key)?;
+        entry.2 = self.tick;
+        self.tick += 1;
+        Some(entry.0.clone())
+    }
+
+    fn insert(&mut self, key: StepKey, built: Arc<StepStrokes>) {
+        if let Some((_, old_bytes, _)) = self.entries.remove(&key) {
+            self.bytes = self.bytes.saturating_sub(old_bytes);
+        }
+        let bytes = built.heap_bytes();
+        if bytes > MAX_STEP_STROKES_BYTES {
+            return;
+        }
+        while !self.entries.is_empty() && (self.entries.len() >= MAX_CACHE_ENTRIES || self.bytes + bytes > MAX_STEP_STROKES_BYTES) {
+            let Some(oldest) = self.entries.iter().min_by_key(|(_, (_, _, t))| *t).map(|(k, _)| k.clone()) else {
+                break;
+            };
+            if let Some((_, old_bytes, _)) = self.entries.remove(&oldest) {
+                self.bytes = self.bytes.saturating_sub(old_bytes);
+            }
+        }
+        let stamp = self.tick;
+        self.tick += 1;
+        self.bytes += bytes;
+        self.entries.insert(key, (built, bytes, stamp));
+    }
+}
+
+static STEPS: LazyLock<Mutex<StepStrokesCache>> = LazyLock::new(|| Mutex::new(StepStrokesCache::default()));
 
 fn step_strokes(svg: &str, t: &Theme, step: usize) -> Result<Arc<StepStrokes>, String> {
     let key = (hash_svg(svg), ThemeFingerprint::of(t), step);
     if let Some(hit) = STEPS.lock().unwrap_or_else(|e| e.into_inner()).get(&key) {
-        return Ok(hit.clone());
+        return Ok(hit);
     }
     let opts = usvg_options();
     let prepared = prepared_svg(svg, t, &opts)?;
@@ -225,11 +272,7 @@ fn step_strokes(svg: &str, t: &Theme, step: usize) -> Result<Arc<StepStrokes>, S
     let mut lengths = Vec::new();
     collect_lengths(tree.root(), &mut lengths);
     let built = Arc::new(StepStrokes { tagged, lengths });
-    let mut cache = STEPS.lock().unwrap_or_else(|e| e.into_inner());
-    if cache.len() >= MAX_CACHE_ENTRIES {
-        cache.clear();
-    }
-    cache.insert(key, built.clone());
+    STEPS.lock().unwrap_or_else(|e| e.into_inner()).insert(key, built.clone());
     Ok(built)
 }
 
@@ -258,7 +301,7 @@ pub fn frame_image(svg: &str, t: &Theme, step: usize, elapsed_ms: f32, window: &
         return Some(hit.clone());
     }
     let frame = frame_svg(svg, t, step, elapsed_ms).ok()?;
-    let image = rasterize_svg_tree(&frame, &usvg_options()).ok()?.image;
+    let image = rasterize_svg_tree(&frame, &usvg_options(), false).ok()?.image;
     let mut frames = FRAMES.lock().unwrap_or_else(|e| e.into_inner());
     frames.push((key, image.clone()));
     while frames.len() > KEPT_FRAMES {
@@ -285,7 +328,7 @@ mod tests {
     }
 
     fn alpha_coverage(svg: &str) -> usize {
-        let image = rasterize_svg_tree(svg, &usvg_options()).expect("raster");
+        let image = rasterize_svg_tree(svg, &usvg_options(), true).expect("raster");
         image.rgba.chunks(4).filter(|px| px[3] > 128).count()
     }
 

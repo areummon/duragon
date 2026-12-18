@@ -70,9 +70,13 @@ fn private_parts<S: AsRef<str>>(text: &str, secrets: &[S]) -> Vec<(Range<usize>,
 }
 
 fn replaced<S: AsRef<str>>(text: &str, secrets: &[S], mut by: impl FnMut(&str, Kind) -> String) -> String {
+    let parts = private_parts(text, secrets);
+    if parts.is_empty() {
+        return text.to_string();
+    }
     let mut out = String::with_capacity(text.len());
     let mut from = 0;
-    for (range, kind) in private_parts(text, secrets) {
+    for (range, kind) in parts {
         out.push_str(&text[from..range.start]);
         out.push_str(&by(&text[range.clone()], kind));
         from = range.end;
@@ -109,16 +113,28 @@ impl Veil {
         Self { secrets, hidden: vec![] }
     }
 
-    pub(super) fn cover(&mut self, text: &str) -> String {
+    pub(super) fn cover_owned(&mut self, text: String) -> String {
+        let parts = private_parts(&text, &self.secrets);
+        if parts.is_empty() {
+            return text;
+        }
         let hidden = &mut self.hidden;
-        replaced(text, &self.secrets, |found, kind| {
+        let mut out = String::with_capacity(text.len());
+        let mut from = 0;
+        for (range, kind) in parts {
+            out.push_str(&text[from..range.start]);
+            let found = &text[range.clone()];
             if let Some((_, stand_in)) = hidden.iter().find(|(f, _)| f == found) {
-                return stand_in.clone();
+                out.push_str(stand_in);
+            } else {
+                let stand_in = format!("⟦{} {}⟧", kind.name(), hidden.len() + 1);
+                out.push_str(&stand_in);
+                hidden.push((found.to_string(), stand_in));
             }
-            let stand_in = format!("⟦{} {}⟧", kind.name(), hidden.len() + 1);
-            hidden.push((found.to_string(), stand_in.clone()));
-            stand_in
-        })
+            from = range.end;
+        }
+        out.push_str(&text[from..]);
+        out
     }
 
     /// Tells the model what it will see, when anything is covered.
@@ -131,12 +147,19 @@ impl Veil {
     }
 
     pub(super) fn uncover(&self, value: Value) -> Value {
+        if self.hidden.is_empty() {
+            return value;
+        }
+        self.uncover_inner(value)
+    }
+
+    fn uncover_inner(&self, value: Value) -> Value {
         match value {
             Value::String(s) => {
                 Value::String(self.hidden.iter().fold(s, |s, (found, stand_in)| s.replace(stand_in.as_str(), found)))
             }
-            Value::Array(all) => Value::Array(all.into_iter().map(|v| self.uncover(v)).collect()),
-            Value::Object(all) => Value::Object(all.into_iter().map(|(k, v)| (k, self.uncover(v))).collect()),
+            Value::Array(all) => Value::Array(all.into_iter().map(|v| self.uncover_inner(v)).collect()),
+            Value::Object(all) => Value::Object(all.into_iter().map(|(k, v)| (k, self.uncover_inner(v))).collect()),
             other => other,
         }
     }

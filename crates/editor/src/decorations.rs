@@ -92,10 +92,14 @@ pub struct Decorations {
 
 impl Decorations {
     pub fn compute(i: &DecoInputs<'_>) -> Self {
-        let mut inline = Vec::new();
-        let mut widgets = Vec::new();
         let doc = &i.state.doc;
         let doc_size = doc.content_size();
+        let sel_empty = i.state.selection.is_empty(doc);
+        let inline_cap = i.find.matches.len()
+            + usize::from(i.sel_pin.is_some() || !sel_empty)
+            + if i.just_my_words { 0 } else { i.reading_targets.len() + i.threads.len() };
+        let mut inline = Vec::with_capacity(inline_cap);
+        let mut widgets = Vec::new();
 
         // Find matches.
         for (idx, m) in i.find.matches.iter().enumerate() {
@@ -112,7 +116,7 @@ impl Decorations {
             if pin.start < pin.end && pin.end.get() <= doc_size {
                 inline.push(InlineDeco { range: pin.clone(), style: InlineStyle::SelPin });
             }
-        } else if !i.state.selection.is_empty(doc) {
+        } else if !sel_empty {
             inline.push(InlineDeco {
                 range: i.state.selection.from(doc)..i.state.selection.to(doc),
                 style: InlineStyle::Selection,
@@ -152,11 +156,13 @@ impl Decorations {
                 },
             });
 
-            let Ok(res) = doc.resolve(Pos::new(r.end.get().saturating_sub(1))) else {
-                continue;
+            let p = r.end.get().saturating_sub(1);
+            let (top_idx, block_start) = doc.top_level_at(Pos::new(p));
+            let block_end = if p > block_start.get() {
+                Pos::new(block_start.get() + doc.child(top_idx).size())
+            } else {
+                r.end
             };
-            let top_idx = res.index(0);
-            let block_end = if res.depth() > 0 { Pos::new(res.after(1)) } else { r.end };
 
             if req.kind == AnchorKind::Reply {
                 widgets.push(Widget {

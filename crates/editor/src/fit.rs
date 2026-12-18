@@ -14,8 +14,8 @@ pub fn replace_step(doc: &Node, from: Pos, to: Pos, slice: &Slice) -> Result<Opt
     if from == to && slice.size() == 0 {
         return Ok(None);
     }
-    let resolve = |p: Pos| doc.resolve(p).map_err(|e| StepError(e.to_string()));
-    let (rf, rt) = (resolve(from)?, resolve(to)?);
+    let rf = doc.resolve(from).map_err(|e| StepError(e.to_string()))?;
+    let rt = if from == to { rf.clone() } else { doc.resolve(to).map_err(|e| StepError(e.to_string()))? };
     if fits_trivially(&rf, &rt, slice) {
         return Ok(Some(Step::replace(from, to, slice.clone())));
     }

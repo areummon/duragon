@@ -258,20 +258,20 @@ impl ChangeWatch {
         let block = caret_top_level(state);
         let enter = block == self.caret_block + 1 && !just_my_words;
 
-        if self.read_target.is_some() || enter {
+        if enter {
             let texts = state.block_texts();
-            let lines: Vec<String> = texts.iter().map(|t| t.trim().to_string()).collect();
+            let lines: Vec<&str> = texts.iter().map(|t| t.trim()).collect();
             let body = if lines.len() > 1 { &lines[1..] } else { &[] };
 
             if let Some(ref target) = self.read_target {
-                if !body.iter().any(|l| l == target) {
+                if !body.contains(&target.as_str()) {
                     self.read_target = None;
                     reactions.push(Reaction::CancelRead);
                 }
             }
 
-            if enter && self.caret_block > 0 {
-                if let Some(line) = lines.get(self.caret_block) {
+            if self.caret_block > 0 {
+                if let Some(&line) = lines.get(self.caret_block) {
                     if is_addressed(line, mind) {
                         let copies = copies_of(body, line);
                         if self.pending(line, copies) {
@@ -279,13 +279,18 @@ impl ChangeWatch {
                             let existing = existing_reply_counts.get(line).copied().unwrap_or(0);
                             if existing < copies {
                                 reactions.push(Reaction::Answer {
-                                    line: line.clone(),
+                                    line: line.to_string(),
                                     nth: line_occurrence(&texts, self.caret_block),
                                 });
                             }
                         }
                     }
                 }
+            }
+        } else if let Some(ref target) = self.read_target {
+            if !any_body_block_trimmed_equals(&state.doc, target) {
+                self.read_target = None;
+                reactions.push(Reaction::CancelRead);
             }
         }
 
@@ -314,46 +319,48 @@ impl ChangeWatch {
     ) -> Vec<Reaction> {
         let texts = state.block_texts();
         let changed = changed_blocks(&self.baseline, &texts);
-        self.baseline = texts.clone();
 
         if just_my_words || changed.is_empty() {
+            self.baseline = texts;
             return Vec::new();
         }
 
-        let lines: Vec<String> = texts.iter().map(|t| t.trim().to_string()).collect();
-        let body = if lines.len() > 1 { &lines[1..] } else { &[] };
-        self.prune(body);
+        let reactions = {
+            let lines: Vec<&str> = texts.iter().map(|t| t.trim()).collect();
+            let body = if lines.len() > 1 { &lines[1..] } else { &[] };
+            self.prune(body);
 
-        let mut reactions = Vec::new();
-        for &i in &changed {
-            let line = &lines[i];
-            if is_addressed(line, mind) {
-                let copies = copies_of(body, line);
-                if self.pending(line, copies) {
-                    self.take(line);
-                    let existing = existing_reply_counts.get(line).copied().unwrap_or(0);
-                    if existing < copies {
-                        reactions.push(Reaction::Answer { line: line.clone(), nth: line_occurrence(&texts, i) });
+            let mut reactions = Vec::new();
+            for &i in &changed {
+                let line = lines[i];
+                if is_addressed(line, mind) {
+                    let copies = copies_of(body, line);
+                    if self.pending(line, copies) {
+                        self.take(line);
+                        let existing = existing_reply_counts.get(line).copied().unwrap_or(0);
+                        if existing < copies {
+                            reactions.push(Reaction::Answer { line: line.to_string(), nth: line_occurrence(&texts, i) });
+                        }
                     }
                 }
             }
-        }
 
-        if !reading {
-            return reactions;
-        }
+            if reading {
+                let candidate = changed.iter().rev().copied().find(|&i| {
+                    let target = lines[i];
+                    let min_len = if is_request(target) { MIN_REQUEST } else { MIN_TARGET };
+                    !is_addressed(target, mind) && target.chars().count() >= min_len && !open_blocks.contains(&i)
+                });
+                if let Some(i) = candidate {
+                    let target = lines[i];
+                    self.read_target = Some(target.to_string());
+                    reactions.push(Reaction::Read { target: target.to_string(), nth: line_occurrence(&texts, i) });
+                }
+            }
+            reactions
+        };
 
-        let candidate = changed.iter().rev().copied().find(|&i| {
-            let target = &lines[i];
-            let min_len = if is_request(target) { MIN_REQUEST } else { MIN_TARGET };
-            !is_addressed(target, mind) && target.chars().count() >= min_len && !open_blocks.contains(&i)
-        });
-        if let Some(i) = candidate {
-            let target = &lines[i];
-            self.read_target = Some(target.clone());
-            reactions.push(Reaction::Read { target: target.clone(), nth: line_occurrence(&texts, i) });
-        }
-
+        self.baseline = texts;
         reactions
     }
 
@@ -365,9 +372,9 @@ impl ChangeWatch {
         *self.answered.entry(line.to_string()).or_insert(0) += 1;
     }
 
-    fn prune(&mut self, body: &[String]) {
+    fn prune(&mut self, body: &[&str]) {
         self.answered.retain(|line, n| {
-            let left = body.iter().filter(|l| l.as_str() == line.as_str()).count();
+            let left = body.iter().filter(|&&l| l == line.as_str()).count();
             if left == 0 {
                 false
             } else {
@@ -380,11 +387,32 @@ impl ChangeWatch {
     }
 }
 
-fn copies_of(body: &[String], line: &str) -> usize {
-    body.iter().filter(|l| l.as_str() == line).count().max(1)
+fn any_body_block_trimmed_equals(doc: &Node, target: &str) -> bool {
+    let children = doc.children();
+    if children.len() <= 1 {
+        return false;
+    }
+    let mut buf = String::new();
+    for child in &children[1..] {
+        buf.clear();
+        let mut first = true;
+        crate::text::append_block_text(child, &mut first, &mut buf);
+        if buf.trim() == target {
+            return true;
+        }
+    }
+    false
+}
+
+fn copies_of(body: &[&str], line: &str) -> usize {
+    body.iter().filter(|&&l| l == line).count().max(1)
 }
 
 fn caret_top_level(state: &EditorState) -> usize {
     let from = state.selection.from(&state.doc);
-    state.doc.resolve(from).map(|r| r.index(0)).unwrap_or(0)
+    if from.get() <= state.doc.content_size() {
+        state.doc.content().find_index(from.get()).0
+    } else {
+        0
+    }
 }

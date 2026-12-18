@@ -59,6 +59,11 @@ struct Loaded {
 impl Models {
     /// Creates the models and starts loading them from the notebook. `Session::ready` turns true when they are in.
     pub fn load(cx: &mut App) -> Self {
+        Self::load_with_settings(cx, None)
+    }
+
+    /// Like [`Self::load`], reusing `preloaded_settings` already read during boot to avoid a duplicate SQLite read.
+    pub fn load_with_settings(cx: &mut App, preloaded_settings: Option<Settings>) -> Self {
         let models = Self {
             session: cx.new(|_| Session::default()),
             library: cx.new(|_| Library::default()),
@@ -90,11 +95,14 @@ impl Models {
         })
         .detach();
 
-        let loading = Services::query(cx, |s| {
+        let loading = Services::query(cx, move |s| {
             let mut notes = s.db.list_notes()?;
             let folders = s.db.list_folders()?;
             let minds = s.db.list_riddlers()?;
-            let settings = s.db.get_settings()?;
+            let settings = match preloaded_settings {
+                Some(settings) => settings,
+                None => s.db.get_settings()?,
+            };
             let initial_note = if let Some(first) = notes.first() {
                 Some(s.db.get_note(&first.id)?)
             } else {

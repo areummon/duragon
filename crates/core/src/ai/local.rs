@@ -199,12 +199,11 @@ async fn window(req: &AiRequest) -> Result<Option<usize>, AiError> {
     Ok(listed.or((req.provider.kind == ProviderKind::Ollama).then_some(OLLAMA_WINDOW)))
 }
 
-/// The payload tokens a call has room for, at most `budget`.
-pub(super) async fn payload_budget(req: &AiRequest, budget: usize) -> Result<usize, AiError> {
+pub(super) async fn payload_budget_and_window(req: &AiRequest, budget: usize) -> Result<(usize, Option<usize>), AiError> {
     if !req.provider.kind.is_local_server() {
-        return Ok(budget);
+        return Ok((budget, None));
     }
-    let Some(window) = window(req).await? else { return Ok(budget) };
+    let Some(window) = window(req).await? else { return Ok((budget, None)) };
     let instructions = tokens(&req.system_prompt) + tokens(&json_instruction(&req.schema));
     let room = window.saturating_sub(instructions + ANSWER.min(window / 4));
     // Other languages take more tokens than `tokens` counts.
@@ -215,13 +214,20 @@ pub(super) async fn payload_budget(req: &AiRequest, budget: usize) -> Result<usi
             req.provider.name, req.model
         ));
     }
-    Ok(room.min(budget))
+    Ok((room.min(budget), Some(window)))
 }
 
 pub async fn run_local(req: &AiRequest) -> Result<Value, AiError> {
+    run_local_with_window(req, None).await
+}
+
+pub(super) async fn run_local_with_window(req: &AiRequest, known_window: Option<usize>) -> Result<Value, AiError> {
     let api = Api::of(&req.provider)?;
     let window = match &api {
-        Api::Ollama(_) => window(req).await?.unwrap_or(OLLAMA_WINDOW),
+        Api::Ollama(_) => match known_window {
+            Some(w) => w,
+            None => window(req).await?.unwrap_or(OLLAMA_WINDOW),
+        },
         Api::OpenAi(_) => 0,
     };
     let mut asks = Asks {

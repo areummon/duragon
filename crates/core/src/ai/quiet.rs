@@ -4,7 +4,7 @@ use std::path::Path;
 use tokio::process::Command;
 
 use crate::host::{plan, EnvChange, Launch, Sandbox};
-use crate::model::{default_providers, ProviderKind, SearchEngine};
+use crate::model::{default_providers_ref, ProviderKind, SearchEngine};
 use crate::process::{effective_path, no_window, resolve_windows_program, unwrap_npm_cmd};
 
 pub(super) const AGY_OFF: &str = "--disable-telemetry";
@@ -60,6 +60,12 @@ fn quiet(kind: ProviderKind) -> Vec<EnvChange> {
         // Whose agent it is isn't known, so neither is which key it needs.
         _ => return env,
     };
-    env.extend(default_providers().into_iter().filter_map(|p| p.env_var).filter(|v| v != own).map(EnvChange::Remove));
+    env.extend(
+        default_providers_ref()
+            .iter()
+            .filter_map(|p| p.env_var.as_deref())
+            .filter(|&v| v != own)
+            .map(|v| EnvChange::Remove(v.into())),
+    );
     env
 }
