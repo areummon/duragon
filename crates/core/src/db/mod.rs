@@ -100,7 +100,8 @@ CREATE INDEX IF NOT EXISTS idx_messages_chat ON messages(note_id, created_at) WH
 CREATE INDEX IF NOT EXISTS idx_messages_note_threads ON messages(note_id, created_at) WHERE thread_id IS NOT NULL;
 CREATE INDEX IF NOT EXISTS idx_messages_thread_order ON messages(thread_id, created_at);
 CREATE INDEX IF NOT EXISTS idx_threads_note_created ON threads(note_id, created_at);
-DROP INDEX IF EXISTS threads_note;"#];
+DROP INDEX IF EXISTS threads_note;"#,
+r#"ALTER TABLE threads ADD COLUMN context TEXT NOT NULL DEFAULT '';"#];
 
 const NOTE_LINKS_MIGRATION_INDEX: usize = 9;
 

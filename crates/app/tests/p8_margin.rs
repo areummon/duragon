@@ -448,6 +448,7 @@ fn margin_threads_stay_locked_to_anchors_while_scrolling_tall_code_note() {
             id: "inline-reply-between-code".into(),
             note_id: note_id.clone(),
             quote: reply_quote.into(),
+            context: String::new(),
             kind: ThreadKind::Reply,
             status: ThreadStatus::Open,
             pinned: false,

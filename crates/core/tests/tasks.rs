@@ -49,6 +49,8 @@ async fn read_creates_a_thread_for_an_exact_quote() {
     assert_eq!(fx.cap.kinds(), vec!["thinking", "thread"], "{:?}", fx.cap.all());
     let CoreEvent::Thread(th) = &fx.cap.all()[1] else { panic!("expected Thread") };
     assert_eq!(th.quote, "the mitochondria");
+    assert_eq!(th.context, TARGET);
+    assert_eq!(fx.ai.db.get_thread(&th.id).unwrap().context, TARGET);
     assert_eq!(th.kind, ThreadKind::Question);
     assert_eq!(th.messages[0].drawing, DrawingState::None);
     let threads = fx.ai.db.list_threads(&fx.note).unwrap();

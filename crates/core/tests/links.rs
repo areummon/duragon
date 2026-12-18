@@ -150,7 +150,7 @@ fn note_links_sync_on_update_restore_and_backfill_on_migration() {
     // Simulate an older DB before migration 10: drop note_links and rewind user_version to 9.
     drop(db);
     let old = rusqlite::Connection::open(&path).unwrap();
-    old.execute_batch("DROP TABLE note_links").unwrap();
+    old.execute_batch("DROP TABLE note_links; ALTER TABLE threads DROP COLUMN context").unwrap();
     old.pragma_update(None, "user_version", 9).unwrap();
     drop(old);
 

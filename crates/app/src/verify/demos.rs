@@ -183,6 +183,7 @@ fn thread(note_id: &str, id: &str, kind: ThreadKind, quote: &str, body: &str, sv
         note_id: note_id.into(),
         kind,
         quote: quote.into(),
+        context: String::new(),
         status: ThreadStatus::Open,
         pinned: false,
         created_at: at,

@@ -270,6 +270,7 @@ fn seed_editor_with_history(blocks: usize, history_events: usize) -> (EditorStat
             thread: Arc::from(format!("t-{k}")),
             kind: AnchorKind::Question,
             quote: Arc::from(quote),
+            context: Arc::from(""),
             status: duragon_editor::anchors::AnchorStatus::Open,
         });
     }
@@ -279,6 +280,7 @@ fn seed_editor_with_history(blocks: usize, history_events: usize) -> (EditorStat
             thread: Arc::from(format!("t-lost-{k}")),
             kind: AnchorKind::Question,
             quote: Arc::from(format!("A removed sentence number {k} that no longer exists in the note.")),
+            context: Arc::from(""),
             status: duragon_editor::anchors::AnchorStatus::Open,
         });
     }

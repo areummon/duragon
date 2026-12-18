@@ -263,7 +263,7 @@ fn a_stored_sonnet_drawing_model_moves_to_opus_once() {
     drop(db);
     // As if the database predates the move to Opus.
     let old = rusqlite::Connection::open(&path).unwrap();
-    old.execute_batch("ALTER TABLE folders DROP COLUMN parent_id; ALTER TABLE messages DROP COLUMN symbols; ALTER TABLE messages DROP COLUMN trimmed").unwrap();
+    old.execute_batch("ALTER TABLE folders DROP COLUMN parent_id; ALTER TABLE messages DROP COLUMN symbols; ALTER TABLE messages DROP COLUMN trimmed; ALTER TABLE threads DROP COLUMN context").unwrap();
     old.pragma_update(None, "user_version", 2).unwrap();
     drop(old);
 
@@ -297,7 +297,7 @@ fn an_older_database_gains_message_symbols() {
     let before = db.add_message(&note, None, Author::Riddled, "old", DrawingState::None).unwrap();
     drop(db);
     let old = rusqlite::Connection::open(&path).unwrap();
-    old.execute_batch("ALTER TABLE messages DROP COLUMN symbols; ALTER TABLE messages DROP COLUMN trimmed").unwrap();
+    old.execute_batch("ALTER TABLE messages DROP COLUMN symbols; ALTER TABLE messages DROP COLUMN trimmed; ALTER TABLE threads DROP COLUMN context").unwrap();
     old.pragma_update(None, "user_version", 4).unwrap();
     drop(old);
 
@@ -321,7 +321,7 @@ fn an_older_database_gains_message_trimmed_off() {
     let before = db.add_message(&note, None, Author::Riddled, "old", DrawingState::None).unwrap();
     drop(db);
     let old = rusqlite::Connection::open(&path).unwrap();
-    old.execute_batch("ALTER TABLE messages DROP COLUMN trimmed").unwrap();
+    old.execute_batch("ALTER TABLE messages DROP COLUMN trimmed; ALTER TABLE threads DROP COLUMN context").unwrap();
     old.pragma_update(None, "user_version", 5).unwrap();
     drop(old);
 
@@ -364,7 +364,7 @@ fn an_older_database_gains_chat_summaries() {
         db.list_notes().unwrap()[0].id.clone()
     };
     let old = rusqlite::Connection::open(&path).unwrap();
-    old.execute_batch("DROP TABLE chat_summaries").unwrap();
+    old.execute_batch("DROP TABLE chat_summaries; ALTER TABLE threads DROP COLUMN context").unwrap();
     old.pragma_update(None, "user_version", 6).unwrap();
     drop(old);
 
@@ -432,4 +432,21 @@ fn local_whisper_config_round_trips() {
     };
     db.save_local_whisper(&cfg).unwrap();
     assert_eq!(db.get_local_whisper().unwrap(), cfg);
+}
+
+#[test]
+fn thread_context_round_trips_and_defaults_to_empty() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("d.db");
+    let db = Db::open(&path).unwrap();
+    let n = db.create_note(Some("Cells")).unwrap();
+    let with = db.create_thread_with_context(&n.meta.id, ThreadKind::Question, "monad", "A monad wraps values").unwrap();
+    let without = db.create_thread(&n.meta.id, ThreadKind::Question, "monad").unwrap();
+    assert_eq!(without.context, "");
+    drop(db);
+    let db = Db::open(&path).unwrap();
+    assert_eq!(db.get_thread(&with.id).unwrap().context, "A monad wraps values");
+    assert_eq!(db.get_thread(&without.id).unwrap().context, "");
+    let listed = db.list_threads(&n.meta.id).unwrap();
+    assert_eq!(listed.iter().find(|t| t.id == with.id).unwrap().context, "A monad wraps values");
 }

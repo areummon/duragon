@@ -276,6 +276,7 @@ fn sketch_in_inline_answer_shows_expand_icon_on_hover_and_opens_drawing_dialog_o
         id: "inline-sketch-thread".into(),
         note_id: note_id.clone(),
         quote: quote.into(),
+        context: String::new(),
         status: ThreadStatus::Open,
         kind: ThreadKind::Reply,
         created_at: 1000,
