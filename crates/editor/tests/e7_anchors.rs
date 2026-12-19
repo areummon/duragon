@@ -313,3 +313,41 @@ fn decorations_compute_inline_answer_marks_and_just_my_words() {
     assert!(decos_hidden.widgets.is_empty());
     assert!(!decos_hidden.inline.iter().any(|d| matches!(d.style, InlineStyle::Anchor { .. })));
 }
+
+fn doc_with_image(alt: &str) -> duragon_editor::Node {
+    parse_doc(
+        &json!({"type": "doc", "content": [
+            {"type": "title", "content": [{"type": "text", "text": "T"}]},
+            {"type": "paragraph", "content": [{"type": "text", "text": "Some words that were typed here."}]},
+            {"type": "image", "attrs": {"alt": alt, "ext": "png", "height": 4, "id": "abc", "width": 4}},
+            {"type": "paragraph"}]}),
+        "T",
+    )
+    .unwrap()
+}
+
+#[test]
+fn a_quote_never_anchors_inside_an_image_placeholder() {
+    let doc = doc_with_image("a sunset over the sea");
+    for quote in ["[image: a sunset over the sea]", "a sunset over the sea", "[image"] {
+        assert_eq!(find_quote(&doc, quote), None, "{quote}");
+    }
+    // Real text next to the image still anchors.
+    assert!(find_quote(&doc, "words that were typed").is_some());
+}
+
+#[test]
+fn inserting_an_image_does_not_make_the_mind_read_along_with_its_placeholder() {
+    let mut state = EditorState::new(parse_doc(
+        &json!({"type": "doc", "content": [
+            {"type": "title", "content": [{"type": "text", "text": "T"}]},
+            {"type": "paragraph", "content": [{"type": "text", "text": "Some words that were typed here."}]},
+            {"type": "paragraph"}]}),
+        "T",
+    ).unwrap());
+    let mind = MindNames::default();
+    let mut watch = ChangeWatch::new(&state);
+    state = EditorState::new(doc_with_image("a long caption that would pass the reading length threshold"));
+    let reactions = watch.settle(&state, &mind, true, false, &[], &HashMap::new());
+    assert_eq!(reactions, Vec::<Reaction>::new());
+}

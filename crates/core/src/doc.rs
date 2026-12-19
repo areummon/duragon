@@ -383,3 +383,22 @@ pub fn linked_note_ids_from_json(doc_json: &str) -> Result<Vec<String>, serde_js
     de.end()?;
     Ok(out)
 }
+
+#[cfg(test)]
+mod image_tests {
+    use super::*;
+
+    #[test]
+    fn an_image_reads_as_a_placeholder_block() {
+        let d = doc(vec![
+            title("T"),
+            json!({"type": "image", "attrs": {"id": "a", "ext": "png", "alt": "a cat", "width": 1, "height": 1}}),
+            json!({"type": "image", "attrs": {"id": "b", "ext": "png", "alt": "", "width": 1, "height": 1}}),
+            paragraph("after"),
+        ]);
+        assert_eq!(plain_text(&d), "T\n[image: a cat]\n[image]\nafter");
+        let b = blocks(&d);
+        assert_eq!(b.iter().map(|b| b.text.as_str()).collect::<Vec<_>>(), ["T", "[image: a cat]", "[image]", "after"]);
+        assert!(b.iter().all(|b| !b.heading || b.text == "T"));
+    }
+}

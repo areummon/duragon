@@ -3,8 +3,9 @@ use std::collections::HashMap;
 
 use crate::node::Node;
 use crate::pos::Pos;
+use crate::schema::NodeType;
 use crate::state::EditorState;
-use crate::text::{block_start, block_texts, occurrence};
+use crate::text::{block_start, occurrence};
 
 /// Debounce delay before reading along fires.
 pub const PACE_REGULAR_MS: u64 = 900;
@@ -141,6 +142,18 @@ pub fn is_request(line: &str) -> bool {
     false
 }
 
+/// `block_texts` with every image block blanked. An image reads as `[image: alt]` for AI consumers, but it is not
+/// words the writer typed: the mind must neither read along with it nor treat it as a line addressed to it.
+fn watch_texts(doc: &Node) -> Vec<String> {
+    let mut texts = crate::text::block_texts(doc);
+    for (t, b) in texts.iter_mut().zip(doc.children()) {
+        if matches!(b.ty(), NodeType::Image { .. }) {
+            t.clear();
+        }
+    }
+    texts
+}
+
 /// Which blocks of `after` (by index, never the title at 0, never blank) hold text that is new since `before`.
 pub fn changed_blocks(before: &[String], after: &[String]) -> Vec<usize> {
     let mut start = 0usize;
@@ -190,7 +203,7 @@ pub fn selection_occurrence(doc: &Node, from: Pos, text: &str) -> usize {
     if trimmed.is_empty() {
         return 0;
     }
-    let texts = block_texts(doc);
+    let texts = watch_texts(doc);
     let Ok(resolved) = doc.resolve(from) else {
         return 0;
     };
@@ -224,7 +237,7 @@ pub struct ChangeWatch {
 
 impl ChangeWatch {
     pub fn new(state: &EditorState) -> Self {
-        let baseline = state.block_texts();
+        let baseline = watch_texts(&state.doc);
         let caret_block = caret_top_level(state);
         Self { baseline, answered: HashMap::new(), read_target: None, caret_block }
     }
@@ -239,7 +252,7 @@ impl ChangeWatch {
 
     /// Updates baseline & caret block after a quiet (non-typing) edit such as inserting the line after an answer.
     pub fn sync_baseline(&mut self, state: &EditorState) {
-        self.baseline = state.block_texts();
+        self.baseline = watch_texts(&state.doc);
         self.caret_block = caret_top_level(state);
     }
 
@@ -259,7 +272,7 @@ impl ChangeWatch {
         let enter = block == self.caret_block + 1 && !just_my_words;
 
         if enter {
-            let texts = state.block_texts();
+            let texts = watch_texts(&state.doc);
             let lines: Vec<&str> = texts.iter().map(|t| t.trim()).collect();
             let body = if lines.len() > 1 { &lines[1..] } else { &[] };
 
@@ -317,7 +330,7 @@ impl ChangeWatch {
         open_blocks: &[usize],
         existing_reply_counts: &HashMap<String, usize>,
     ) -> Vec<Reaction> {
-        let texts = state.block_texts();
+        let texts = watch_texts(&state.doc);
         let changed = changed_blocks(&self.baseline, &texts);
 
         if just_my_words || changed.is_empty() {
