@@ -44,6 +44,7 @@ pub fn margin_bottom(c: &Container) -> f32 {
         Container::Text { role: TextRole::Title, .. } => 36.0,
         Container::Text { role: TextRole::Heading(_), .. } => LINE,
         Container::Rule => LINE * 1.5,
+        Container::Image { .. } => LINE,
         Container::Code { .. } | Container::Quote(_) | Container::List { .. } => LINE,
         _ => 0.0,
     }
@@ -86,6 +87,7 @@ pub fn estimate(block: &Node, width: f32, size: f32) -> f32 {
             lines as f32 * (size * 0.95) * LINE_HEIGHT + 31.0
         }
         NodeType::HorizontalRule => 24.0,
+        NodeType::Image { w, h, .. } => super::images::display_size(*w, *h, width).1,
         NodeType::Blockquote => block.children().iter().map(|c| estimate(c, (width - 48.0).max(1.0), size) + 12.0).sum::<f32>().max(line),
         NodeType::BulletList | NodeType::OrderedList { .. } => {
             block.children().iter().map(|i| i.children().iter().map(|c| estimate(c, width - size * 1.5, size)).sum::<f32>() + ITEM_GAP).sum::<f32>().max(line)
@@ -184,6 +186,9 @@ mod tests {
         assert_eq!(gap(&para(), &heading(3), Ctx::Top), LINE);
         assert_eq!(gap(&para(), &Container::Rule, Ctx::Top), LINE * 1.5);
         assert_eq!(gap(&Container::Rule, &para(), Ctx::Top), LINE * 1.5);
+        let pic = Container::Image { id: "a".into(), ext: "png".into(), alt: "".into(), w: 10, h: 10, rel_pos: 0 };
+        assert_eq!(gap(&para(), &pic, Ctx::Top), LINE);
+        assert_eq!(gap(&pic, &para(), Ctx::Top), LINE);
         assert_eq!(gap(&para(), &para(), Ctx::Quote), 12.0);
         assert_eq!(gap(&para(), &para(), Ctx::Item), 0.0);
     }

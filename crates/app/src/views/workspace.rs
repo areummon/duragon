@@ -287,6 +287,7 @@ impl Render for Workspace {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.render_count += 1;
         crate::editor::math::release_evicted_images(window);
+        crate::editor::images::release_evicted_images(window);
         crate::views::drawing::release_evicted_images(window);
         if crate::theme::paint_switch(window, cx) {
             start_theme_cross_fade(window, cx);

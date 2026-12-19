@@ -415,4 +415,13 @@ mod tests {
         assert_eq!(untitled.len(), 1);
         assert_eq!(untitled[0].id, "c");
     }
+
+    #[test]
+    fn the_image_item_is_listed_last_and_is_left_to_the_app() {
+        assert_eq!(SLASH_ITEMS.last().map(|i| i.id), Some(SlashItemId::Image));
+        assert_eq!(filter_slash_items("imag").iter().map(|i| i.label).collect::<Vec<_>>(), ["Image"]);
+        let state = state_with_para("/ima");
+        let range = Pos::new(8)..Pos::new(12);
+        assert!(apply_slash_item(&state, range, SlashItemId::Image, 1).is_none(), "the model alone cannot make an image");
+    }
 }

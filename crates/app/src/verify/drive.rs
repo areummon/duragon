@@ -56,7 +56,8 @@ pub fn execute(cmd: &DriveCommand, window: &mut Window, cx: &mut App) -> Value {
 }
 
 /// Actions that reach a screen directly: `open_note {id}` switches the open note in `Session`,
-/// `scroll_note {y}` and `scroll_code {index, x}` scroll the active `NoteEditor`.
+/// `scroll_note {y}` and `scroll_code {index, x}` scroll the active `NoteEditor`, and `insert_image_file {path}` stores
+/// the file as an attachment and inserts it at the caret.
 fn action(name: &str, data: Option<&Value>, cx: &mut App) -> Value {
     match name {
         "open_note" => match data.and_then(|d| d["id"].as_str()) {
@@ -87,6 +88,16 @@ fn action(name: &str, data: Option<&Value>, cx: &mut App) -> Value {
                 None => json!({ "error": "no note is open" }),
             }
         }
+        "insert_image_file" => match data.and_then(|d| d["path"].as_str()) {
+            Some(path) => match cx.try_global::<crate::editor::open::ActiveNote>().and_then(|a| a.0.clone()) {
+                Some((_, view)) => {
+                    view.update(cx, |v, cx| v.insert_image_file(path.into(), cx));
+                    json!({ "inserting": path })
+                }
+                None => json!({ "error": "no note is open" }),
+            },
+            None => json!({ "error": "insert_image_file needs {\"path\": \"...\"}" }),
+        },
         other => json!({ "error": format!("unknown action {other:?}") }),
     }
 }

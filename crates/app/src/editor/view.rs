@@ -22,6 +22,7 @@ use gpui_kit::base::text::editor_host::{FlowPosition, RenderContext};
 use gpui_kit::base::text::TextViewStyle;
 use gpui_kit::base::{Scrollbar, ScrollbarMode};
 use gpui_kit::*;
+use gpui_kit::PathPromptOptions;
 
 use super::bindings;
 use super::caret::{CaretOverlay, PlaceholderEntry, PlaceholderOverlay, PlaceholderPaint};
@@ -1247,6 +1248,16 @@ impl NoteEditor {
         let Some(m) = self.inline_menu.active.take() else { return };
         self.inline_menu.index = 0;
         let now = self.now_ms();
+        if matches!(choice, super::menus::MenuChoice::Slash(duragon_editor::menus::SlashItemId::Image)) {
+            // The model cannot make an image on its own: drop the `/query` now, then ask for a file.
+            let mut tr = self.state.tr(duragon_editor::Origin::Command, now);
+            if tr.delete(m.range.start, m.range.end).is_ok() {
+                tr.set_selection(Selection::cursor(m.range.start));
+                self.dispatch(tr, cx);
+            }
+            self.pick_image(cx);
+            return;
+        }
         let tx = match choice {
             super::menus::MenuChoice::Slash(id) => apply_slash_item(&self.state, m.range, id, now),
             super::menus::MenuChoice::NoteLink { id, title } => apply_note_link(&self.state, m.range, &id, &title, now),
@@ -1255,6 +1266,55 @@ impl NoteEditor {
             self.dispatch(tx, cx);
         } else {
             cx.notify();
+        }
+    }
+
+    /// Asks for an image file, then inserts it at the caret.
+    fn pick_image(&mut self, cx: &mut Context<Self>) {
+        let receiver = cx.prompt_for_paths(PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: false,
+            prompt: Some("Insert image".into()),
+        });
+        cx.spawn(async move |this, cx| {
+            if let Ok(Ok(Some(mut paths))) = receiver.await {
+                if let Some(path) = paths.pop() {
+                    this.update(cx, |this, cx| this.insert_image_file(path, cx)).ok();
+                }
+            }
+        })
+        .detach();
+    }
+
+    /// Stores the file as an attachment off the main thread, then inserts an image block (alt text: the file's name
+    /// without its extension) at the caret. A file that is not a supported image shows a toast and changes nothing.
+    pub fn insert_image_file(&mut self, path: std::path::PathBuf, cx: &mut Context<Self>) {
+        let Some(root) = cx.try_global::<crate::services::Services>().map(|s| s.dirs.root().to_path_buf()) else { return };
+        let alt: String = path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+        let stored = cx.background_spawn(async move {
+            let bytes = std::fs::read(&path).map_err(|e| anyhow::anyhow!("could not read that file: {e}"))?;
+            duragon_core::attachments::store(&root, &bytes)
+        });
+        cx.spawn(async move |this, cx| {
+            let outcome = stored.await;
+            this.update(cx, |this, cx| match outcome {
+                Ok(r) => this.place_image(&r, &alt, cx),
+                Err(e) => {
+                    let msg = e.to_string();
+                    Models::get(cx).toasts.clone().update(cx, |t, cx| t.show(msg, None, cx));
+                }
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// Inserts an already stored image after the caret's block.
+    pub fn place_image(&mut self, r: &duragon_core::attachments::ImageRef, alt: &str, cx: &mut Context<Self>) {
+        let ty = NodeType::Image { id: r.id.as_str().into(), ext: r.ext.into(), alt: alt.into(), w: r.w, h: r.h };
+        if let Some(tr) = commands::insert_image(&self.state, ty, self.now_ms()).tr {
+            self.dispatch(tr, cx);
         }
     }
 
@@ -1449,6 +1509,7 @@ fn container_of(b: &Node) -> Container {
         NodeType::Paragraph => Container::Text { leaf: 0, role: TextRole::Paragraph },
         NodeType::CodeBlock { language } => Container::Code { leaf: 0, language: language.clone(), rel_pos: 0 },
         NodeType::HorizontalRule => Container::Rule,
+        NodeType::Image { id, ext, alt, w, h } => Container::Image { id: id.clone(), ext: ext.clone(), alt: alt.clone(), w: *w, h: *h, rel_pos: 0 },
         NodeType::Blockquote => Container::Quote(Vec::new()),
         NodeType::BulletList | NodeType::OrderedList { .. } => Container::List { start: None, items: Vec::new() },
         _ => Container::Unknown,
@@ -1498,6 +1559,8 @@ fn active_mind_name(cx: &App) -> String {
 struct Draw<'a, 'b> {
     leaves: &'a [Leaf],
     origin: Pos,
+    /// Where a node selection (a selected image) sits.
+    node_sel: Option<Pos>,
     rc: &'a RenderContext,
     code_scrolls: &'a mut HashMap<u64, ScrollHandle>,
     code_tools: &'a super::code_tools::CodeToolsState,
@@ -1764,6 +1827,71 @@ impl Draw<'_, '_> {
                             ),
                     )
                     .child(tools_el)
+                    .into_any_element()
+            }
+            Container::Image { id, alt, w, h, rel_pos, ext } => {
+                let pos = Pos::new(self.origin.get() + *rel_pos);
+                let selected = self.node_sel == Some(pos);
+                let (dw, dh) = if *w == 0 || *h == 0 { (320.0, 240.0) } else { (*w as f32, *h as f32) };
+                let pic = match super::images::lookup(id) {
+                    Some(p) => p,
+                    None => {
+                        if super::images::begin(id) {
+                            let path = self
+                                .cx
+                                .try_global::<crate::services::Services>()
+                                .map(|s| duragon_core::attachments::path(s.dirs.root(), id, ext));
+                            match path {
+                                Some(path) => {
+                                    let id = id.clone();
+                                    self.cx
+                                        .spawn(async move |this, cx| {
+                                            let loaded = cx.background_executor().spawn(async move { super::images::load(&path) }).await;
+                                            super::images::finish(&id, loaded);
+                                            this.update(cx, |_, cx| cx.notify()).ok();
+                                        })
+                                        .detach();
+                                }
+                                None => super::images::finish(id, None),
+                            }
+                        }
+                        super::images::Pic::Loading
+                    }
+                };
+                let body = match pic {
+                    super::images::Pic::Ready(im) => img(ImageSource::Render(im)).size_full().into_any_element(),
+                    super::images::Pic::Loading => div().size_full().bg(t.c.code).into_any_element(),
+                    super::images::Pic::Missing => div()
+                        .size_full()
+                        .bg(t.c.code)
+                        .flex()
+                        .flex_col()
+                        .items_center()
+                        .justify_center()
+                        .gap(px(2.))
+                        .font_family(t.font.serif)
+                        .text_size(px(size * 0.85))
+                        .text_color(t.c.faint)
+                        .child("Image missing")
+                        .child(div().text_size(px(size * 0.7)).child(alt.to_string()))
+                        .into_any_element(),
+                };
+                let mut frame = div().relative().w(px(dw)).max_w_full().aspect_ratio(dw / dh).rounded(px(4.)).overflow_hidden().child(body);
+                if selected {
+                    frame = frame.child(
+                        div().absolute().top_0().left_0().right_0().bottom_0().rounded(px(4.)).border(px(2.)).border_color(t.c.riddle_line),
+                    );
+                }
+                div()
+                    .id(("image-block", u64::from(pos.get())))
+                    .w_full()
+                    .flex()
+                    .on_mouse_down(MouseButton::Left, self.cx.listener(move |this, _, window, cx| {
+                        cx.stop_propagation();
+                        window.focus(&this.focus, cx);
+                        this.set_selection(Selection::Node { pos }, false, cx);
+                    }))
+                    .child(frame)
                     .into_any_element()
             }
             Container::Rule => div()
@@ -2046,6 +2174,7 @@ impl Render for NoteEditor {
             let mut d = Draw {
                 leaves: &p.leaves,
                 origin: origins[k],
+                node_sel: match sel { Selection::Node { pos } => Some(pos), _ => None },
                 rc: &rc,
                 code_scrolls: &mut self.code_scrolls,
                 code_tools: &self.code_tools,

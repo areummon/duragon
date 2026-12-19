@@ -111,6 +111,7 @@ define_icons![
     (Heading3, "heading-3", W15),
     (Heading4, "heading-4", W15),
     (History, "history", W15),
+    (Image, "image", W15),
     (Italic, "italic", W15),
     (KeyRound, "key-round", W15),
     (Keyboard, "keyboard", W16),

@@ -48,6 +48,8 @@ pub enum Container {
     Quote(Vec<Container>),
     List { start: Option<u32>, items: Vec<Vec<Container>> },
     Rule,
+    /// A picture. `rel_pos` is the block's offset from the top-level block's start, so a click can select it.
+    Image { id: Arc<str>, ext: Arc<str>, alt: Arc<str>, w: u32, h: u32, rel_pos: u32 },
     /// A stored node the schema does not know. It keeps its place and draws nothing.
     Unknown,
 }
@@ -704,6 +706,7 @@ impl Projector<'_> {
             NodeType::Title | NodeType::Paragraph | NodeType::Heading(_) => self.textblock(node, rel, base, ink),
             NodeType::CodeBlock { language } => self.code(node, rel, language.clone()),
             NodeType::HorizontalRule => Container::Rule,
+            NodeType::Image { id, ext, alt, w, h } => Container::Image { id: id.clone(), ext: ext.clone(), alt: alt.clone(), w: *w, h: *h, rel_pos: rel },
             NodeType::Blockquote => Container::Quote(self.children(node, rel, t.c.graphite.into(), t.c.graphite)),
             NodeType::BulletList => Container::List { start: None, items: self.items(node, rel, base, ink) },
             NodeType::OrderedList { start, .. } => Container::List { start: Some(*start), items: self.items(node, rel, base, ink) },
