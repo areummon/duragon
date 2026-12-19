@@ -278,8 +278,7 @@ fn last_result(stdout: &str) -> Option<Value> {
     stdout
         .lines()
         .filter_map(|l| serde_json::from_str::<Value>(l.trim()).ok())
-        .filter(|v| v.get("type").and_then(Value::as_str) == Some("result"))
-        .last()
+        .rfind(|v| v.get("type").and_then(Value::as_str) == Some("result"))
 }
 
 fn tail(s: &str, n: usize) -> String {
