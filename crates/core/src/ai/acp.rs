@@ -12,6 +12,7 @@ use super::notes_mcp::{McpLaunch, ACP_NOTES_TOOL_NAMES, ACP_WEB_TOOL_NAMES};
 use super::quiet::{cli_command, AGY_OFF};
 use super::runner::{AiError, AiRequest};
 use super::schema_util::{extract_json, json_instruction};
+use super::vision::{self, PreparedImage};
 use crate::model::{ProviderKind, ThinkingLevel};
 use crate::private::{self, WorkDir};
 
@@ -114,7 +115,10 @@ pub async fn run_acp(req: &AiRequest) -> Result<Value, AiError> {
         }),
     )
     .await?;
-    let _init = wait_for_response(&mut reader, &mut stdin, init_id, grants, None).await?;
+    let init = wait_for_response(&mut reader, &mut stdin, init_id, grants, None).await?;
+    // The agent says whether it takes pictures; one that does not say is sent text alone.
+    let takes_images = init.pointer("/agentCapabilities/promptCapabilities/image").and_then(Value::as_bool) == Some(true);
+    let images: &[PreparedImage] = if takes_images { &req.images } else { &[] };
 
     // 2. session/new
     let web_env = req.web.custom().and_then(|c| McpLaunch::web_env_for_engine(c.engine()));
@@ -198,12 +202,8 @@ pub async fn run_acp(req: &AiRequest) -> Result<Value, AiError> {
     }
 
     // 4. session/prompt
-    let full_prompt = format!(
-        "{}{}\n\n---\n\n{}",
-        req.system_prompt,
-        json_instruction(&req.schema),
-        req.payload
-    );
+    let payload = if images.is_empty() { req.payload.clone() } else { vision::text_with_intro(&req.payload, images) };
+    let full_prompt = format!("{}{}\n\n---\n\n{payload}", req.system_prompt, json_instruction(&req.schema));
     let prompt_id = next_id;
     send_rpc(
         &mut stdin,
@@ -213,7 +213,7 @@ pub async fn run_acp(req: &AiRequest) -> Result<Value, AiError> {
             "method": "session/prompt",
             "params": {
                 "sessionId": session_id,
-                "prompt": [{ "type": "text", "text": full_prompt }]
+                "prompt": vision::acp_prompt(&full_prompt, images)
             }
         }),
     )
