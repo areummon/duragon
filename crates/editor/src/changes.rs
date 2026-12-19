@@ -3,7 +3,6 @@ use std::collections::HashMap;
 
 use crate::node::Node;
 use crate::pos::Pos;
-use crate::schema::NodeType;
 use crate::state::EditorState;
 use crate::text::{block_start, occurrence};
 
@@ -142,16 +141,10 @@ pub fn is_request(line: &str) -> bool {
     false
 }
 
-/// `block_texts` with every image block blanked. An image reads as `[image: alt]` for AI consumers, but it is not
-/// words the writer typed: the mind must neither read along with it nor treat it as a line addressed to it.
+/// `block_texts` without image placeholders, at any depth. An image reads as `[image: alt]` for AI consumers, but it
+/// is not words the writer typed: the mind must neither read along with it nor treat a line as addressed to it.
 fn watch_texts(doc: &Node) -> Vec<String> {
-    let mut texts = crate::text::block_texts(doc);
-    for (t, b) in texts.iter_mut().zip(doc.children()) {
-        if matches!(b.ty(), NodeType::Image { .. }) {
-            t.clear();
-        }
-    }
-    texts
+    crate::text::typed_block_texts(doc)
 }
 
 /// Which blocks of `after` (by index, never the title at 0, never blank) hold text that is new since `before`.
@@ -409,7 +402,7 @@ fn any_body_block_trimmed_equals(doc: &Node, target: &str) -> bool {
     for child in &children[1..] {
         buf.clear();
         let mut first = true;
-        crate::text::append_block_text(child, &mut first, &mut buf);
+        crate::text::append_block_text(child, &mut first, &mut buf, false);
         if buf.trim() == target {
             return true;
         }

@@ -351,3 +351,43 @@ fn inserting_an_image_does_not_make_the_mind_read_along_with_its_placeholder() {
     let reactions = watch.settle(&state, &mind, true, false, &[], &HashMap::new());
     assert_eq!(reactions, Vec::<Reaction>::new());
 }
+
+fn nested_doc(container: &str, with_image: bool, text: &str) -> duragon_editor::Node {
+    let mut inner = vec![json!({"type": "paragraph", "content": [{"type": "text", "text": text}]})];
+    if with_image {
+        inner.push(json!({"type": "image", "attrs": {"alt": "a long caption that would pass the reading length threshold", "ext": "png", "height": 4, "id": "abc", "width": 4}}));
+    }
+    let wrapped = match container {
+        "list" => json!({"type": "bulletList", "content": [{"type": "listItem", "content": inner}]}),
+        _ => json!({"type": "blockquote", "content": inner}),
+    };
+    parse_doc(
+        &json!({"type": "doc", "content": [{"type": "title", "content": [{"type": "text", "text": "T"}]}, wrapped, {"type": "paragraph"}]}),
+        "T",
+    )
+    .unwrap()
+}
+
+#[test]
+fn an_image_inside_a_list_item_or_quote_is_not_read_along_with() {
+    for container in ["list", "quote"] {
+        let text = "Some words that were typed here.";
+        let mut watch = ChangeWatch::new(&EditorState::new(nested_doc(container, false, text)));
+        let state = EditorState::new(nested_doc(container, true, text));
+        let reactions = watch.settle(&state, &MindNames::default(), true, false, &[], &HashMap::new());
+        assert_eq!(reactions, Vec::<Reaction>::new(), "{container}");
+    }
+}
+
+#[test]
+fn an_addressed_list_item_with_an_image_is_answered_once_under_its_own_words() {
+    let line = "@Duragon what is a monad?";
+    let mut watch = ChangeWatch::new(&EditorState::new(nested_doc("list", false, "")));
+    let state = EditorState::new(nested_doc("list", true, line));
+    let reactions = watch.settle(&state, &MindNames::default(), false, false, &[], &HashMap::new());
+    assert_eq!(reactions, vec![Reaction::Answer { line: line.into(), nth: 0 }]);
+
+    let existing = HashMap::from([(line.to_string(), 1)]);
+    let mut watch = ChangeWatch::new(&EditorState::new(nested_doc("list", false, "")));
+    assert_eq!(watch.settle(&state, &MindNames::default(), false, false, &[], &existing), Vec::<Reaction>::new());
+}
