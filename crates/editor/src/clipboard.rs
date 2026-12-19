@@ -71,6 +71,8 @@ fn collect_slice_blocks(nodes: &[Node], out: &mut Vec<String>) {
                     append_inline_text(c, &mut t);
                 }
                 out.push(t);
+            } else if let NodeType::Image { alt, .. } = n.ty() {
+                out.push(crate::text::image_placeholder(alt));
             } else if n.ty().kind() == Kind::HorizontalRule {
                 out.push(String::new());
             } else {

@@ -408,3 +408,62 @@ fn an_inserted_image_round_trips_through_saved_json() {
     );
     assert_eq!(to_saved_json(&parse_doc(&saved, "Hello").unwrap()), saved);
 }
+
+fn sandwich() -> (EditorState, Pos, Pos, Pos) {
+    let j = json!({"type": "doc", "content": [
+        {"type": "title", "content": [{"type": "text", "text": "Hi"}]},
+        {"type": "paragraph", "content": [{"type": "text", "text": "above"}]},
+        {"type": "image", "attrs": {"alt": "cat", "ext": "png", "height": 4, "id": "abc", "width": 4}},
+        {"type": "paragraph", "content": [{"type": "text", "text": "below"}]}]});
+    let s = EditorState::new(parse_doc(&j, "").unwrap());
+    let image = Pos::new(s.doc.child(0).size() + s.doc.child(1).size());
+    let end_above = Pos::new(image.get() - 1);
+    let start_below = Pos::new(image.get() + 2);
+    (s, end_above, image, start_below)
+}
+
+#[test]
+fn backspace_below_an_image_selects_it_first_and_the_second_press_removes_it() {
+    let (mut s, _, image, start_below) = sandwich();
+    s.selection = Selection::cursor(start_below);
+    let out = commands::key(&s, commands::Key::Backspace, 1);
+    let s = s.apply(out.tr.expect("handled")).state;
+    assert_eq!(s.selection, Selection::Node { pos: image });
+    assert!(image_kinds(&s).contains(&"image"), "still there after the first press");
+    let out = commands::key(&s, commands::Key::Backspace, 2);
+    let s = s.apply(out.tr.expect("handled")).state;
+    assert!(!image_kinds(&s).contains(&"image"));
+}
+
+#[test]
+fn delete_above_an_image_selects_it_first_and_the_second_press_removes_it() {
+    let (mut s, end_above, image, _) = sandwich();
+    s.selection = Selection::cursor(end_above);
+    let out = commands::key(&s, commands::Key::Delete, 1);
+    let s = s.apply(out.tr.expect("handled")).state;
+    assert_eq!(s.selection, Selection::Node { pos: image });
+    assert!(image_kinds(&s).contains(&"image"));
+    let out = commands::key(&s, commands::Key::Delete, 2);
+    let s = s.apply(out.tr.expect("handled")).state;
+    assert!(!image_kinds(&s).contains(&"image"));
+}
+
+#[test]
+fn arrows_step_onto_an_image_and_off_it_again() {
+    let (mut s, end_above, image, start_below) = sandwich();
+    s.selection = Selection::cursor(start_below);
+    assert_eq!(commands::move_char(&s, -1, false), Selection::Node { pos: image });
+    s.selection = Selection::cursor(end_above);
+    assert_eq!(commands::move_char(&s, 1, false), Selection::Node { pos: image });
+    s.selection = Selection::Node { pos: image };
+    assert_eq!(commands::move_char(&s, -1, false), Selection::cursor(end_above));
+    assert_eq!(commands::move_char(&s, 1, false), Selection::cursor(start_below));
+}
+
+#[test]
+fn copying_across_an_image_puts_its_placeholder_in_the_plain_text() {
+    let (mut s, end_above, _, start_below) = sandwich();
+    s.selection = Selection::new(Pos::new(end_above.get() - 2), Pos::new(start_below.get() + 2));
+    let copied = duragon_editor::clipboard::copy(&s).expect("copied");
+    assert_eq!(copied.plain, "ve\n[image: cat]\nbe");
+}
