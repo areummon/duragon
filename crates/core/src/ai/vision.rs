@@ -366,7 +366,12 @@ mod tests {
         assert_eq!(sees("mystery-7b"), Sight::Unknown);
         assert_eq!(sees_images(&provider(ProviderKind::Anthropic), "claude-x"), Sight::Yes);
         assert_eq!(sees_images(&provider(ProviderKind::Gemini), "gemini-x"), Sight::Yes);
-        assert_eq!(sees_images(&provider(ProviderKind::ClaudeCli), "sonnet"), Sight::No);
+        for kind in [ProviderKind::ClaudeCli, ProviderKind::CodexCli] {
+            assert_eq!(sees_images(&provider(kind), "sonnet"), Sight::Yes);
+        }
+        for kind in [ProviderKind::Acp, ProviderKind::AgyAcp] {
+            assert_eq!(sees_images(&provider(kind), "default"), Sight::Unknown);
+        }
         assert_eq!(sees_images(&provider(ProviderKind::Ollama), "llama3"), Sight::Unknown);
     }
 }
