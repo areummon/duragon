@@ -1787,6 +1787,21 @@ pub fn move_block_edge(state: &EditorState, end: bool, extend: bool) -> Selectio
     }
 }
 
+/// The nearest image between a caret at `head` and `target`, selected as a node. A vertical move that would jump over
+/// a picture stops on it instead, as ProseMirror's arrow keys do.
+pub fn image_between(doc: &Node, head: Pos, target: Pos) -> Option<Selection> {
+    let (lo, hi) = (head.get().min(target.get()), head.get().max(target.get()));
+    let mut found: Vec<u32> = Vec::new();
+    doc.content().nodes_between(lo, hi, &mut |n, pos, _, _| {
+        if matches!(n.ty(), NodeType::Image { .. }) && pos >= lo && pos + n.size() <= hi {
+            found.push(pos);
+        }
+        true
+    }, 0, Some(doc));
+    let pos = if target.get() >= head.get() { found.into_iter().min() } else { found.into_iter().max() }?;
+    Some(Selection::Node { pos: Pos::new(pos) })
+}
+
 pub fn move_doc_edge(state: &EditorState, end: bool, extend: bool) -> Selection {
     let doc = &state.doc;
     let sel = state.selection;

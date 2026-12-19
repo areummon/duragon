@@ -192,3 +192,117 @@ fn revision_restore_keeps_the_image_node() {
     h.settle();
     assert_eq!(stored_image(&h.db().get_note(&id).unwrap().doc), Some(node));
 }
+
+fn active_editor(h: &mut Harness) -> gpui_kit::Entity<duragon_app::editor::view::NoteEditor> {
+    h.cx.update(|cx| cx.global::<duragon_app::editor::open::ActiveNote>().0.clone().expect("open editor").1)
+}
+
+#[test]
+fn an_image_that_cannot_go_in_the_title_says_so_instead_of_vanishing() {
+    let mut h = one_note("hello");
+    h.draw();
+    h.keys("ctrl-home");
+    let src = tempfile::tempdir().unwrap();
+    let out = h.drive(&DriveCommand::Action { name: "insert_image_file".into(), data: Some(json!({"path": write_png(src.path(), "t.png", 8, 8)})) });
+    assert!(out.get("error").is_none(), "{out}");
+    until(&mut h, "a toast", |h| h.snapshot().toast.is_some());
+    assert!(images(&mut h).is_empty());
+}
+
+#[test]
+fn an_image_picked_for_a_note_that_was_switched_away_says_so() {
+    let mut h = one_note("hello");
+    h.draw();
+    let src = tempfile::tempdir().unwrap();
+    let png = write_png(src.path(), "late.png", 8, 8);
+    let editor = active_editor(&mut h);
+    h.cx.update(|cx| {
+        editor.update(cx, |e, cx| {
+            e.insert_image_file(png, cx);
+            e.retire(cx);
+        });
+    });
+    until(&mut h, "a toast", |h| h.snapshot().toast.is_some());
+    assert!(h.cx.update(|cx| editor.read(cx).state().doc.children().iter().all(|c| c.ty().name() != "image")));
+}
+
+#[test]
+fn a_file_over_the_size_cap_is_refused_with_the_toast() {
+    let mut h = one_note("hello");
+    h.draw();
+    let src = tempfile::tempdir().unwrap();
+    let big = src.path().join("big.png");
+    std::fs::File::create(&big).unwrap().set_len(duragon_core::attachments::MAX_BYTES as u64 + 1).unwrap();
+    h.drive(&DriveCommand::Action { name: "insert_image_file".into(), data: Some(json!({"path": big})) });
+    until(&mut h, "a toast", |h| h.snapshot().toast.is_some_and(|t| t.contains("larger")));
+}
+
+fn sandwich() -> Harness {
+    let img = json!({"type": "image", "attrs": {"alt": "mid", "ext": "png", "height": 4, "id": "c".repeat(64), "width": 4}});
+    let doc = json!({"type": "doc", "content": [
+        {"type": "title", "content": [{"type": "text", "text": "S"}]},
+        {"type": "paragraph", "content": [{"type": "text", "text": "above"}]}, img,
+        {"type": "paragraph", "content": [{"type": "text", "text": "below"}]}]});
+    let mut h = launch(Fixture { notes: vec![("S".into(), doc)], replace_default_note: true, ..Fixture::default() });
+    h.draw();
+    h
+}
+
+fn selected(h: &mut Harness) -> bool {
+    images(h).iter().any(|i| i.selected)
+}
+
+fn caret_text_before(h: &mut Harness) -> String {
+    let editor = active_editor(h);
+    h.cx.update(|cx| {
+        let e = editor.read(cx);
+        let s = e.state();
+        let head = s.selection.head(&s.doc);
+        let r = s.doc.resolve(head).unwrap();
+        r.parent().children().iter().filter_map(|c| c.text().map(str::to_string)).collect()
+    })
+}
+
+#[test]
+fn the_real_backspace_below_an_image_selects_it_before_the_second_press_removes_it() {
+    let mut h = sandwich();
+    h.keys("ctrl-end left home backspace");
+    assert!(selected(&mut h) && images(&mut h).len() == 1, "{:?}", images(&mut h));
+    h.keys("backspace");
+    assert!(images(&mut h).is_empty());
+}
+
+#[test]
+fn the_real_delete_above_an_image_selects_it_before_the_second_press_removes_it() {
+    let mut h = sandwich();
+    h.keys("ctrl-home down end delete");
+    assert!(selected(&mut h) && images(&mut h).len() == 1, "{:?}", images(&mut h));
+    h.keys("delete");
+    assert!(images(&mut h).is_empty());
+}
+
+#[test]
+fn left_and_right_step_onto_the_image_and_off_it() {
+    let mut h = sandwich();
+    h.keys("ctrl-end left home left");
+    assert!(selected(&mut h), "left from the line below");
+    h.keys("left");
+    assert!(!selected(&mut h) && caret_text_before(&mut h) == "above", "left off it lands in the line above");
+    h.keys("right");
+    assert!(selected(&mut h), "right from the end of the line above");
+    h.keys("right");
+    assert!(!selected(&mut h) && caret_text_before(&mut h) == "below", "right off it lands at the start of the line below");
+}
+
+#[test]
+fn up_and_down_stop_on_the_image_instead_of_jumping_over_it() {
+    let mut h = sandwich();
+    h.keys("ctrl-end left home up");
+    assert!(selected(&mut h), "up from the line below");
+    h.keys("up");
+    assert!(!selected(&mut h) && caret_text_before(&mut h) == "above");
+    h.keys("down");
+    assert!(selected(&mut h), "down from the line above");
+    h.keys("down");
+    assert!(!selected(&mut h));
+}

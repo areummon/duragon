@@ -53,6 +53,22 @@ pub fn swaps_axes(o: Orientation) -> bool {
     matches!(o, Orientation::Rotate90 | Orientation::Rotate270 | Orientation::Rotate90FlipH | Orientation::Rotate270FlipH)
 }
 
+/// Reads a picked file for `store`, refusing one over `MAX_BYTES` before reading it into memory.
+pub fn read_file(path: &Path) -> Result<Vec<u8>> {
+    use std::io::Read;
+    let too_big = || anyhow::anyhow!("that image is larger than {} MB", MAX_BYTES / 1024 / 1024);
+    let file = std::fs::File::open(path).context("could not read that file")?;
+    if file.metadata().context("could not read that file")?.len() > MAX_BYTES as u64 {
+        return Err(too_big());
+    }
+    let mut bytes = Vec::new();
+    file.take(MAX_BYTES as u64 + 1).read_to_end(&mut bytes).context("could not read that file")?;
+    if bytes.len() > MAX_BYTES {
+        return Err(too_big());
+    }
+    Ok(bytes)
+}
+
 /// Stores `bytes` as an attachment. Rejects a file that is too large, not a png, jpeg, webp or gif (svg included),
 /// or too many pixels. Storing the same bytes again returns the same ref and writes nothing, unless the file on disk
 /// is the wrong length (a torn write), which is replaced. The size is the one the picture is shown at, after its
@@ -168,6 +184,19 @@ mod tests {
         assert!(e.contains("larger"), "{e}");
     }
 
+
+    #[test]
+    fn read_file_refuses_an_oversized_file_without_loading_it() {
+        let root = tempfile::tempdir().unwrap();
+        let p = root.path().join("big.png");
+        std::fs::File::create(&p).unwrap().set_len(MAX_BYTES as u64 + 1).unwrap();
+        let e = read_file(&p).unwrap_err().to_string();
+        assert!(e.contains("larger"), "{e}");
+        let small = root.path().join("small.png");
+        std::fs::write(&small, b"abc").unwrap();
+        assert_eq!(read_file(&small).unwrap(), b"abc");
+        assert!(read_file(&root.path().join("gone.png")).is_err());
+    }
     #[test]
     fn rejects_a_picture_over_the_pixel_cap() {
         let root = tempfile::tempdir().unwrap();

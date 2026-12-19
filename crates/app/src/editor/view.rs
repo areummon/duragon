@@ -984,6 +984,11 @@ impl NoteEditor {
     }
 
     fn move_vertical(&mut self, dir: i32, extend: bool, cx: &mut Context<Self>) {
+        if !extend && matches!(self.state.selection, Selection::Node { .. }) {
+            let sel = commands::move_char(&self.state, dir, false);
+            self.set_selection(sel, false, cx);
+            return;
+        }
         let doc = &self.state.doc;
         let sel = self.state.selection;
         let head = if !extend && !sel.is_empty(doc) {
@@ -992,6 +997,13 @@ impl NoteEditor {
             sel.head(doc)
         };
         let moved = self.geometry.borrow().move_vertical(head, dir, self.goal_x);
+        if !extend {
+            let reach = moved.map_or_else(|| commands::move_doc_edge(&self.state, dir > 0, false).head(doc), |(p, _)| p);
+            if let Some(image) = commands::image_between(doc, head, reach) {
+                self.set_selection(image, false, cx);
+                return;
+            }
+        }
         if let Some((next_pos, gx)) = moved {
             self.goal_x = Some(gx);
             let next_sel = if extend { Selection::new(sel.anchor(), next_pos) } else { Selection::cursor(next_pos) };
@@ -1293,7 +1305,7 @@ impl NoteEditor {
         let Some(root) = cx.try_global::<crate::services::Services>().map(|s| s.dirs.root().to_path_buf()) else { return };
         let alt: String = path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
         let stored = cx.background_spawn(async move {
-            let bytes = std::fs::read(&path).map_err(|e| anyhow::anyhow!("could not read that file: {e}"))?;
+            let bytes = duragon_core::attachments::read_file(&path)?;
             duragon_core::attachments::store(&root, &bytes)
         });
         cx.spawn(async move |this, cx| {
@@ -1310,11 +1322,22 @@ impl NoteEditor {
         .detach();
     }
 
-    /// Inserts an already stored image after the caret's block.
+    /// Inserts an already stored image after the caret's block. When it cannot go in (the note was switched away
+    /// while the file was being stored, or the caret is in the title) a toast says so.
     pub fn place_image(&mut self, r: &duragon_core::attachments::ImageRef, alt: &str, cx: &mut Context<Self>) {
-        let ty = NodeType::Image { id: r.id.as_str().into(), ext: r.ext.into(), alt: alt.into(), w: r.w, h: r.h };
-        if let Some(tr) = commands::insert_image(&self.state, ty, self.now_ms()).tr {
-            self.dispatch(tr, cx);
+        let note_closed = self.note_id.is_none() && cx.try_global::<Models>().is_some();
+        let tr = if note_closed {
+            None
+        } else {
+            let ty = NodeType::Image { id: r.id.as_str().into(), ext: r.ext.into(), alt: alt.into(), w: r.w, h: r.h };
+            commands::insert_image(&self.state, ty, self.now_ms()).tr
+        };
+        match tr {
+            Some(tr) => self.dispatch(tr, cx),
+            None => {
+                let msg = if note_closed { "That note was closed, so the image was not added" } else { "Move the caret into the note's body to add an image" };
+                Models::get(cx).toasts.clone().update(cx, |t, cx| t.show(msg.to_string(), None, cx));
+            }
         }
     }
 
