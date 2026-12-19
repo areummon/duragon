@@ -1,0 +1,19 @@
+# yaml-language-server: $schema=https://aka.ms/winget-manifest.defaultLocale.1.9.0.schema.json
+PackageIdentifier: areummon.Duragon
+PackageVersion: 0.4.1
+PackageLocale: en-US
+Publisher: areummon
+PublisherUrl: https://github.com/areummon
+PackageName: Duragon
+PackageUrl: https://github.com/areummon/duragon
+License: MIT
+LicenseUrl: https://github.com/areummon/duragon/blob/master/LICENSE
+ShortDescription: Distraction-free local-first notes app with an AI companion that reads along.
+Moniker: duragon
+Tags:
+  - notes
+  - writing
+  - markdown
+  - ai
+ManifestType: defaultLocale
+ManifestVersion: 1.9.0

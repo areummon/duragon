@@ -85,6 +85,41 @@ jobs:
           path: dist-bundles/*
           if-no-files-found: error
 
+  build-linux-arm:
+    runs-on: ubuntu-22.04-arm
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Install Linux build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libasound2-dev libssl-dev pkg-config libwayland-dev libxkbcommon-x11-dev libxcb1-dev libx11-xcb-dev libvulkan-dev libfontconfig-dev
+
+      - uses: dtolnay/rust-toolchain@1.100.1
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Build release binaries
+        run: |
+          cargo build --release -p duragon-app --bin duragon
+          cargo build --release -p duragon-voice --bin duragon-voice
+
+      - name: Stage Linux archive
+        run: |
+          TAG="${GITHUB_REF_NAME}"
+          if [ "${GITHUB_EVENT_NAME}" = "workflow_dispatch" ]; then
+            TAG="${{ github.event.inputs.tag }}"
+          fi
+          mkdir -p dist-bundles stage
+          cp target/release/duragon target/release/duragon-voice stage/
+          tar -C stage -czf "dist-bundles/duragon-${TAG}-aarch64-unknown-linux-gnu.tar.gz" duragon duragon-voice
+
+      - name: Upload Linux ARM bundle
+        uses: actions/upload-artifact@v4
+        with:
+          name: bundles-linux-arm
+          path: dist-bundles/*
+          if-no-files-found: error
+
   build-windows:
     runs-on: windows-latest
     steps:
@@ -115,19 +150,23 @@ jobs:
 
   build-macos:
     runs-on: macos-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        target: [aarch64-apple-darwin, x86_64-apple-darwin]
     steps:
       - uses: actions/checkout@v7
 
       - uses: dtolnay/rust-toolchain@1.100.1
         with:
-          targets: aarch64-apple-darwin
+          targets: ${{ matrix.target }}
 
       - uses: Swatinem/rust-cache@v2
 
       - name: Build release binaries
         run: |
-          cargo build --release --target aarch64-apple-darwin -p duragon-app --bin duragon
-          cargo build --release --target aarch64-apple-darwin -p duragon-voice --bin duragon-voice
+          cargo build --release --target ${{ matrix.target }} -p duragon-app --bin duragon
+          cargo build --release --target ${{ matrix.target }} -p duragon-voice --bin duragon-voice
 
       - name: Stage macOS archive
         run: |
@@ -136,19 +175,19 @@ jobs:
             TAG="${{ github.event.inputs.tag }}"
           fi
           mkdir -p dist-bundles stage
-          cp target/aarch64-apple-darwin/release/duragon target/aarch64-apple-darwin/release/duragon-voice stage/
-          tar -C stage -czf "dist-bundles/duragon-${TAG}-aarch64-apple-darwin.tar.gz" duragon duragon-voice
+          cp target/${{ matrix.target }}/release/duragon target/${{ matrix.target }}/release/duragon-voice stage/
+          tar -C stage -czf "dist-bundles/duragon-${TAG}-${{ matrix.target }}.tar.gz" duragon duragon-voice
           ls -lh dist-bundles
 
       - name: Upload macOS bundle
         uses: actions/upload-artifact@v4
         with:
-          name: bundles-macos
+          name: bundles-macos-${{ matrix.target }}
           path: dist-bundles/*
           if-no-files-found: error
 
   publish:
-    needs: [build-linux, build-windows, build-macos]
+    needs: [build-linux, build-linux-arm, build-windows, build-macos]
     if: github.event_name == 'push' || github.event.inputs.publish == 'true'
     runs-on: ubuntu-latest
     permissions:
