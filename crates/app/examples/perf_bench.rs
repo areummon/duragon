@@ -571,7 +571,7 @@ fn bench_core_suite(results: &mut Vec<BenchResult>, note_count: usize, suffix: &
     // 5. Bulk export of 5-note subfolder inside large notebook (latency + peak RAM)
     results.push(run_bench(&format!("bulk_export_sub_{suffix}"), 1, 7, || {
         let out = tempfile::tempdir().expect("export tmp");
-        match export_notebook_markdown(&db, out.path(), Some(&folder_a.id)) {
+        match export_notebook_markdown(&db, out.path(), out.path(), Some(&folder_a.id)) {
             Ok(n) => (n, 0),
             Err(_) => (0, 1),
         }

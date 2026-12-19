@@ -71,7 +71,7 @@ fn push_inline(n: &Value, out: &mut String) {
 
 /// What an image block reads as in every text derivation. AI readers never see pixels, so this is how they learn
 /// an image is there; the editor crate keeps an identical copy and the corpus tests hold them equal.
-fn image_text(n: &Value) -> String {
+pub fn image_text(n: &Value) -> String {
     match n.get("attrs").and_then(|a| a.get("alt")).and_then(Value::as_str) {
         Some(alt) if !alt.is_empty() => format!("[image: {alt}]"),
         _ => "[image]".into(),
@@ -136,6 +136,28 @@ pub fn children(n: &Value) -> &[Value] {
         .and_then(Value::as_array)
         .map(Vec::as_slice)
         .unwrap_or(&[])
+}
+
+/// The `(id, ext)` of every image block in reading order, repeats removed. Attrs are untrusted: resolve them through
+/// `attachments::path`, which refuses anything that is not a hash and a known extension.
+pub fn image_refs(doc: &Value) -> Vec<(String, String)> {
+    fn walk(n: &Value, out: &mut Vec<(String, String)>) {
+        if n.get("type").and_then(Value::as_str) == Some("image") {
+            let attr = |k| n.get("attrs").and_then(|a| a.get(k)).and_then(Value::as_str);
+            if let (Some(id), Some(ext)) = (attr("id"), attr("ext")) {
+                let r = (id.to_string(), ext.to_string());
+                if !out.contains(&r) {
+                    out.push(r);
+                }
+            }
+        }
+        for c in children(n) {
+            walk(c, out);
+        }
+    }
+    let mut out = Vec::new();
+    walk(doc, &mut out);
+    out
 }
 
 /// Deduplicated `attrs.id` values from all `noteLink` nodes in reading order.
