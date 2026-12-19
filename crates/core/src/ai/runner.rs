@@ -1,5 +1,5 @@
 //! Spawns the `claude` CLI and returns its `structured_output`.
-use serde_json::Value;
+use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::fmt;
 use std::future::Future;
@@ -18,7 +18,7 @@ use super::notes_mcp::{McpLaunch, NotesSearch};
 use super::quiet::cli_command;
 use super::search::SearchClient;
 use super::veil::Veil;
-use super::vision::PreparedImage;
+use super::vision::{self, PreparedImage};
 use crate::db::Db;
 use crate::private::WorkDir;
 use crate::model::{AiTask, ProviderConfig, ProviderKind, ThinkingLevel};
@@ -93,6 +93,8 @@ pub struct ClaudeRequest {
     pub bin: Option<PathBuf>,
     /// Optional MCP server launch for notes and/or custom web tools.
     pub mcp: Option<McpLaunch>,
+    /// The note's pictures. With any, the call is made over stream-json, the only way the CLI takes an image.
+    pub images: Vec<PreparedImage>,
 }
 
 /// Unified request dispatched across Claude CLI, ACP (`agy acp`), Codex CLI, and HTTP APIs.
@@ -203,6 +205,10 @@ fn args(
     ]
     .map(String::from)
     .into();
+    if !req.images.is_empty() {
+        let at = a.iter().position(|x| x == "--output-format").unwrap_or(0);
+        a.splice(at..at + 2, ["--input-format", "stream-json", "--output-format", "stream-json", "--verbose"].map(String::from));
+    }
     if thinking != ThinkingLevel::Default {
         a.push("--effort".into());
         a.push(thinking.as_str().into());
@@ -256,6 +262,26 @@ async fn spawn(
     }
 }
 
+/// The one user turn Claude reads over stream-json: the text, then each picture. The CLI waits for stdin to close.
+fn stream_json_turn(payload: &str, images: &[PreparedImage]) -> String {
+    let mut content = vec![json!({ "type": "text", "text": vision::text_with_intro(payload, images) })];
+    for image in images {
+        content.push(json!({ "type": "image", "source": { "type": "base64", "media_type": image.mime, "data": vision::b64(image) } }));
+    }
+    let mut line = json!({ "type": "user", "message": { "role": "user", "content": content } }).to_string();
+    line.push('\n');
+    line
+}
+
+/// The last `result` event of a stream-json run. Other events, and lines that are not JSON, are skipped.
+fn last_result(stdout: &str) -> Option<Value> {
+    stdout
+        .lines()
+        .filter_map(|l| serde_json::from_str::<Value>(l.trim()).ok())
+        .filter(|v| v.get("type").and_then(Value::as_str) == Some("result"))
+        .last()
+}
+
 fn tail(s: &str, n: usize) -> String {
     let t = s.trim();
     let start = t.char_indices().rev().nth(n).map(|(i, _)| i).unwrap_or(0);
@@ -286,7 +312,7 @@ async fn run_claude_with_thinking(
 
     let timeout = req.timeout;
     if let Some(mut stdin) = child.stdin.take() {
-        let payload = req.payload;
+        let payload = if req.images.is_empty() { req.payload } else { stream_json_turn(&req.payload, &req.images) };
         tokio::spawn(async move {
             let _ = stdin.write_all(payload.as_bytes()).await;
             let _ = stdin.shutdown().await;
@@ -313,9 +339,13 @@ async fn run_claude_with_thinking(
     if !output.status.success() {
         return fail(format!("claude exited with {}: {}", output.status, tail(&stderr, 400)));
     }
-    let mut parsed: Value = serde_json::from_str(stdout.trim()).map_err(|e| {
-        AiError::Failed(format!("claude returned invalid JSON ({e}): {}", tail(&stdout, 200)))
-    })?;
+    let mut parsed: Value = if req.images.is_empty() {
+        serde_json::from_str(stdout.trim())
+            .map_err(|e| AiError::Failed(format!("claude returned invalid JSON ({e}): {}", tail(&stdout, 200))))?
+    } else {
+        last_result(&stdout)
+            .ok_or_else(|| AiError::Failed(format!("claude returned no result. stderr: {}", tail(&stderr, 400))))?
+    };
     if parsed.get("is_error").and_then(Value::as_bool) == Some(true) {
         let msg = parsed.get("result").and_then(Value::as_str).unwrap_or("unknown error");
         return fail(format!("claude reported an error: {msg} {}", tail(&stderr, 200)));
@@ -382,6 +412,7 @@ async fn run_provider(req: AiRequest, local_window: Option<usize>) -> Result<Val
                 cancel: req.cancel,
                 bin,
                 mcp,
+                images: req.images,
             },
             req.thinking,
             Some(web_env),

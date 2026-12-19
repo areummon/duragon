@@ -68,6 +68,7 @@ async fn real_draw() {
         cancel: None,
         bin: None,
         mcp: None,
+        images: vec![],
     })
     .await
     .unwrap();
@@ -282,4 +283,77 @@ async fn real_chat_summary_keeps_an_early_decision() {
     let reply = db.list_chat(&note).unwrap().pop().unwrap();
     println!("FOLLOW-UP: {}", reply.text);
     assert!(reply.text.contains("Marisol") && reply.text.contains("Lisbon"), "{}", reply.text);
+}
+
+/// A solid red square, so a model that sees it can name the color.
+fn red_square() -> duragon_core::ai::vision::PreparedImage {
+    use image::{DynamicImage, ImageBuffer, ImageFormat, Rgb};
+    let mut png = std::io::Cursor::new(Vec::new());
+    DynamicImage::ImageRgb8(ImageBuffer::from_pixel(64, 64, Rgb([230u8, 20, 20])))
+        .write_to(&mut png, ImageFormat::Png)
+        .unwrap();
+    duragon_core::ai::vision::PreparedImage {
+        bytes: png.into_inner(),
+        mime: "image/png",
+        label: "Image 1, shown as [image: a square]".into(),
+    }
+}
+
+#[tokio::test]
+#[ignore]
+async fn real_claude_sees_a_picture() {
+    let out = run_claude(ClaudeRequest {
+        model: "haiku".into(),
+        system_prompt: "Answer from the attached image.".into(),
+        schema: json!({"type":"object","properties":{"color":{"type":"string"}},"required":["color"]}),
+        payload: "What color is the square in the image? One lowercase word.".into(),
+        web: false,
+        timeout: Duration::from_secs(120),
+        cancel: None,
+        bin: None,
+        mcp: None,
+        images: vec![red_square()],
+    })
+    .await
+    .unwrap();
+    println!("{out}");
+    assert!(out["color"].as_str().unwrap().to_lowercase().contains("red"), "{out}");
+}
+
+/// Sends a real picture to the writer's logged-in Codex. Run by hand, once.
+#[tokio::test]
+#[ignore]
+async fn real_codex_sees_a_picture() {
+    use duragon_core::ai::{run_ai, AiRequest, WebAccess};
+    let out = run_ai(AiRequest {
+        provider: ProviderConfig {
+            id: "codex-cli".into(),
+            name: "Codex".into(),
+            kind: ProviderKind::CodexCli,
+            base_url: None,
+            command: None,
+            args: vec![],
+            env_var: None,
+            models: vec![],
+            builtin: false,
+        },
+        model: "default".into(),
+        thinking: ThinkingLevel::Default,
+        api_key: None,
+        system_prompt: "Answer from the attached image.".into(),
+        schema: json!({"type":"object","properties":{"color":{"type":"string"}},"required":["color"]}),
+        payload: "What color is the square in the image? One lowercase word.".into(),
+        web: WebAccess::Off,
+        timeout: Duration::from_secs(180),
+        cancel: None,
+        bin: None,
+        notes_exclude: None,
+        mcp_server: None,
+        db: None,
+        images: vec![red_square()],
+    })
+    .await
+    .unwrap();
+    println!("{out}");
+    assert!(out["color"].as_str().unwrap().to_lowercase().contains("red"), "{out}");
 }

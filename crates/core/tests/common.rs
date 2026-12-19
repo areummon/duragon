@@ -180,3 +180,30 @@ pub fn delete_for_good(db: &Db, id: &str) {
         .delete(&id.parse().unwrap(), DeleteMode::Permanent)
         .unwrap();
 }
+
+/// A fake `claude` for stream-json: records its arguments to `<bin>.args` and stdin to `<bin>.stdin`, then prints `lines`.
+#[cfg(unix)]
+pub fn stream_claude(dir: &Path, lines: &[String]) -> PathBuf {
+    let path = dir.join("claude-stream");
+    let script = format!(
+        "#!/bin/sh\nprintf '%s\\n' \"$@\" > \"$0.args\"\ncat > \"$0.stdin\"\ncat <<'DURAGON_EOF'\n{}\nDURAGON_EOF\n",
+        lines.join("\n")
+    );
+    std::fs::write(&path, script).unwrap();
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    path
+}
+
+/// What the real CLI prints around its answer in stream-json, `type` not first in the line.
+#[cfg(unix)]
+pub fn stream_lines(result: Value) -> Vec<String> {
+    vec![
+        json!({ "session_id": "s", "type": "system", "subtype": "init", "tools": ["StructuredOutput"] }).to_string(),
+        "not json at all".into(),
+        json!({ "type": "assistant", "message": { "role": "assistant", "content": [{ "type": "tool_use", "name": "StructuredOutput" }] } }).to_string(),
+        json!({ "type": "user", "message": { "role": "user", "content": [{ "type": "tool_result" }] } }).to_string(),
+        json!({ "duration_ms": 1, "type": "result", "is_error": false, "result": "early", "structured_output": { "said": "early" } }).to_string(),
+        json!({ "duration_ms": 2, "type": "result", "is_error": false, "result": "", "structured_output": result }).to_string(),
+        json!({ "type": "rate_limit_event", "rate_limit_info": { "status": "allowed" } }).to_string(),
+    ]
+}
