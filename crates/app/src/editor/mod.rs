@@ -6,6 +6,7 @@ pub mod code_tools;
 pub mod element;
 pub mod find_bar;
 pub mod geometry;
+pub mod image_paste;
 pub mod images;
 pub mod ime;
 pub mod layout;
