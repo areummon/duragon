@@ -52,16 +52,15 @@ fn remembered_blind(provider_id: &str, model: &str) -> bool {
     BLIND.lock().unwrap_or_else(|e| e.into_inner()).contains(&(provider_id.to_string(), model.trim().to_string()))
 }
 
-/// What is known without asking the server. The CLIs and ACP agents say No until their runners carry images; an Ollama
+/// What is known without asking. An ACP agent says at start whether it takes images, so its runner decides then; an Ollama
 /// server is asked for its model's capabilities by `local`, so it is `Unknown` here.
 pub fn sees_images(provider: &ProviderConfig, model: &str) -> Sight {
     if remembered_blind(&provider.id, model) {
         return Sight::No;
     }
     match provider.kind {
-        ProviderKind::Anthropic | ProviderKind::Gemini => Sight::Yes,
-        ProviderKind::ClaudeCli | ProviderKind::AgyAcp | ProviderKind::CodexCli | ProviderKind::Acp => Sight::No,
-        ProviderKind::Ollama => Sight::Unknown,
+        ProviderKind::Anthropic | ProviderKind::Gemini | ProviderKind::ClaudeCli | ProviderKind::CodexCli => Sight::Yes,
+        ProviderKind::AgyAcp | ProviderKind::Acp | ProviderKind::Ollama => Sight::Unknown,
         ProviderKind::OpenAi | ProviderKind::Local => by_name(model),
     }
 }
@@ -98,11 +97,11 @@ pub fn intro(images: &[PreparedImage]) -> String {
     out
 }
 
-fn text_with_intro(payload: &str, images: &[PreparedImage]) -> String {
+pub fn text_with_intro(payload: &str, images: &[PreparedImage]) -> String {
     format!("{}\n{payload}", intro(images))
 }
 
-fn b64(image: &PreparedImage) -> String {
+pub fn b64(image: &PreparedImage) -> String {
     STANDARD.encode(&image.bytes)
 }
 
@@ -142,6 +141,15 @@ pub fn gemini_parts(payload: &str, images: &[PreparedImage]) -> Value {
         parts.push(json!({ "inlineData": { "mimeType": image.mime, "data": b64(image) } }));
     }
     Value::Array(parts)
+}
+
+/// ACP `session/prompt` content blocks: the text, then each picture as an `image` block.
+pub fn acp_prompt(text: &str, images: &[PreparedImage]) -> Value {
+    let mut blocks = vec![json!({ "type": "text", "text": text })];
+    for image in images {
+        blocks.push(json!({ "type": "image", "mimeType": image.mime, "data": b64(image) }));
+    }
+    Value::Array(blocks)
 }
 
 /// An Ollama chat message: `content` as text, and `images` as base64 only when there are any.
