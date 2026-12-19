@@ -87,7 +87,7 @@ fn inserting_an_image_stores_the_file_saves_the_node_and_reloads_with_a_text_pla
     assert_eq!(id.len(), 64);
     assert_eq!(node["attrs"]["ext"], "png");
     assert_eq!((node["attrs"]["width"].as_u64(), node["attrs"]["height"].as_u64()), (Some(64), Some(32)));
-    assert!(duragon_core::attachments::path(h.dirs.root(), id, "png").is_file(), "the attachment is on disk");
+    assert!(duragon_core::attachments::path(h.dirs.root(), id, "png").unwrap().is_file(), "the attachment is on disk");
 
     // The save walker, core and the editor all read it as the same placeholder block.
     let plain = duragon_core::doc::plain_text(&saved);

@@ -5,7 +5,8 @@ use std::io::Cursor;
 use std::path::{Path, PathBuf};
 
 use anyhow::{bail, Context, Result};
-use image::{ImageFormat, ImageReader, Limits};
+use image::metadata::Orientation;
+use image::{ImageDecoder, ImageFormat, ImageReader, Limits};
 use sha2::{Digest, Sha256};
 
 /// The largest file accepted.
@@ -36,13 +37,26 @@ pub fn dir(root: &Path) -> PathBuf {
     root.join("attachments")
 }
 
-/// Where the file for `id` and `ext` lives (it may not exist, for a note copied from another machine).
-pub fn path(root: &Path, id: &str, ext: &str) -> PathBuf {
-    dir(root).join(format!("{id}.{ext}"))
+/// Where the file for `id` and `ext` lives (it may not exist, for a note copied from another machine). `None` when
+/// `id` is not a lowercase sha-256 hex digest or `ext` is not one we store: a note's attrs are untrusted, and
+/// nothing else may name a path outside the attachments folder.
+pub fn path(root: &Path, id: &str, ext: &str) -> Option<PathBuf> {
+    let hash = id.len() == 64 && id.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b));
+    if !hash || !["png", "jpg", "webp", "gif"].contains(&ext) {
+        return None;
+    }
+    Some(dir(root).join(format!("{id}.{ext}")))
+}
+
+/// Whether a stored picture is shown turned a quarter, so its width and height swap.
+pub fn swaps_axes(o: Orientation) -> bool {
+    matches!(o, Orientation::Rotate90 | Orientation::Rotate270 | Orientation::Rotate90FlipH | Orientation::Rotate270FlipH)
 }
 
 /// Stores `bytes` as an attachment. Rejects a file that is too large, not a png, jpeg, webp or gif (svg included),
-/// or too many pixels. Storing the same bytes again returns the same ref and writes nothing.
+/// or too many pixels. Storing the same bytes again returns the same ref and writes nothing, unless the file on disk
+/// is the wrong length (a torn write), which is replaced. The size is the one the picture is shown at, after its
+/// EXIF orientation.
 pub fn store(root: &Path, bytes: &[u8]) -> Result<ImageRef> {
     if bytes.len() > MAX_BYTES {
         bail!("that image is larger than {} MB", MAX_BYTES / 1024 / 1024);
@@ -53,19 +67,43 @@ pub fn store(root: &Path, bytes: &[u8]) -> Result<ImageRef> {
     let mut limits = Limits::default();
     limits.max_alloc = Some(512 * 1024 * 1024);
     reader.limits(limits);
-    let (w, h) = reader.into_dimensions().context("could not read the image size")?;
+    let mut decoder = reader.into_decoder().context("could not read the image size")?;
+    let (mut w, mut h) = decoder.dimensions();
+    if swaps_axes(decoder.orientation().unwrap_or(Orientation::NoTransforms)) {
+        std::mem::swap(&mut w, &mut h);
+    }
     if w == 0 || h == 0 || u64::from(w) * u64::from(h) > MAX_PIXELS {
         bail!("that image is too large ({w}x{h}; the limit is {} megapixels)", MAX_PIXELS / 1_000_000);
     }
     let id: String = Sha256::digest(bytes).iter().map(|b| format!("{b:02x}")).collect();
-    let target = path(root, &id, ext);
-    if !target.exists() {
-        std::fs::create_dir_all(dir(root)).context("could not create the attachments folder")?;
-        let tmp = dir(root).join(format!("{id}.{}.tmp", uuid::Uuid::new_v4().simple()));
-        std::fs::write(&tmp, bytes).context("could not save the image")?;
-        std::fs::rename(&tmp, &target).context("could not save the image")?;
+    let target = path(root, &id, ext).context("could not name the image file")?;
+    let intact = std::fs::metadata(&target).is_ok_and(|m| m.len() == bytes.len() as u64);
+    if !intact {
+        write_durably(&dir(root), &target, &id, bytes)?;
     }
     Ok(ImageRef { id, ext, w, h })
+}
+
+/// Writes `bytes` to a temp file, flushes it to disk, renames it over `target`, then flushes the folder, so a crash
+/// leaves either no file or the whole one. The temp file is removed if any step fails.
+fn write_durably(folder: &Path, target: &Path, id: &str, bytes: &[u8]) -> Result<()> {
+    use std::io::Write;
+    std::fs::create_dir_all(folder).context("could not create the attachments folder")?;
+    let tmp = folder.join(format!("{id}.{}.tmp", uuid::Uuid::new_v4().simple()));
+    let written = (|| -> std::io::Result<()> {
+        let mut file = std::fs::File::create(&tmp)?;
+        file.write_all(bytes)?;
+        file.sync_all()?;
+        std::fs::rename(&tmp, target)
+    })();
+    if let Err(e) = written {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(e).context("could not save the image");
+    }
+    if let Ok(d) = std::fs::File::open(folder) {
+        let _ = d.sync_all();
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -88,7 +126,7 @@ mod tests {
             let r = store(root.path(), &bytes).unwrap();
             assert_eq!((r.ext, r.w, r.h), (ext, 7, 5));
             assert_eq!(r.id.len(), 64);
-            assert_eq!(std::fs::read(path(root.path(), &r.id, r.ext)).unwrap(), bytes);
+            assert_eq!(std::fs::read(path(root.path(), &r.id, r.ext).unwrap()).unwrap(), bytes);
         }
     }
 
@@ -138,5 +176,71 @@ mod tests {
         img.write_to(&mut out, ImageFormat::Png).unwrap();
         let e = store(root.path(), &out.into_inner()).unwrap_err().to_string();
         assert!(e.contains("too large"), "{e}");
+    }
+
+    #[test]
+    fn a_truncated_file_under_the_same_hash_is_rewritten_on_the_next_store() {
+        let root = tempfile::tempdir().unwrap();
+        let bytes = encode(9, 9, ImageFormat::Png);
+        let r = store(root.path(), &bytes).unwrap();
+        let file = path(root.path(), &r.id, r.ext).unwrap();
+        std::fs::write(&file, &bytes[..bytes.len() / 2]).unwrap();
+        store(root.path(), &bytes).unwrap();
+        assert_eq!(std::fs::read(&file).unwrap(), bytes);
+    }
+
+    #[test]
+    fn a_failed_write_leaves_no_tmp_file() {
+        let root = tempfile::tempdir().unwrap();
+        let bytes = encode(3, 3, ImageFormat::Png);
+        let r = store(root.path(), &bytes).unwrap();
+        let file = path(root.path(), &r.id, r.ext).unwrap();
+        std::fs::remove_file(&file).unwrap();
+        std::fs::create_dir(&file).unwrap();
+        std::fs::write(file.join("blocker"), b"x").unwrap();
+        assert!(store(root.path(), &bytes).is_err(), "the rename onto a directory fails");
+        let leftovers: Vec<_> = std::fs::read_dir(dir(root.path())).unwrap().map(|e| e.unwrap().file_name()).collect();
+        assert_eq!(leftovers.len(), 1, "{leftovers:?}");
+    }
+
+    #[test]
+    fn path_refuses_ids_and_extensions_that_could_leave_the_attachments_folder() {
+        let root = Path::new("/data");
+        let good = "a".repeat(64);
+        assert!(path(root, &good, "png").is_some());
+        for ext in ["jpg", "webp", "gif"] {
+            assert!(path(root, &good, ext).is_some());
+        }
+        assert!(path(root, "../x", "png").is_none());
+        assert!(path(root, "/etc/passwd", "png").is_none());
+        assert!(path(root, &"A".repeat(64), "png").is_none(), "uppercase is not a hash we write");
+        assert!(path(root, &"a".repeat(63), "png").is_none());
+        assert!(path(root, &good, "svg").is_none());
+        assert!(path(root, &good, "png/../../x").is_none());
+    }
+
+    /// A jpeg with an EXIF orientation tag spliced in after the SOI marker.
+    fn jpeg_with_orientation(w: u32, h: u32, orientation: u16) -> Vec<u8> {
+        let plain = encode(w, h, ImageFormat::Jpeg);
+        let mut tiff = b"MM\0\x2a\0\0\0\x08".to_vec();
+        tiff.extend([0, 1, 0x01, 0x12, 0, 3, 0, 0, 0, 1]);
+        tiff.extend(orientation.to_be_bytes());
+        tiff.extend([0, 0, 0, 0, 0, 0]);
+        let mut seg = b"Exif\0\0".to_vec();
+        seg.extend(tiff);
+        let mut out = vec![0xFF, 0xD8, 0xFF, 0xE1];
+        out.extend(((seg.len() + 2) as u16).to_be_bytes());
+        out.extend(seg);
+        out.extend(&plain[2..]);
+        out
+    }
+
+    #[test]
+    fn a_rotated_jpeg_reports_the_size_it_is_shown_at() {
+        let root = tempfile::tempdir().unwrap();
+        let upright = store(root.path(), &jpeg_with_orientation(8, 4, 1)).unwrap();
+        assert_eq!((upright.w, upright.h), (8, 4));
+        let turned = store(root.path(), &jpeg_with_orientation(8, 4, 6)).unwrap();
+        assert_eq!((turned.w, turned.h), (4, 8));
     }
 }

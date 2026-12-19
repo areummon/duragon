@@ -1840,7 +1840,7 @@ impl Draw<'_, '_> {
                             let path = self
                                 .cx
                                 .try_global::<crate::services::Services>()
-                                .map(|s| duragon_core::attachments::path(s.dirs.root(), id, ext));
+                                .and_then(|s| duragon_core::attachments::path(s.dirs.root(), id, ext));
                             match path {
                                 Some(path) => {
                                     let id = id.clone();
