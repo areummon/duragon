@@ -466,6 +466,14 @@ impl HtmlParser {
                     "hr" => {
                         self.push_block(Node::leaf(NodeType::HorizontalRule));
                     }
+                    "img" => {
+                        // Never fetched: a pasted picture keeps only its alt text.
+                        if let Some((_, alt)) = attrs.iter().find(|(k, _)| k.eq_ignore_ascii_case("alt")) {
+                            if !alt.trim().is_empty() {
+                                self.push_text(alt.trim());
+                            }
+                        }
+                    }
                     "p" | "div" => {
                         if !self_closing {
                             self.frames.push(Frame { tag, kind: ContainerKind::Paragraph, children: Vec::new() });

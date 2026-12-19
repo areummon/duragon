@@ -1102,6 +1102,21 @@ pub fn insert_image(state: &EditorState, ty: NodeType, time_ms: u64) -> Cmd {
     insert_leaf_block(state, time_ms, ty)
 }
 
+/// Inserts an `image` block directly before the caret's block, which is right after the image a previous call placed
+/// (that call left the caret in the block that follows it). The caret stays where it was. Used to drop several images
+/// in a row without each landing after the one before.
+pub fn insert_image_before_block(state: &EditorState, ty: NodeType, time_ms: u64) -> Cmd {
+    debug_assert!(matches!(ty, NodeType::Image { .. }));
+    run(state, Origin::Command, time_ms, |tr| {
+        let doc = tr.doc().clone();
+        let Ok(from) = doc.resolve(tr.selection().from(&doc)) else { return false };
+        if from.parent().ty().kind() == Kind::Title {
+            return false;
+        }
+        tr.insert(Pos::new(from.before(from.depth())), vec![Node::leaf(ty)]).is_ok()
+    })
+}
+
 fn insert_leaf_block(state: &EditorState, time_ms: u64, ty: NodeType) -> Cmd {
     run(state, Origin::Command, time_ms, |tr| {
         let doc = tr.doc().clone();
