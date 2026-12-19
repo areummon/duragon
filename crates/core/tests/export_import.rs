@@ -169,22 +169,22 @@ fn import_markdown_file_enforces_size_utf8_fallback_title_and_folder() {
     // Valid file without H1 uses file_stem and atomically attaches folder_id
     let good = dir.path().join("field-notes.md");
     std::fs::write(&good, "Body paragraph only.\n").unwrap();
-    let note = import_markdown_file(&db, &good, Some(&folder.id)).unwrap();
+    let note = import_markdown_file(&db, dir.path(), &good, Some(&folder.id)).unwrap();
     assert_eq!(note.meta.title, "field-notes");
     assert_eq!(note.meta.folder_id.as_deref(), Some(folder.id.as_str()));
 
     // Invalid UTF-8 is rejected
     let bad_utf8 = dir.path().join("bad.md");
     std::fs::write(&bad_utf8, [0xff, 0xfe, 0x00]).unwrap();
-    assert!(import_markdown_file(&db, &bad_utf8, None).is_err());
+    assert!(import_markdown_file(&db, dir.path(), &bad_utf8, None).is_err());
 
     // Oversized file (> 5 MB) is rejected
     let huge = dir.path().join("huge.md");
     std::fs::write(&huge, vec![b'a'; (MAX_IMPORT_BYTES + 1) as usize]).unwrap();
-    assert!(import_markdown_file(&db, &huge, None).is_err());
+    assert!(import_markdown_file(&db, dir.path(), &huge, None).is_err());
 
     // Directory (non-regular file) is rejected
-    assert!(import_markdown_file(&db, dir.path(), None).is_err());
+    assert!(import_markdown_file(&db, dir.path(), dir.path(), None).is_err());
 }
 
 #[test]
@@ -244,6 +244,7 @@ fn from_markdown_caps_recursion_and_avoids_quadratic_link_scan() {
 #[test]
 fn export_notebook_markdown_protects_symlinks_existing_files_reserved_names_and_utf8_len() {
     let db = Db::open_in_memory().unwrap();
+    let data = tempdir().unwrap();
     let seeded_count = db.list_notes().unwrap().len();
 
     let con = db
@@ -276,7 +277,7 @@ fn export_notebook_markdown_protects_symlinks_existing_files_reserved_names_and_
     let pre = out_dir.path().join("Existing.md");
     std::fs::write(&pre, "DO NOT OVERWRITE").unwrap();
 
-    let count = export_notebook_markdown(&db, out_dir.path(), None).unwrap();
+    let count = export_notebook_markdown(&db, data.path(), out_dir.path(), None).unwrap();
     assert_eq!(count, seeded_count + 4);
     assert_eq!(std::fs::read_to_string(&pre).unwrap(), "DO NOT OVERWRITE");
     assert!(out_dir.path().join("Existing (2).md").exists());
@@ -297,7 +298,7 @@ fn export_notebook_markdown_protects_symlinks_existing_files_reserved_names_and_
 
         let sym_file_dir = tempdir().unwrap();
         std::os::unix::fs::symlink(&victim, sym_file_dir.path().join("Existing.md")).unwrap();
-        export_notebook_markdown(&db, sym_file_dir.path(), None).unwrap();
+        export_notebook_markdown(&db, data.path(), sym_file_dir.path(), None).unwrap();
         assert_eq!(std::fs::read_to_string(&victim).unwrap(), "UNTOUCHED");
         assert!(sym_file_dir.path().join("Existing (2).md").exists());
 
@@ -317,7 +318,7 @@ fn export_notebook_markdown_protects_symlinks_existing_files_reserved_names_and_
 
         let sym_dir_root = tempdir().unwrap();
         std::os::unix::fs::symlink(victim_dir.path(), sym_dir_root.path().join("LinkedFolder")).unwrap();
-        let err = export_notebook_markdown(&db, sym_dir_root.path(), None);
+        let err = export_notebook_markdown(&db, data.path(), sym_dir_root.path(), None);
         assert!(err.is_err(), "expected symlink directory traversal to be rejected");
         assert!(!victim_dir.path().join("Inside.md").exists());
     }
@@ -345,6 +346,7 @@ fn from_markdown_uses_fallback_title_and_ensures_body_paragraph() {
 #[test]
 fn export_notebook_markdown_preserves_hierarchy_disambiguates_and_sanitizes() {
     let db = Db::open_in_memory().unwrap();
+    let data = tempdir().unwrap();
     // Clear seeded welcome note for deterministic counts.
     let seeded = db.list_notes().unwrap();
     assert_eq!(seeded.len(), 1);
@@ -397,7 +399,7 @@ fn export_notebook_markdown_preserves_hierarchy_disambiguates_and_sanitizes() {
 
     // 1. Export entire notebook (seeded + 4 created = 5 notes)
     let all_dir = tempdir().unwrap();
-    let count = export_notebook_markdown(&db, all_dir.path(), None).unwrap();
+    let count = export_notebook_markdown(&db, data.path(), all_dir.path(), None).unwrap();
     assert_eq!(count, 5);
 
     let files = collect_files(all_dir.path());
@@ -432,7 +434,7 @@ fn export_notebook_markdown_preserves_hierarchy_disambiguates_and_sanitizes() {
 
     // 2. Export only the `Work` folder (should include its 2 notes + 1 nested subfolder note = 3)
     let folder_dir = tempdir().unwrap();
-    let folder_count = export_notebook_markdown(&db, folder_dir.path(), Some(&parent.id)).unwrap();
+    let folder_count = export_notebook_markdown(&db, data.path(), folder_dir.path(), Some(&parent.id)).unwrap();
     assert_eq!(folder_count, 3);
     assert!(folder_dir.path().join("Meeting.md").exists());
     assert!(folder_dir.path().join("Meeting (2).md").exists());

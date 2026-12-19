@@ -546,8 +546,8 @@ impl Session {
         let task = Services::query(cx, move |s| {
             let note = s.db.get_note(&note_id)?;
             match format {
-                ExportFormat::Markdown => export::export_note_markdown(&note.doc, &path),
-                ExportFormat::Docx => export::export_note_docx(&note.doc, &path),
+                ExportFormat::Markdown => export::export_note_markdown(&note.doc, s.dirs.root(), &path),
+                ExportFormat::Docx => export::export_note_docx(&note.doc, s.dirs.root(), &path),
                 ExportFormat::Pdf => Ok(()),
             }
         });
@@ -598,7 +598,7 @@ impl Session {
                 let task = cx.update(|cx| {
                     Services::query(cx, move |s| {
                         let note = s.db.get_note(&id)?;
-                        export::write_pdf_html_temp(&note.meta.title, &note.doc, &t)
+                        export::write_pdf_html_temp(&note.meta.title, &note.doc, s.dirs.root(), &t)
                     })
                 });
                 task.await
@@ -615,7 +615,7 @@ impl Session {
     /// Imports a Markdown/text file from `path` into SQLite, opens it, and shows a toast.
     pub fn import_markdown_from_path(&mut self, path: PathBuf, folder_id: Option<String>, cx: &mut Context<Self>) {
         let task = Services::query(cx, move |s| {
-            duragon_core::export::import_markdown_file(&s.db, &path, folder_id.as_deref())
+            duragon_core::export::import_markdown_file(&s.db, s.dirs.root(), &path, folder_id.as_deref())
         });
         cx.spawn(async move |this, cx| {
             let outcome = task.await;
@@ -668,7 +668,7 @@ impl Session {
     /// Exports all notes (or a folder subtree) as Markdown into `dir` and shows a toast.
     pub fn export_all_markdown_to_dir(&self, dir: PathBuf, folder_id: Option<String>, cx: &mut Context<Self>) {
         let task = Services::query(cx, move |s| {
-            duragon_core::export::export_notebook_markdown(&s.db, &dir, folder_id.as_deref())
+            duragon_core::export::export_notebook_markdown(&s.db, s.dirs.root(), &dir, folder_id.as_deref())
         });
         cx.spawn(async move |_, cx| {
             let outcome = task.await;

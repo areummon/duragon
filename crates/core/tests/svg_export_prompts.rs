@@ -137,7 +137,7 @@ fn markdown_covers_every_node_type() {
 fn docx_writes_a_zip() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("n.docx");
-    to_docx(&full_doc(), &path).unwrap();
+    to_docx(&full_doc(), dir.path(), &path).unwrap();
     let bytes = std::fs::read(&path).unwrap();
     assert_eq!(&bytes[..2], b"PK");
     assert!(bytes.len() > 1000);
