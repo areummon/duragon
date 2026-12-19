@@ -56,16 +56,16 @@ jobs:
           curl -fsSL -o linuxdeploy https://github.com/linuxdeploy/linuxdeploy/releases/download/continuous/linuxdeploy-x86_64.AppImage
           curl -fsSL -o linuxdeploy-plugin-appimage https://github.com/linuxdeploy/linuxdeploy-plugin-appimage/releases/download/continuous/linuxdeploy-plugin-appimage-x86_64.AppImage
           chmod +x linuxdeploy linuxdeploy-plugin-appimage
-          install -Dm644 packaging/linux/dev.duragon.app.metainfo.xml AppDir/usr/share/metainfo/dev.duragon.app.metainfo.xml
+          install -Dm644 packaging/linux/io.github.areummon.Duragon.metainfo.xml AppDir/usr/share/metainfo/io.github.areummon.Duragon.metainfo.xml
           for pair in 32x32:32x32 128x128:128x128 256x256:128x128@2x 512x512:icon; do
-            install -Dm644 "packaging/icons/${pair#*:}.png" "AppDir/usr/share/icons/hicolor/${pair%%:*}/apps/dev.duragon.app.png"
+            install -Dm644 "packaging/icons/${pair#*:}.png" "AppDir/usr/share/icons/hicolor/${pair%%:*}/apps/io.github.areummon.Duragon.png"
           done
           export APPIMAGE_EXTRACT_AND_RUN=1 ARCH=x86_64
           ./linuxdeploy --appdir AppDir \
             --executable target/release/duragon \
             --executable target/release/duragon-voice \
-            --desktop-file packaging/linux/dev.duragon.app.desktop \
-            --icon-file packaging/icons/icon.png --icon-filename dev.duragon.app \
+            --desktop-file packaging/linux/io.github.areummon.Duragon.desktop \
+            --icon-file packaging/icons/icon.png --icon-filename io.github.areummon.Duragon \
             --output appimage
           mv Duragon-*.AppImage "dist-bundles/Duragon-${TAG}-x86_64.AppImage"
 
@@ -73,9 +73,9 @@ jobs:
         run: |
           sudo apt-get install -y flatpak flatpak-builder
           flatpak remote-add --user --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo
-          flatpak install --user -y flathub org.freedesktop.Platform//26.08 org.freedesktop.Sdk//26.08
-          flatpak-builder --user --force-clean --repo=flatpak-repo flatpak-build packaging/linux/dev.duragon.app.yml
-          flatpak build-bundle flatpak-repo "dist-bundles/Duragon-${TAG}-x86_64.flatpak" dev.duragon.app
+          flatpak install --user -y flathub org.freedesktop.Platform//26.08 org.freedesktop.Sdk//26.08 org.freedesktop.Sdk.Extension.rust-stable//26.08
+          flatpak-builder --user --force-clean --repo=flatpak-repo flatpak-build packaging/flatpak/io.github.areummon.Duragon.yml
+          flatpak build-bundle flatpak-repo "dist-bundles/Duragon-${TAG}-x86_64.flatpak" io.github.areummon.Duragon
           ls -lh dist-bundles
 
       - name: Upload Linux bundle

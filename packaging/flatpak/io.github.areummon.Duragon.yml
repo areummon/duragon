@@ -1,0 +1,52 @@
+id: io.github.areummon.Duragon
+runtime: org.freedesktop.Platform
+runtime-version: '26.08'
+sdk: org.freedesktop.Sdk
+sdk-extensions:
+  - org.freedesktop.Sdk.Extension.rust-stable
+command: duragon
+finish-args:
+  - --share=ipc
+  - --share=network
+  - --socket=wayland
+  - --socket=fallback-x11
+  - --socket=pulseaudio
+  - --device=dri
+  - --filesystem=xdg-documents
+  - --talk-name=org.freedesktop.Flatpak
+build-options:
+  append-path: /usr/lib/sdk/rust-stable/bin
+  env:
+    CARGO_HOME: /run/build/duragon/cargo
+    SHERPA_ONNX_ARCHIVE_DIR: /run/build/duragon/sherpa-onnx
+modules:
+  - name: duragon
+    buildsystem: simple
+    build-commands:
+      - cargo --offline fetch --manifest-path Cargo.toml
+      - cargo --offline build --release -p duragon-app --bin duragon
+      - cargo --offline build --release -p duragon-voice --bin duragon-voice
+      - install -Dm755 target/release/duragon /app/bin/duragon
+      - install -Dm755 target/release/duragon-voice /app/bin/duragon-voice
+      - install -Dm644 packaging/linux/io.github.areummon.Duragon.desktop -t /app/share/applications
+      - install -Dm644 packaging/linux/io.github.areummon.Duragon.metainfo.xml -t /app/share/metainfo
+      - install -Dm644 packaging/icons/32x32.png /app/share/icons/hicolor/32x32/apps/io.github.areummon.Duragon.png
+      - install -Dm644 packaging/icons/128x128.png /app/share/icons/hicolor/128x128/apps/io.github.areummon.Duragon.png
+      - install -Dm644 packaging/icons/128x128@2x.png /app/share/icons/hicolor/256x256/apps/io.github.areummon.Duragon.png
+      - install -Dm644 packaging/icons/icon.png /app/share/icons/hicolor/512x512/apps/io.github.areummon.Duragon.png
+      - install -Dm644 LICENSE /app/share/licenses/io.github.areummon.Duragon/LICENSE
+    sources:
+      - type: dir
+        path: ../..
+        skip: [target, .git, .flatpak-builder, flatpak-build, build-dir, .claude, .direnv]
+      - cargo-sources.json
+      - type: file
+        only-arches: [x86_64]
+        url: https://github.com/k2-fsa/sherpa-onnx/releases/download/v1.13.8/sherpa-onnx-v1.13.8-linux-x64-static-lib.tar.bz2
+        sha256: e1fdc5b67530e15741ef897fa5ffff297056f3bf0c6d829a27af9225a4c4b5a6
+        dest: sherpa-onnx
+      - type: file
+        only-arches: [aarch64]
+        url: https://github.com/k2-fsa/sherpa-onnx/releases/download/v1.13.8/sherpa-onnx-v1.13.8-linux-aarch64-static-lib.tar.bz2
+        sha256: 77983e3cf29aa60f2e531d249dbd01d15596530550c8db2e9e02fc6a655da6bb
+        dest: sherpa-onnx

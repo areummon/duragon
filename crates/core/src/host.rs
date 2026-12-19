@@ -4,7 +4,8 @@ use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
-pub const DEFAULT_APP_ID: &str = "dev.duragon.app";
+/// The desktop identity: Flatpak id, `.desktop` basename and the window app id the compositor matches to it.
+pub const DEFAULT_APP_ID: &str = "io.github.areummon.Duragon";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Sandbox {
@@ -134,7 +135,7 @@ mod tests {
     use super::*;
 
     fn flatpak() -> Sandbox {
-        Sandbox::Flatpak { app_id: "dev.duragon.app".into() }
+        Sandbox::Flatpak { app_id: "io.github.areummon.Duragon".into() }
     }
 
     fn launch() -> Launch {
@@ -145,7 +146,7 @@ mod tests {
                 EnvChange::Set("DO_NOT_TRACK".into(), "1".into()),
                 EnvChange::Remove("OPENAI_API_KEY".into()),
             ],
-            cwd: Some("/home/u/.var/app/dev.duragon.app/cache/duragon/w".into()),
+            cwd: Some("/home/u/.var/app/io.github.areummon.Duragon/cache/duragon/w".into()),
         }
     }
 
@@ -159,7 +160,7 @@ mod tests {
         assert_eq!(plan.program, "claude");
         assert_eq!(strings(&plan), ["-p", "hi there"]);
         assert_eq!(plan.env.len(), 2);
-        assert_eq!(plan.cwd.as_deref(), Some(Path::new("/home/u/.var/app/dev.duragon.app/cache/duragon/w")));
+        assert_eq!(plan.cwd.as_deref(), Some(Path::new("/home/u/.var/app/io.github.areummon.Duragon/cache/duragon/w")));
     }
 
     #[test]
@@ -171,7 +172,7 @@ mod tests {
             [
                 "--host",
                 "--watch-bus",
-                "--directory=/home/u/.var/app/dev.duragon.app/cache/duragon/w",
+                "--directory=/home/u/.var/app/io.github.areummon.Duragon/cache/duragon/w",
                 "--env=DO_NOT_TRACK=1",
                 "env",
                 "-u",
@@ -200,12 +201,12 @@ mod tests {
         assert_eq!(mcp_command(&Sandbox::None, Path::new("/opt/duragon"), args.clone()), ("/opt/duragon".into(), args.clone()));
         let (program, all) = mcp_command(&flatpak(), Path::new("/app/bin/duragon"), args);
         assert_eq!(program, "flatpak");
-        assert_eq!(all, ["run", "--command=duragon", "dev.duragon.app", "--notes-mcp", "/db"]);
+        assert_eq!(all, ["run", "--command=duragon", "io.github.areummon.Duragon", "--notes-mcp", "/db"]);
     }
 
     #[test]
     fn nothing_is_shared_with_the_host_outside_a_flatpak() {
-        let cache = OsStr::new("/home/u/.var/app/dev.duragon.app/cache");
+        let cache = OsStr::new("/home/u/.var/app/io.github.areummon.Duragon/cache");
         assert_eq!(shared_root(&Sandbox::None, Some(cache), None), None);
     }
 
@@ -213,8 +214,8 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn files_for_the_host_go_under_the_app_cache_in_a_flatpak() {
-        let cache = OsStr::new("/home/u/.var/app/dev.duragon.app/cache");
-        assert_eq!(shared_root(&flatpak(), Some(cache), None), Some(PathBuf::from("/home/u/.var/app/dev.duragon.app/cache/duragon")));
+        let cache = OsStr::new("/home/u/.var/app/io.github.areummon.Duragon/cache");
+        assert_eq!(shared_root(&flatpak(), Some(cache), None), Some(PathBuf::from("/home/u/.var/app/io.github.areummon.Duragon/cache/duragon")));
         assert_eq!(shared_root(&flatpak(), None, Some(OsStr::new("/home/u"))), Some(PathBuf::from("/home/u/.cache/duragon")));
         assert_eq!(shared_root(&flatpak(), Some(OsStr::new("rel")), None), None);
     }

@@ -13,7 +13,7 @@ conflicts=('duragon')
 
 _repo="$url/releases/download/v$pkgver"
 _raw="https://raw.githubusercontent.com/areummon/duragon/v$pkgver/packaging"
-source=("dev.duragon.app.desktop::$_raw/linux/dev.duragon.app.desktop"
+source=("io.github.areummon.Duragon.desktop::$_raw/linux/io.github.areummon.Duragon.desktop"
         "32x32.png::$_raw/icons/32x32.png"
         "128x128.png::$_raw/icons/128x128.png"
         "256x256.png::$_raw/icons/128x128@2x.png"
@@ -29,9 +29,9 @@ noextract=("duragon-$pkgver-x86_64.tar.gz" "duragon-$pkgver-aarch64.tar.gz")
 package() {
   install -d "$pkgdir/usr/bin"
   bsdtar -xf "duragon-$pkgver-$CARCH.tar.gz" -C "$pkgdir/usr/bin" duragon duragon-voice
-  install -Dm644 dev.duragon.app.desktop -t "$pkgdir/usr/share/applications"
+  install -Dm644 io.github.areummon.Duragon.desktop -t "$pkgdir/usr/share/applications"
   for size in 32x32 128x128 256x256 512x512; do
-    install -Dm644 "$size.png" "$pkgdir/usr/share/icons/hicolor/$size/apps/dev.duragon.app.png"
+    install -Dm644 "$size.png" "$pkgdir/usr/share/icons/hicolor/$size/apps/io.github.areummon.Duragon.png"
   done
   install -Dm644 LICENSE "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
 }

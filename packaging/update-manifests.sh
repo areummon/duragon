@@ -35,7 +35,7 @@ win_url="https://github.com/$REPO/releases/download/$tag/duragon-$tag-x86_64-pc-
 
 # Same order as the arch-independent source list in the PKGBUILD.
 common=()
-for p in packaging/linux/dev.duragon.app.desktop packaging/icons/32x32.png packaging/icons/128x128.png \
+for p in packaging/linux/io.github.areummon.Duragon.desktop packaging/icons/32x32.png packaging/icons/128x128.png \
          'packaging/icons/128x128@2x.png' packaging/icons/icon.png LICENSE; do
   common+=("$(raw_sha "$p")")
 done
