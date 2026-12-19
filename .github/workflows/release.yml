@@ -72,9 +72,9 @@ jobs:
       - name: Build Flatpak
         run: |
           sudo apt-get install -y flatpak
-          flatpak remote-add --user --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo
-          flatpak install --user -y flathub org.freedesktop.Platform//26.08 org.freedesktop.Sdk//26.08 org.freedesktop.Sdk.Extension.rust-stable//26.08 org.flatpak.Builder
-          flatpak run --filesystem="$GITHUB_WORKSPACE" --env=FLATPAK_USER_DIR="$HOME/.local/share/flatpak" org.flatpak.Builder --user --disable-rofiles-fuse --force-clean --repo=flatpak-repo flatpak-build packaging/flatpak/io.github.areummon.Duragon.yml
+          sudo flatpak remote-add --system --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo
+          sudo flatpak install --system -y flathub org.freedesktop.Platform//26.08 org.freedesktop.Sdk//26.08 org.freedesktop.Sdk.Extension.rust-stable//26.08 org.flatpak.Builder
+          flatpak run --filesystem="$GITHUB_WORKSPACE" org.flatpak.Builder --disable-rofiles-fuse --force-clean --repo=flatpak-repo flatpak-build packaging/flatpak/io.github.areummon.Duragon.yml
           flatpak build-bundle flatpak-repo "dist-bundles/Duragon-${TAG}-x86_64.flatpak" io.github.areummon.Duragon
           ls -lh dist-bundles
 
