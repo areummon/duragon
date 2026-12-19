@@ -43,8 +43,21 @@ fn raw_inline(v: &Value, out: &mut String) {
     }
 }
 
+/// What an image contributes to every text derivation: AI readers never see pixels, so they learn it exists.
+pub fn image_placeholder(alt: &str) -> String {
+    if alt.is_empty() { "[image]".into() } else { format!("[image: {alt}]") }
+}
+
+fn raw_image_text(v: &Value) -> String {
+    image_placeholder(v.get("attrs").and_then(|a| a.get("alt")).and_then(Value::as_str).unwrap_or(""))
+}
+
 fn raw_blocks(v: &Value, out: &mut Vec<Block>) {
     let kind = v.get("type").and_then(Value::as_str);
+    if kind == Some("image") {
+        out.push(Block { text: raw_image_text(v), heading: false });
+        return;
+    }
     if matches!(kind, Some("title" | "paragraph" | "heading" | "codeBlock")) {
         let mut text = String::new();
         raw_inline(v, &mut text);
@@ -57,6 +70,10 @@ fn raw_blocks(v: &Value, out: &mut Vec<Block>) {
 }
 
 fn walk(n: &Node, out: &mut Vec<Block>) {
+    if let NodeType::Image { alt, .. } = n.ty() {
+        out.push(Block { text: image_placeholder(alt), heading: false });
+        return;
+    }
     if let NodeType::Opaque(v) = n.ty() {
         raw_blocks(v, out);
     } else if n.ty().is_textblock() {
@@ -70,6 +87,14 @@ fn walk(n: &Node, out: &mut Vec<Block>) {
 
 fn raw_append_block_text(v: &Value, first: &mut bool, out: &mut String) {
     let kind = v.get("type").and_then(Value::as_str);
+    if kind == Some("image") {
+        if !*first {
+            out.push('\n');
+        }
+        *first = false;
+        out.push_str(&raw_image_text(v));
+        return;
+    }
     if matches!(kind, Some("title" | "paragraph" | "heading" | "codeBlock")) {
         if !*first {
             out.push('\n');
@@ -84,6 +109,14 @@ fn raw_append_block_text(v: &Value, first: &mut bool, out: &mut String) {
 }
 
 pub(crate) fn append_block_text(n: &Node, first: &mut bool, out: &mut String) {
+    if let NodeType::Image { alt, .. } = n.ty() {
+        if !*first {
+            out.push('\n');
+        }
+        *first = false;
+        out.push_str(&image_placeholder(alt));
+        return;
+    }
     if let NodeType::Opaque(v) = n.ty() {
         raw_append_block_text(v, first, out);
     } else if n.ty().is_textblock() {

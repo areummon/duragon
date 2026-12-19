@@ -86,6 +86,11 @@ fn raw_block_texts(doc: &Value) -> Vec<String> {
         }
     }
     fn lines(n: &Value, out: &mut Vec<String>) {
+        if n.get("type").and_then(Value::as_str) == Some("image") {
+            let alt = n.get("attrs").and_then(|a| a.get("alt")).and_then(Value::as_str).unwrap_or("");
+            out.push(if alt.is_empty() { "[image]".into() } else { format!("[image: {alt}]") });
+            return;
+        }
         if matches!(n.get("type").and_then(Value::as_str), Some("paragraph" | "heading" | "title" | "codeBlock")) {
             out.push(inline(n));
         } else {

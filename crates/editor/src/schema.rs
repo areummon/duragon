@@ -72,6 +72,7 @@ pub enum Kind {
     ListItem,
     CodeBlock,
     HorizontalRule,
+    Image,
     HardBreak,
     NoteLink,
     Text,
@@ -92,13 +93,14 @@ impl Kind {
             Self::ListItem => NodeType::ListItem,
             Self::CodeBlock => NodeType::CodeBlock { language: None },
             Self::HorizontalRule => NodeType::HorizontalRule,
+            Self::Image => NodeType::Image { id: "".into(), ext: "".into(), alt: "".into(), w: 0, h: 0 },
             Self::HardBreak => NodeType::HardBreak,
             Self::NoteLink => NodeType::NoteLink { id: "".into(), title: "".into() },
             Self::Text | Self::Opaque => return None,
         })
     }
     pub fn is_leaf(self) -> bool {
-        matches!(self, Self::HorizontalRule | Self::HardBreak | Self::NoteLink | Self::Text | Self::Opaque)
+        matches!(self, Self::HorizontalRule | Self::Image | Self::HardBreak | Self::NoteLink | Self::Text | Self::Opaque)
     }
     pub fn is_inline(self) -> bool {
         matches!(self, Self::Text | Self::HardBreak | Self::NoteLink)
@@ -122,6 +124,8 @@ pub enum NodeType {
     ListItem,
     CodeBlock { language: Option<Arc<str>> },
     HorizontalRule,
+    /// A stored picture: `id` is the sha256 of the file (content-addressed under `attachments/`), `w` and `h` its pixel size.
+    Image { id: Arc<str>, ext: Arc<str>, alt: Arc<str>, w: u32, h: u32 },
     HardBreak,
     NoteLink { id: Arc<str>, title: Arc<str> },
     Text,
@@ -259,7 +263,7 @@ impl NodeType {
     pub fn is_leaf(&self) -> bool {
         matches!(
             self,
-            Self::HorizontalRule | Self::HardBreak | Self::NoteLink { .. } | Self::Text | Self::Opaque(_)
+            Self::HorizontalRule | Self::Image { .. } | Self::HardBreak | Self::NoteLink { .. } | Self::Text | Self::Opaque(_)
         )
     }
     /// A block that can stand in `block+` positions (everything but doc, title, list items and inline content).
@@ -273,6 +277,7 @@ impl NodeType {
                 | Self::OrderedList { .. }
                 | Self::CodeBlock { .. }
                 | Self::HorizontalRule
+                | Self::Image { .. }
         )
     }
     pub fn is_list(&self) -> bool {
@@ -330,6 +335,7 @@ impl NodeType {
             Self::ListItem => Kind::ListItem,
             Self::CodeBlock { .. } => Kind::CodeBlock,
             Self::HorizontalRule => Kind::HorizontalRule,
+            Self::Image { .. } => Kind::Image,
             Self::HardBreak => Kind::HardBreak,
             Self::NoteLink { .. } => Kind::NoteLink,
             Self::Text => Kind::Text,
@@ -348,6 +354,7 @@ impl NodeType {
             Self::ListItem => "listItem",
             Self::CodeBlock { .. } => "codeBlock",
             Self::HorizontalRule => "horizontalRule",
+            Self::Image { .. } => "image",
             Self::HardBreak => "hardBreak",
             Self::NoteLink { .. } => "noteLink",
             Self::Text => "text",

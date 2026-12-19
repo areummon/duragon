@@ -26,6 +26,7 @@ impl Set {
                 Kind::BulletList,
                 Kind::Heading,
                 Kind::HorizontalRule,
+                Kind::Image,
                 Kind::OrderedList,
                 Kind::CodeBlock,
             ],
@@ -252,6 +253,7 @@ mod tests {
             "listItem" => Kind::ListItem,
             "codeBlock" => Kind::CodeBlock,
             "horizontalRule" => Kind::HorizontalRule,
+            "image" => Kind::Image,
             "hardBreak" => Kind::HardBreak,
             "noteLink" => Kind::NoteLink,
             "text" => Kind::Text,
@@ -282,7 +284,7 @@ mod tests {
         let nodes = dump["nodes"].as_array().unwrap();
         let mut problems = Vec::new();
         let names: Vec<&str> = nodes.iter().map(|n| n["name"].as_str().unwrap()).collect();
-        let ours = ["doc", "title", "paragraph", "heading", "blockquote", "bulletList", "orderedList", "listItem", "codeBlock", "horizontalRule", "hardBreak", "noteLink", "text"];
+        let ours = ["doc", "title", "paragraph", "heading", "blockquote", "bulletList", "orderedList", "listItem", "codeBlock", "horizontalRule", "image", "hardBreak", "noteLink", "text"];
         for n in &names {
             if !ours.contains(n) {
                 problems.push(format!("the oracle schema has node `{n}`, which the Rust schema lacks"));

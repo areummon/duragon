@@ -21,6 +21,8 @@ fn sample() -> Value {
                 {"type": "bulletList", "content": [{"type": "listItem", "content": [{"type": "paragraph"}]}]}]}]},
         {"type": "codeBlock", "attrs": {"language": "rust"}, "content": [{"type": "text", "text": "fn main() {}"}]},
         {"type": "horizontalRule"},
+        {"type": "image", "attrs": {"alt": "a cat", "ext": "png", "height": 20, "id": "abc123", "width": 30}},
+        {"type": "image", "attrs": {"alt": "", "ext": "jpg", "height": 5, "id": "def456", "width": 5}},
         {"type": "paragraph"}
     ]})
 }
@@ -314,4 +316,95 @@ fn a_doc_tiptap_paste_made_loads_and_saves_unchanged() {
     want["content"].as_array_mut().unwrap().push(json!({"type": "paragraph"}));
     assert_eq!(to_json(&doc), want);
     assert_eq!(saved, stored);
+}
+
+#[test]
+fn image_reads_as_a_placeholder_block_in_every_text_derivation() {
+    let doc = parse_doc(&sample(), "Welcome").unwrap();
+    doc.check().unwrap();
+    let plain = text::plain(&doc);
+    assert!(plain.contains("}\n[image: a cat]\n[image]\n"), "{plain}");
+    let texts = text::block_texts(&doc);
+    assert!(texts.contains(&"[image: a cat]".to_string()) && texts.contains(&"[image]".to_string()));
+    let r = corpus::check_note("n", "Welcome", &sample());
+    assert!(r.round_trip.is_ok() && r.text.is_ok(), "{:?} {:?}", r.round_trip, r.text);
+    assert_eq!(r.opaque, 0);
+}
+
+#[test]
+fn image_with_unknown_attrs_stays_opaque_and_still_reads_as_a_placeholder() {
+    let stored = json!({"type": "doc", "content": [
+        {"type": "title", "content": [{"type": "text", "text": "T"}]},
+        {"type": "image", "attrs": {"alt": "x", "ext": "png", "id": "a", "width": 1, "height": 1, "future": true}},
+        {"type": "paragraph"}]});
+    let doc = parse_doc(&stored, "T").unwrap();
+    assert_eq!(to_json(&doc), stored);
+    let r = corpus::check_note("n", "T", &stored);
+    assert!(r.text.is_ok(), "{:?}", r.text);
+    assert_eq!(text::plain(&doc), "T\n[image: x]\n");
+}
+
+fn image_ty(alt: &str) -> duragon_editor::NodeType {
+    duragon_editor::NodeType::Image { id: "abc".into(), ext: "png".into(), alt: alt.into(), w: 40, h: 30 }
+}
+
+fn image_kinds(s: &EditorState) -> Vec<&'static str> {
+    s.doc.children().iter().map(|c| c.ty().name()).map(|n| if n == "image" { "image" } else { "other" }).collect()
+}
+
+#[test]
+fn insert_image_adds_a_block_after_the_line_and_moves_the_caret_past_it() {
+    let mut s = plain("hello");
+    s.selection = Selection::cursor(Pos::new(10));
+    let s = s.apply(commands::insert_image(&s, image_ty("cat"), 1).tr.expect("inserts")).state;
+    s.doc.check().unwrap();
+    assert_eq!(image_kinds(&s), ["other", "other", "image", "other"]);
+    assert_eq!(text::plain(&s.doc), "Hello\nhello\n[image: cat]\n");
+    assert!(matches!(s.selection, Selection::Text { .. }), "{:?}", s.selection);
+}
+
+#[test]
+fn insert_image_on_an_empty_line_replaces_it() {
+    let j = json!({"type": "doc", "content": [{"type": "title", "content": [{"type": "text", "text": "Hello"}]}, {"type": "paragraph"}]});
+    let mut s = EditorState::new(parse_doc(&j, "").unwrap());
+    s.selection = Selection::cursor(Pos::new(8));
+    let s = s.apply(commands::insert_image(&s, image_ty(""), 1).tr.expect("inserts")).state;
+    s.doc.check().unwrap();
+    assert_eq!(text::plain(&s.doc), "Hello\n[image]\n");
+}
+
+#[test]
+fn insert_image_is_refused_in_the_title() {
+    let mut s = plain("x");
+    s.selection = Selection::cursor(Pos::new(2));
+    assert!(commands::insert_image(&s, image_ty("a"), 1).tr.is_none());
+}
+
+#[test]
+fn a_selected_image_is_removed_by_backspace_and_by_delete() {
+    for key in [commands::Key::Backspace, commands::Key::Delete] {
+        let mut s = plain("hello");
+        s.selection = Selection::cursor(Pos::new(10));
+        let mut s = s.apply(commands::insert_image(&s, image_ty("cat"), 1).tr.unwrap()).state;
+        let at = Pos::new(s.doc.child(0).size() + s.doc.child(1).size());
+        s.selection = Selection::Node { pos: at };
+        let out = commands::key(&s, key, 2);
+        assert!(out.handled);
+        let s = s.apply(out.tr.expect("removes")).state;
+        assert!(!image_kinds(&s).contains(&"image"), "{key:?}");
+        assert_eq!(text::plain(&s.doc), "Hello\nhello\n");
+    }
+}
+
+#[test]
+fn an_inserted_image_round_trips_through_saved_json() {
+    let mut s = plain("hello");
+    s.selection = Selection::cursor(Pos::new(10));
+    let s = s.apply(commands::insert_image(&s, image_ty("cat"), 1).tr.unwrap()).state;
+    let saved = to_saved_json(&s.doc);
+    assert_eq!(
+        saved["content"][2],
+        json!({"type": "image", "attrs": {"alt": "cat", "ext": "png", "height": 30, "id": "abc", "width": 40}})
+    );
+    assert_eq!(to_saved_json(&parse_doc(&saved, "Hello").unwrap()), saved);
 }

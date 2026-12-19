@@ -1092,6 +1092,17 @@ pub fn exit_code(state: &EditorState, time_ms: u64) -> Cmd {
 
 /// Inserts a `horizontalRule` block and moves the caret into the following paragraph.
 pub fn insert_horizontal_rule(state: &EditorState, time_ms: u64) -> Cmd {
+    insert_leaf_block(state, time_ms, NodeType::HorizontalRule)
+}
+
+/// Inserts an `image` block (replacing an empty line, else after the current block) and moves the caret into the
+/// following paragraph. `ty` must be a `NodeType::Image`.
+pub fn insert_image(state: &EditorState, ty: NodeType, time_ms: u64) -> Cmd {
+    debug_assert!(matches!(ty, NodeType::Image { .. }));
+    insert_leaf_block(state, time_ms, ty)
+}
+
+fn insert_leaf_block(state: &EditorState, time_ms: u64, ty: NodeType) -> Cmd {
     run(state, Origin::Command, time_ms, |tr| {
         let doc = tr.doc().clone();
         let sel = tr.selection();
@@ -1103,7 +1114,7 @@ pub fn insert_horizontal_rule(state: &EditorState, time_ms: u64) -> Cmd {
         let block_after = Pos::new(from.after(from.depth()));
         let empty = from.parent().content_size() == 0;
         if empty {
-            if tr.replace_with(block_before, block_after, vec![Node::leaf(NodeType::HorizontalRule)]).is_err() {
+            if tr.replace_with(block_before, block_after, vec![Node::leaf(ty.clone())]).is_err() {
                 return false;
             }
             let after_hr = Pos::new(block_before.get() + 1);
@@ -1120,7 +1131,7 @@ pub fn insert_horizontal_rule(state: &EditorState, time_ms: u64) -> Cmd {
             tr.set_selection(near);
             true
         } else {
-            if tr.insert(block_after, vec![Node::leaf(NodeType::HorizontalRule)]).is_err() {
+            if tr.insert(block_after, vec![Node::leaf(ty.clone())]).is_err() {
                 return false;
             }
             let after_hr = Pos::new(block_after.get() + 1);

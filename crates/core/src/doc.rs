@@ -54,10 +54,27 @@ fn push_inline(n: &Value, out: &mut String) {
     }
 }
 
+/// What an image block reads as in every text derivation. AI readers never see pixels, so this is how they learn
+/// an image is there; the editor crate keeps an identical copy and the corpus tests hold them equal.
+fn image_text(n: &Value) -> String {
+    match n.get("attrs").and_then(|a| a.get("alt")).and_then(Value::as_str) {
+        Some(alt) if !alt.is_empty() => format!("[image: {alt}]"),
+        _ => "[image]".into(),
+    }
+}
+
 /// Block text joined by newlines. The frontend derives `plain` the same way.
 pub fn plain_text(doc: &Value) -> String {
     fn walk(n: &Value, out: &mut String, first: &mut bool) {
         let kind = n.get("type").and_then(Value::as_str);
+        if kind == Some("image") {
+            if !*first {
+                out.push('\n');
+            }
+            *first = false;
+            out.push_str(&image_text(n));
+            return;
+        }
         if matches!(kind, Some("title" | "paragraph" | "heading" | "codeBlock")) {
             if !*first {
                 out.push('\n');
@@ -80,6 +97,10 @@ pub fn plain_text(doc: &Value) -> String {
 pub fn blocks(doc: &Value) -> Vec<Block> {
     fn walk(n: &Value, out: &mut Vec<Block>) {
         let kind = n.get("type").and_then(Value::as_str);
+        if kind == Some("image") {
+            out.push(Block { text: image_text(n), heading: false });
+            return;
+        }
         if matches!(kind, Some("title" | "paragraph" | "heading" | "codeBlock")) {
             let mut text = String::new();
             push_inline(n, &mut text);
