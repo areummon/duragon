@@ -1832,7 +1832,7 @@ impl Draw<'_, '_> {
             Container::Image { id, alt, w, h, rel_pos, ext } => {
                 let pos = Pos::new(self.origin.get() + *rel_pos);
                 let selected = self.node_sel == Some(pos);
-                let (dw, dh) = if *w == 0 || *h == 0 { (320.0, 240.0) } else { (*w as f32, *h as f32) };
+                let (dw, dh) = super::images::display_size(*w, *h, f32::MAX);
                 let pic = match super::images::lookup(id) {
                     Some(p) => p,
                     None => {

@@ -175,6 +175,12 @@ mod tests {
         Container::Text { leaf: 0, role: TextRole::Heading(level) }
     }
 
+
+    #[test]
+    fn a_tall_image_is_estimated_at_its_capped_height() {
+        let tall = Node::leaf(NodeType::Image { id: "a".into(), ext: "png".into(), alt: "".into(), w: 600, h: 2000 });
+        assert_eq!(estimate(&tall, 800.0, 16.0), super::super::images::MAX_HEIGHT);
+    }
     #[test]
     fn consecutive_paragraphs_use_para_gap_while_other_blocks_use_baseline_grid() {
         let title = Container::Text { leaf: 0, role: TextRole::Title };
