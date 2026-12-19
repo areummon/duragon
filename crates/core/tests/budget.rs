@@ -79,12 +79,12 @@ fn para(words: usize, tag: &str) -> String {
 
 /// A note of 40 paragraphs of 50 words under 4 headings, the cursor in paragraph 25.
 fn long_note() -> Vec<Block> {
-    let mut blocks = vec![Block { text: "Biology".into(), heading: true }];
+    let mut blocks = vec![Block { text: "Biology".into(), heading: true, image: None }];
     for p in 0..40 {
         if p % 10 == 0 {
-            blocks.push(Block { text: format!("Chapter {}", p / 10), heading: true });
+            blocks.push(Block { text: format!("Chapter {}", p / 10), heading: true, image: None });
         }
-        blocks.push(Block { text: para(50, &format!("p{p}w")), heading: false });
+        blocks.push(Block { text: para(50, &format!("p{p}w")), heading: false, image: None });
     }
     blocks
 }
@@ -171,7 +171,7 @@ fn never_cut_sections_survive_any_budget() {
 fn a_single_huge_paragraph_shrinks_around_the_target() {
     let text = para(20_000, "w");
     let target = "w12000 w12001 w12002";
-    let blocks = vec![Block { text: "Huge".into(), heading: true }, Block { text: text.clone(), heading: false }];
+    let blocks = vec![Block { text: "Huge".into(), heading: true, image: None }, Block { text: text.clone(), heading: false, image: None }];
     let (out, cut) = fit(&target_payload("Huge", &blocks, target, 0, TargetIs::JustWritten, &[], "Duragon"), 2_000);
     assert!(!cut.is_empty());
     assert!(tokens(&out) <= 2_000);

@@ -45,6 +45,7 @@ fn request(kind: ProviderKind) -> AiRequest {
         notes_exclude: None,
         mcp_server: None,
         db: None,
+        images: vec![],
     }
 }
 

@@ -9,6 +9,7 @@ use super::runner::{AiError, AiRequest, WebAccess};
 use super::schema_util::{extract_json, gemini_schema, has_required, json_instruction, strict_schema, strip_nulls};
 use super::search::{run_web_fetch_tool, run_web_search_tool};
 use super::tools::{anthropic_tools, gemini_declarations, openai_tools};
+use super::vision::{self, Sight};
 use crate::credentials::validate_base_url;
 use crate::model::{is_openrouter_url, ThinkingLevel};
 
@@ -103,8 +104,9 @@ pub async fn run_openai(req: &AiRequest) -> Result<Value, AiError> {
     let system = format!("{}{}", req.system_prompt, json_instruction(&req.schema));
     let mut messages = vec![
         json!({ "role": "system", "content": system }),
-        json!({ "role": "user", "content": req.payload }),
+        json!({ "role": "user", "content": vision::openai_content(&req.payload, &req.images) }),
     ];
+    let mut dropped_images = false;
 
     let strict = strict_schema(&req.schema);
     let mut use_json_schema = true;
@@ -158,6 +160,16 @@ pub async fn run_openai(req: &AiRequest) -> Result<Value, AiError> {
             .map_err(|e| AiError::Failed(format!("{} read failed: {e}", req.provider.name)))?;
 
         if !status.is_success() {
+            // A model that can't be told apart by name may not read pictures: ask once more without them.
+            if matches!(status.as_u16(), 400 | 413 | 415 | 422)
+                && !req.images.is_empty()
+                && !dropped_images
+                && vision::sees_images(&req.provider, &req.model) == Sight::Unknown
+            {
+                dropped_images = true;
+                messages[1]["content"] = json!(req.payload);
+                continue;
+            }
             // Fall back cleanly if an OpenAI-compatible endpoint rejects `reasoning_effort` or `json_schema`.
             if status.as_u16() == 400 && send_reasoning {
                 send_reasoning = false;
@@ -169,6 +181,10 @@ pub async fn run_openai(req: &AiRequest) -> Result<Value, AiError> {
             }
             let preview: String = text.chars().take(350).collect();
             return fail(format!("{} HTTP {}: {preview}", req.provider.name, status.as_u16()));
+        }
+        if dropped_images {
+            vision::remember_blind(&req.provider.id, &req.model);
+            dropped_images = false;
         }
         rounds += 1;
 
@@ -255,7 +271,7 @@ pub async fn run_anthropic(req: &AiRequest) -> Result<Value, AiError> {
         "{}\n\nWhen you have your final answer, call the `respond` tool with it. Do not write it as text.",
         req.system_prompt
     );
-    let mut messages = vec![json!({ "role": "user", "content": req.payload })];
+    let mut messages = vec![json!({ "role": "user", "content": vision::anthropic_content(&req.payload, &req.images) })];
     let mut thinking = if req.thinking == ThinkingLevel::Default { Thinking::ModelsOwn } else { Thinking::Effort };
     let mut rounds = 0;
 
@@ -408,7 +424,7 @@ pub async fn run_gemini(req: &AiRequest) -> Result<Value, AiError> {
 
     let mut contents = vec![json!({
         "role": "user",
-        "parts": [{ "text": req.payload }]
+        "parts": vision::gemini_parts(&req.payload, &req.images)
     })];
 
     for _round in 0..MAX_TOOL_ROUNDS {

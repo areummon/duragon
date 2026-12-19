@@ -18,6 +18,7 @@ use super::notes_mcp::{McpLaunch, NotesSearch};
 use super::quiet::cli_command;
 use super::search::SearchClient;
 use super::veil::Veil;
+use super::vision::PreparedImage;
 use crate::db::Db;
 use crate::private::WorkDir;
 use crate::model::{AiTask, ProviderConfig, ProviderKind, ThinkingLevel};
@@ -115,6 +116,8 @@ pub struct AiRequest {
     pub mcp_server: Option<NotesSearch>,
     /// Database handle for in-process notes search in HTTP/local providers.
     pub db: Option<Db>,
+    /// The note's pictures, for a model that can see them. Empty unless the writer turned images on.
+    pub images: Vec<PreparedImage>,
 }
 
 impl AiRequest {
@@ -352,6 +355,9 @@ pub(super) async fn run_ai_with_window(mut req: AiRequest, local_window: Option<
     );
     req.system_prompt = veil.cover_owned(req.system_prompt);
     req.payload = veil.cover_owned(req.payload);
+    for image in &mut req.images {
+        image.label = veil.cover_owned(std::mem::take(&mut image.label));
+    }
     req.system_prompt.push_str(veil.note());
     run_provider(req, local_window).await.map(|answer| veil.uncover(answer))
 }

@@ -9,6 +9,7 @@ use super::http::run_tool;
 use super::runner::{AiError, AiRequest};
 use super::schema_util::{extract_json, has_required, json_instruction, strict_schema};
 use super::tools::openai_tools;
+use super::vision::{self, Sight};
 use crate::credentials::{self, CredentialsStore};
 use crate::db::Db;
 use crate::model::{ProviderConfig, ProviderKind, ThinkingLevel};
@@ -41,6 +42,8 @@ enum Api {
 struct Model {
     name: String,
     window: Option<usize>,
+    /// What the server says about the model reading pictures, when it says.
+    sight: Sight,
 }
 
 struct Reply {
@@ -54,11 +57,21 @@ struct Asks {
     web_search: bool,
     thinking: bool,
     schema: bool,
+    images: bool,
 }
 
 impl Asks {
     fn has_tools(&self) -> bool {
         self.notes || self.web_search
+    }
+}
+
+/// Ollama lists what a model can do, and `vision` among them means it reads pictures.
+fn sight_of(m: &Value) -> Sight {
+    match m["capabilities"].as_array() {
+        Some(c) if c.iter().any(|c| c == "vision") => Sight::Yes,
+        Some(c) if !c.is_empty() => Sight::No,
+        _ => Sight::Unknown,
     }
 }
 
@@ -92,7 +105,7 @@ impl Api {
         let window = |v: &Value| v.as_u64().map(|n| n as usize);
         let named = |list: &Value, key: &str, window_of: &dyn Fn(&Value) -> Option<usize>| -> Vec<Model> {
             let all = list.as_array().into_iter().flatten();
-            all.filter_map(|m| Some(Model { name: m[key].as_str()?.to_string(), window: window_of(m) })).collect()
+            all.filter_map(|m| Some(Model { name: m[key].as_str()?.to_string(), window: window_of(m), sight: sight_of(m) })).collect()
         };
         match self {
             Api::Ollama(_) => {
@@ -193,10 +206,28 @@ pub async fn local_models(db: &Db, store: &CredentialsStore, provider_id: &str) 
     Ok(models.into_iter().map(|m| m.name).collect())
 }
 
+/// The writer's turn, with the note's pictures when `images`.
+fn user_message(api: &Api, req: &AiRequest, images: bool) -> Value {
+    let images: &[vision::PreparedImage] = if images { &req.images } else { &[] };
+    match api {
+        Api::Ollama(_) => vision::ollama_message(&req.payload, images),
+        Api::OpenAi(_) => json!({ "role": "user", "content": vision::openai_content(&req.payload, images) }),
+    }
+}
+
 async fn window(req: &AiRequest) -> Result<Option<usize>, AiError> {
     let models = list(&req.provider, req.api_key.as_deref()).await?;
     let listed = models.into_iter().find(|m| m.name == req.model.trim()).and_then(|m| m.window);
     Ok(listed.or((req.provider.kind == ProviderKind::Ollama).then_some(OLLAMA_WINDOW)))
+}
+
+/// Whether a server the writer runs says its model reads pictures. A server that can't be asked is not known to be blind.
+pub(super) async fn sees_images_on_server(req: &AiRequest) -> Sight {
+    if req.provider.kind != ProviderKind::Ollama {
+        return Sight::Unknown;
+    }
+    let Ok(models) = list(&req.provider, req.api_key.as_deref()).await else { return Sight::Unknown };
+    models.into_iter().find(|m| m.name == req.model.trim()).map_or(Sight::Unknown, |m| m.sight)
 }
 
 pub(super) async fn payload_budget_and_window(req: &AiRequest, budget: usize) -> Result<(usize, Option<usize>), AiError> {
@@ -235,15 +266,29 @@ pub(super) async fn run_local_with_window(req: &AiRequest, known_window: Option<
         web_search: req.web.custom().is_some(),
         thinking: req.thinking != ThinkingLevel::Default,
         schema: true,
+        images: !req.images.is_empty(),
     };
     let mut messages = vec![
         json!({ "role": "system", "content": format!("{}{}", req.system_prompt, json_instruction(&req.schema)) }),
-        json!({ "role": "user", "content": req.payload }),
+        user_message(&api, req, asks.images),
     ];
+    let mut dropped_images = false;
     let mut rounds = 0;
     loop {
         let body = match send(&req.provider, req.api_key.as_deref(), api.chat(req, &messages, &asks, window)).await? {
-            Ok(body) => body,
+            Ok(body) => {
+                if dropped_images {
+                    vision::remember_blind(&req.provider.id, &req.model);
+                    dropped_images = false;
+                }
+                body
+            }
+            Err((400 | 413 | 415 | 422 | 500, _)) if asks.images => {
+                asks.images = false;
+                dropped_images = true;
+                messages[1] = user_message(&api, req, false);
+                continue;
+            }
             Err((400 | 500, _)) if asks.thinking => {
                 asks.thinking = false;
                 continue;

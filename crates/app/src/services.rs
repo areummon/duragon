@@ -72,6 +72,7 @@ impl Services {
         let credentials = CredentialsStore::new(dirs.credentials());
         let mut ai = Ai::new(db.clone(), events.clone());
         ai.credentials = Some(credentials.clone());
+        ai.root = dirs.root().to_path_buf();
         match std::env::current_exe() {
             Ok(exe) => ai.notes_search = Some(NotesSearch { exe, db: dirs.db() }),
             Err(e) => eprintln!("duragon: notes search unavailable: {e}"),

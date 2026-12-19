@@ -34,6 +34,7 @@ fn request(dir: &Path) -> AiRequest {
         notes_exclude: None,
         mcp_server: None,
         db: None,
+        images: vec![],
     }
 }
 

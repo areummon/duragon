@@ -102,7 +102,7 @@ pub fn store(root: &Path, bytes: &[u8]) -> Result<ImageRef> {
 
 /// Writes `bytes` to a temp file, flushes it to disk, renames it over `target`, then flushes the folder, so a crash
 /// leaves either no file or the whole one. The temp file is removed if any step fails.
-fn write_durably(folder: &Path, target: &Path, id: &str, bytes: &[u8]) -> Result<()> {
+pub(crate) fn write_durably(folder: &Path, target: &Path, id: &str, bytes: &[u8]) -> Result<()> {
     use std::io::Write;
     std::fs::create_dir_all(folder).context("could not create the attachments folder")?;
     let tmp = folder.join(format!("{id}.{}.tmp", uuid::Uuid::new_v4().simple()));

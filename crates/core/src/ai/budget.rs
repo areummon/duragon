@@ -2,6 +2,13 @@
 //! `fit` cuts them in that order until the text fits.
 use std::collections::BTreeSet;
 
+use crate::doc::ImageAttr;
+
+/// What one attached image counts against a task's budget, in tokens.
+pub const IMAGE_TOKENS: usize = 1_600;
+/// The most images one call carries.
+pub const MAX_IMAGES: usize = 4;
+
 /// Chars / 4, rounded up: more than the tokenizer counts for most text, so a fitted payload stays under.
 pub fn tokens(s: &str) -> usize {
     s.chars().count().div_ceil(4)
@@ -29,21 +36,36 @@ pub enum Unit {
     Threads,
 }
 
+/// An image in the note, carried beside the section that reads as its `[image: alt]`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SectionImage {
+    pub attr: ImageAttr,
+    /// What the note's text says in its place, such as `[image: cat]`.
+    pub marker: String,
+    /// How far it sits from the focus, in pieces of the note. The nearest are sent first.
+    pub rank: usize,
+}
+
 /// A section with neither `shorten` nor `drop` is never cut.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Section {
     pub text: String,
+    pub image: Option<SectionImage>,
     pub shorten: Option<(Step, String)>,
     pub drop: Option<(Step, Unit)>,
 }
 
 impl Section {
     pub fn keep(text: impl Into<String>) -> Self {
-        Self { text: text.into(), shorten: None, drop: None }
+        Self { text: text.into(), image: None, shorten: None, drop: None }
     }
 
     pub fn droppable(text: impl Into<String>, at: Step, unit: Unit) -> Self {
         Self { drop: Some((at, unit)), ..Self::keep(text) }
+    }
+
+    pub fn with_image(self, image: Option<SectionImage>) -> Self {
+        Self { image, ..self }
     }
 
     pub fn shortened(self, at: Step, short: Option<String>) -> Self {
@@ -64,6 +86,30 @@ const MARKER_CHARS: usize = 48;
 /// The sections' text cut to `budget_tokens`, and the stages that gave way. Under budget it is the plain concatenation.
 /// Sections that are never cut stay even when they alone are over budget.
 pub fn fit(sections: &[Section], budget_tokens: usize) -> (String, BTreeSet<Stage>) {
+    let fitted = fit_images(sections, budget_tokens, false);
+    (fitted.text, fitted.stages)
+}
+
+/// A payload cut to its budget, with the images whose sections stayed.
+pub struct Fitted {
+    pub text: String,
+    pub stages: BTreeSet<Stage>,
+    /// In note order.
+    pub images: Vec<SectionImage>,
+}
+
+/// `fit`, and when `with_images`, the up to `MAX_IMAGES` images nearest the focus too, each counted as `IMAGE_TOKENS`
+/// before the text is cut. An image whose section is cut goes with it, and its tokens are not given back.
+pub fn fit_images(sections: &[Section], budget_tokens: usize, with_images: bool) -> Fitted {
+    let mut picked: Vec<usize> = Vec::new();
+    if with_images {
+        let mut near: Vec<usize> = (0..sections.len()).filter(|&i| sections[i].image.is_some()).collect();
+        near.sort_by_key(|&i| sections[i].image.as_ref().map_or(0, |im| im.rank));
+        near.truncate(MAX_IMAGES);
+        near.sort_unstable();
+        picked = near;
+    }
+    let budget_tokens = budget_tokens.saturating_sub(picked.len() * IMAGE_TOKENS);
     let limit = budget_tokens.saturating_mul(4);
     let len = |i: usize, cut: Cut| match cut {
         Cut::Whole => sections[i].text.chars().count(),
@@ -108,7 +154,8 @@ pub fn fit(sections: &[Section], budget_tokens: usize) -> (String, BTreeSet<Stag
         }
         cut_stages.insert(stage);
     }
-    (render(sections, &cuts), cut_stages)
+    let images = picked.into_iter().filter(|&i| cuts[i] != Cut::Gone).filter_map(|i| sections[i].image.clone()).collect();
+    Fitted { text: render(sections, &cuts), stages: cut_stages, images }
 }
 
 fn render(sections: &[Section], cuts: &[Cut]) -> String {

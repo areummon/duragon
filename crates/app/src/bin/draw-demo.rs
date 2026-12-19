@@ -33,6 +33,7 @@ fn main() {
         notes_exclude: None,
         mcp_server: None,
         db: None,
+        images: vec![],
     };
     eprintln!("draw-demo: model {}", req.model);
     let rt = tokio::runtime::Runtime::new().expect("runtime");

@@ -1,7 +1,7 @@
 //! System prompts, output schemas and payload builders for every AI task.
 use serde_json::{json, Value};
 
-use super::budget::{Section, Stage, Step, Unit};
+use super::budget::{Section, SectionImage, Stage, Step, Unit};
 use crate::doc::Block;
 use crate::model::{AiTask, Author, Frequency, Message, Riddler, Thread, ThreadStatus, Tone};
 
@@ -329,7 +329,7 @@ const PIECE_CHARS: usize = 1_000;
 fn note_sections(title: &str, blocks: &[Block], focus: &str, nth: usize) -> Vec<Section> {
     let plain = blocks.iter().map(|b| b.text.as_str()).collect::<Vec<_>>().join("\n");
     let focus = locate(&plain, focus, nth);
-    let mut pieces: Vec<(&str, bool)> = Vec::new();
+    let mut pieces: Vec<(&str, bool, Option<&Block>)> = Vec::new();
     let mut texts: Vec<String> = blocks.iter().map(|b| format!("{}\n", b.text)).collect();
     if texts.is_empty() {
         texts.push("\n".into());
@@ -338,13 +338,14 @@ fn note_sections(title: &str, blocks: &[Block], focus: &str, nth: usize) -> Vec<
     let mut kept: Vec<usize> = Vec::new();
     for (i, text) in texts.iter().enumerate() {
         let heading = blocks.get(i).is_some_and(|b| b.heading);
-        for piece in split_pieces(text) {
+        for (n, piece) in split_pieces(text).into_iter().enumerate() {
             let end = at + piece.len();
             let in_focus = focus.as_ref().is_some_and(|f| f.start < end && at < f.end.max(f.start + 1));
             if in_focus {
                 kept.push(pieces.len());
             }
-            pieces.push((piece, heading || in_focus));
+            let image_block = blocks.get(i).filter(|b| n == 0 && b.image.is_some());
+            pieces.push((piece, heading || in_focus, image_block));
             at = end;
         }
     }
@@ -352,12 +353,16 @@ fn note_sections(title: &str, blocks: &[Block], focus: &str, nth: usize) -> Vec<
     let distance = |k: usize| if k < lo { lo - k } else { k.saturating_sub(hi) };
     let far = (0..pieces.len()).map(distance).max().unwrap_or(0);
     let mut out = vec![Section::keep(format!("NOTE TITLE: {title}\nNOTE TEXT:\n"))];
-    for (k, (piece, keep)) in pieces.into_iter().enumerate() {
-        out.push(if keep {
+    for (k, (piece, keep, image_block)) in pieces.into_iter().enumerate() {
+        let image = image_block.and_then(|b| {
+            Some(SectionImage { attr: b.image.clone()?, marker: b.text.clone(), rank: distance(k) })
+        });
+        let section = if keep {
             Section::keep(piece)
         } else {
             Section::droppable(piece, Step(Stage::DistantNote, far - distance(k)), Unit::Words)
-        });
+        };
+        out.push(section.with_image(image));
     }
     out
 }

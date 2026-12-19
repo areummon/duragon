@@ -34,6 +34,21 @@ pub fn doc(blocks: Vec<Value>) -> Value {
 pub struct Block {
     pub text: String,
     pub heading: bool,
+    /// The file an image block shows, when its attrs name one.
+    pub image: Option<ImageAttr>,
+}
+
+/// Which stored attachment an image block points at, as its attrs say it. Untrusted until `attachments::path` accepts it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ImageAttr {
+    pub id: String,
+    pub ext: String,
+}
+
+fn image_attr(n: &Value) -> Option<ImageAttr> {
+    let attrs = n.get("attrs")?;
+    let get = |k: &str| attrs.get(k).and_then(Value::as_str).map(str::to_string);
+    Some(ImageAttr { id: get("id")?, ext: get("ext")? })
 }
 
 fn push_inline(n: &Value, out: &mut String) {
@@ -98,13 +113,13 @@ pub fn blocks(doc: &Value) -> Vec<Block> {
     fn walk(n: &Value, out: &mut Vec<Block>) {
         let kind = n.get("type").and_then(Value::as_str);
         if kind == Some("image") {
-            out.push(Block { text: image_text(n), heading: false });
+            out.push(Block { text: image_text(n), heading: false, image: image_attr(n) });
             return;
         }
         if matches!(kind, Some("title" | "paragraph" | "heading" | "codeBlock")) {
             let mut text = String::new();
             push_inline(n, &mut text);
-            out.push(Block { text, heading: matches!(kind, Some("title" | "heading")) });
+            out.push(Block { text, heading: matches!(kind, Some("title" | "heading")), image: None });
         } else {
             for c in children(n) {
                 walk(c, out);

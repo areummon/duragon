@@ -91,6 +91,7 @@ fn request(kind: ProviderKind, url: &str) -> AiRequest {
         notes_exclude: None,
         mcp_server: None,
         db: None,
+        images: vec![],
     }
 }
 
