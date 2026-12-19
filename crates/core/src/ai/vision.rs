@@ -227,3 +227,138 @@ fn shrink(bytes: &[u8]) -> Option<(Vec<u8>, &'static str)> {
 fn has_see_through_pixels(img: &DynamicImage) -> bool {
     img.color().has_alpha() && img.to_rgba8().pixels().any(|p| p.0[3] < 255)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use image::{ImageBuffer, Rgb, Rgba};
+
+    fn encode(img: DynamicImage, format: ImageFormat) -> Vec<u8> {
+        let mut out = Cursor::new(Vec::new());
+        img.write_to(&mut out, format).unwrap();
+        out.into_inner()
+    }
+
+    fn rgb(w: u32, h: u32) -> DynamicImage {
+        DynamicImage::ImageRgb8(ImageBuffer::from_pixel(w, h, Rgb([200u8, 40, 40])))
+    }
+
+    fn size_of(bytes: &[u8]) -> (u32, u32) {
+        let img = image::load_from_memory(bytes).unwrap();
+        (img.width(), img.height())
+    }
+
+    /// A jpeg with an EXIF segment spliced in after the SOI marker: an orientation tag, and a GPS pointer.
+    fn jpeg_with_exif(w: u32, h: u32, orientation: u16) -> Vec<u8> {
+        let plain = encode(rgb(w, h), ImageFormat::Jpeg);
+        let mut tiff = b"MM\0\x2a\0\0\0\x08".to_vec();
+        tiff.extend([0, 2, 0x01, 0x12, 0, 3, 0, 0, 0, 1]);
+        tiff.extend(orientation.to_be_bytes());
+        tiff.extend([0, 0]);
+        tiff.extend([0x88, 0x25, 0, 4, 0, 0, 0, 1, 0, 0, 0, 0x40]);
+        tiff.extend([0, 0, 0, 0, 0, 0]);
+        let mut seg = b"Exif\0\0".to_vec();
+        seg.extend(tiff);
+        let mut out = vec![0xFF, 0xD8, 0xFF, 0xE1];
+        out.extend(((seg.len() + 2) as u16).to_be_bytes());
+        out.extend(seg);
+        out.extend(&plain[2..]);
+        out
+    }
+
+    #[test]
+    fn a_big_picture_is_scaled_under_both_limits() {
+        let (bytes, ext) = shrink(&encode(rgb(4000, 1000), ImageFormat::Png)).unwrap();
+        assert_eq!(ext, "jpg");
+        let (w, h) = size_of(&bytes);
+        assert!(w.max(h) <= LONGEST_EDGE, "{w}x{h}");
+        assert_eq!(w * 1000, h * 4000, "the shape is kept, within a pixel");
+        let (bytes, _) = shrink(&encode(rgb(2000, 2000), ImageFormat::Png)).unwrap();
+        let (w, h) = size_of(&bytes);
+        assert!(f64::from(w) * f64::from(h) <= MAX_SENT_PIXELS, "{w}x{h}");
+    }
+
+    #[test]
+    fn a_small_picture_is_not_enlarged() {
+        let (bytes, _) = shrink(&encode(rgb(300, 200), ImageFormat::Png)).unwrap();
+        assert_eq!(size_of(&bytes), (300, 200));
+    }
+
+    #[test]
+    fn a_turned_jpeg_is_sent_upright_and_its_exif_is_gone() {
+        let source = jpeg_with_exif(8, 4, 6);
+        assert!(source.windows(4).any(|w| w == b"Exif"));
+        let (bytes, ext) = shrink(&source).unwrap();
+        assert_eq!(ext, "jpg");
+        assert_eq!(size_of(&bytes), (4, 8), "orientation 6 shows the picture turned a quarter");
+        assert!(!bytes.windows(4).any(|w| w == b"Exif"), "no EXIF segment survives");
+        assert!(!bytes.windows(2).any(|w| w == [0x88, 0x25]), "no GPS pointer survives");
+    }
+
+    #[test]
+    fn see_through_pixels_keep_a_png_and_opaque_ones_become_a_jpeg() {
+        let mut glass = ImageBuffer::from_pixel(6, 6, Rgba([10u8, 20, 30, 255]));
+        glass.put_pixel(0, 0, Rgba([10, 20, 30, 0]));
+        let (bytes, ext) = shrink(&encode(DynamicImage::ImageRgba8(glass), ImageFormat::Png)).unwrap();
+        assert_eq!(ext, "png");
+        assert_eq!(image::load_from_memory(&bytes).unwrap().to_rgba8().get_pixel(0, 0).0[3], 0);
+        let solid = DynamicImage::ImageRgba8(ImageBuffer::from_pixel(6, 6, Rgba([10u8, 20, 30, 255])));
+        assert_eq!(shrink(&encode(solid, ImageFormat::Png)).unwrap().1, "jpg", "an alpha channel nobody uses costs nothing");
+    }
+
+    #[test]
+    fn a_gif_is_sent_as_its_first_frame_and_junk_is_refused() {
+        let (bytes, ext) = shrink(&encode(rgb(5, 5), ImageFormat::Gif)).unwrap();
+        assert_eq!((ext, size_of(&bytes)), ("jpg", (5, 5)));
+        assert!(shrink(b"not an image").is_none());
+        assert!(shrink(br#"<svg xmlns="http://www.w3.org/2000/svg" width="1" height="1"/>"#).is_none());
+    }
+
+    #[test]
+    fn a_picture_is_prepared_once_and_then_read_from_the_cache() {
+        let root = tempfile::tempdir().unwrap();
+        let stored = attachments::store(root.path(), &encode(rgb(3000, 3000), ImageFormat::Png)).unwrap();
+        let attr = ImageAttr { id: stored.id.clone(), ext: stored.ext.into() };
+        let first = prepare_one(root.path(), &attr).unwrap();
+        let cached = attachments::dir(root.path()).join("ai").join(format!("{}.jpg", stored.id));
+        assert_eq!(std::fs::read(&cached).unwrap(), first.0);
+        std::fs::remove_file(attachments::path(root.path(), &stored.id, stored.ext).unwrap()).unwrap();
+        assert_eq!(prepare_one(root.path(), &attr).unwrap(), first, "served from the cache, so the original is not read");
+        let files: Vec<_> = std::fs::read_dir(attachments::dir(root.path()).join("ai")).unwrap().collect();
+        assert_eq!(files.len(), 1, "no tmp file is left behind");
+    }
+
+    #[test]
+    fn a_missing_or_badly_named_file_is_skipped() {
+        let root = tempfile::tempdir().unwrap();
+        assert!(prepare_one(root.path(), &ImageAttr { id: "a".repeat(64), ext: "png".into() }).is_none());
+        assert!(prepare_one(root.path(), &ImageAttr { id: "../x".into(), ext: "png".into() }).is_none());
+    }
+
+    #[test]
+    fn models_are_told_apart_by_name_where_that_is_safe() {
+        let provider = |kind| ProviderConfig {
+            id: "p".into(),
+            name: "P".into(),
+            kind,
+            base_url: None,
+            command: None,
+            args: vec![],
+            env_var: None,
+            models: vec![],
+            builtin: false,
+        };
+        let sees = |m| sees_images(&provider(ProviderKind::OpenAi), m);
+        for m in ["gpt-4o", "gpt-4.1-mini", "gpt-5", "o3", "o4-mini", "openai/gpt-4o", "glm-4.5v", "glm-4.6V", "llava:13b", "gemma3:12b", "qwen2.5vl-7b", "qwen3-vl-8b", "some-vision-model", "x-VL-y"] {
+            assert_eq!(sees(m), Sight::Yes, "{m}");
+        }
+        for m in ["deepseek-chat", "deepseek-reasoner", "glm-4.5", "glm-4.6", "o3-mini"] {
+            assert_eq!(sees(m), Sight::No, "{m}");
+        }
+        assert_eq!(sees("mystery-7b"), Sight::Unknown);
+        assert_eq!(sees_images(&provider(ProviderKind::Anthropic), "claude-x"), Sight::Yes);
+        assert_eq!(sees_images(&provider(ProviderKind::Gemini), "gemini-x"), Sight::Yes);
+        assert_eq!(sees_images(&provider(ProviderKind::ClaudeCli), "sonnet"), Sight::No);
+        assert_eq!(sees_images(&provider(ProviderKind::Ollama), "llama3"), Sight::Unknown);
+    }
+}
