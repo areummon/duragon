@@ -1,12 +1,12 @@
 {
-    "version": "0.4.1",
+    "version": "0.5.0",
     "description": "Distraction-free local-first notes app with an AI companion that reads along",
     "homepage": "https://github.com/areummon/duragon",
     "license": "MIT",
     "architecture": {
         "64bit": {
-            "url": "https://github.com/areummon/duragon/releases/download/v0.4.1/duragon-v0.4.1-x86_64-pc-windows-msvc.zip",
-            "hash": "78a14f66ff02ed129ab428ef10064116fbd4116835ff2c389fdda82a92848cb5"
+            "url": "https://github.com/areummon/duragon/releases/download/v0.5.0/duragon-v0.5.0-x86_64-pc-windows-msvc.zip",
+            "hash": "c1b639331db2509571bcd21ab1b224ccc00c17b69d92b3d906f1da17b7244e50"
         }
     },
     "bin": [

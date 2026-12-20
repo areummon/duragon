@@ -1,6 +1,6 @@
 # yaml-language-server: $schema=https://aka.ms/winget-manifest.installer.1.9.0.schema.json
 PackageIdentifier: areummon.Duragon
-PackageVersion: 0.4.1
+PackageVersion: 0.5.0
 InstallerType: zip
 NestedInstallerType: portable
 NestedInstallerFiles:
@@ -10,7 +10,7 @@ NestedInstallerFiles:
     PortableCommandAlias: duragon-voice
 Installers:
   - Architecture: x64
-    InstallerUrl: https://github.com/areummon/duragon/releases/download/v0.4.1/duragon-v0.4.1-x86_64-pc-windows-msvc.zip
-    InstallerSha256: 78a14f66ff02ed129ab428ef10064116fbd4116835ff2c389fdda82a92848cb5
+    InstallerUrl: https://github.com/areummon/duragon/releases/download/v0.5.0/duragon-v0.5.0-x86_64-pc-windows-msvc.zip
+    InstallerSha256: c1b639331db2509571bcd21ab1b224ccc00c17b69d92b3d906f1da17b7244e50
 ManifestType: installer
 ManifestVersion: 1.9.0
