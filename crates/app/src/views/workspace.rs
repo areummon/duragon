@@ -1,7 +1,7 @@
 //! The root app shell.
 //!
-//! Composes Page, Vim pill placeholder, "Hold Alt to speak" hint placeholder, Sidebar, TopBar,
-//! modals (Palette, Trash, History, Customize, MindDialog), page-width drag cursor cover,
+//! Composes Page, Vim pill placeholder, Sidebar, TopBar, modals (Palette, Trash, History,
+//! Customize, MindDialog), page-width drag cursor cover,
 //! Toast, and the G1 exact theme cross-fade overlay in spec 4 Z-order.
 use std::sync::Arc;
 
@@ -14,7 +14,7 @@ use crate::editor::find_bar::{ActiveFindBar, FindBar};
 use crate::editor::menus::render_inline_menu;
 use crate::editor::toolbar::{ActiveToolbar, SelectionToolbar};
 use crate::motion::{self, tokens};
-use crate::state::{Layer, LayersEvent, Models, VoiceMode};
+use crate::state::{Layer, LayersEvent, Models};
 use crate::theme::{theme, ThemeState};
 use crate::ui;
 use crate::verify::test_id::{TestId, TestIdExt};
@@ -445,20 +445,7 @@ impl Render for Workspace {
             ));
         }
 
-        // 3. Bottom-right voice hint or ListeningPill.
-        if models.voice.read(cx).mode == VoiceMode::Off {
-            root = root.child(
-                div()
-                    .test_id(TestId::VoiceHint)
-                    .absolute()
-                    .right(px(24.))
-                    .bottom(px(24.))
-                    .text_size(px(12.5))
-                    .line_height(relative(1.0))
-                    .text_color(t.c.faint)
-                    .child("Hold Alt to speak · tap twice for hands-free"),
-            );
-        }
+        // 3. ListeningPill.
         root = root.child(ui::layer(&self.listening_pill));
 
         // 4. Sidebar (scrim z 9, drawer z 10, peek strip z 30, popovers, drag ghost z 40).

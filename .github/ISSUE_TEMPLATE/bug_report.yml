@@ -1,0 +1,73 @@
+name: Bug report
+description: Something in Duragon does not work as expected.
+labels: [bug]
+body:
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: What happened
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      placeholder: |
+        1. ...
+        2. ...
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: What you expected
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Duragon version
+      placeholder: "0.4.1"
+    validations:
+      required: true
+  - type: dropdown
+    id: install
+    attributes:
+      label: Install method
+      options:
+        - AppImage
+        - Flatpak
+        - Release archive
+        - Built from source
+    validations:
+      required: true
+  - type: input
+    id: os
+    attributes:
+      label: OS and version
+      placeholder: "Fedora 42, Windows 11, macOS 15"
+    validations:
+      required: true
+  - type: input
+    id: display
+    attributes:
+      label: Linux display server and compositor or desktop
+      description: Linux only. For example Wayland with Hyprland, or X11 with KDE.
+  - type: dropdown
+    id: backend
+    attributes:
+      label: AI backend in use
+      description: Pick "Not relevant or none" if the bug does not involve the AI.
+      options:
+        - Not relevant or none
+        - claude CLI
+        - codex CLI
+        - agy CLI
+        - HTTP API
+        - Ollama or llama.cpp
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs
+      description: Optional. Remove API keys and note contents before you paste.
+      render: shell

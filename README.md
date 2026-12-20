@@ -94,7 +94,7 @@ The [wiki](docs/wiki/Home.md) covers each part of the app in depth:
 
 **Stack:** Rust, with a native [GPUI](https://www.gpui.rs) interface and SQLite storage.
 
-The only prerequisite is [Nix](https://nixos.org/download) with flakes enabled. The dev shell provides Rust, the audio libraries and the Wayland, X11 and Vulkan libraries GPUI needs.
+Nix is the easiest path on Linux. You need [Nix](https://nixos.org/download) with flakes enabled. The dev shell provides Rust, the audio libraries and the Wayland, X11 and Vulkan libraries GPUI needs.
 
 ```sh
 git clone https://github.com/areummon/duragon.git
@@ -107,6 +107,46 @@ nix develop -c cargo run -p duragon-app --bin duragon
 nix develop -c cargo build --release -p duragon-app --bin duragon
 ./target/release/duragon
 ```
+
+### Without Nix
+
+Install [rustup](https://rustup.rs). `rust-toolchain.toml` pins the Rust version, and rustup installs it on the first build. Then install the system packages for your platform.
+
+**Debian and Ubuntu** (CI's list, plus a C toolchain):
+
+```sh
+sudo apt-get install -y build-essential libasound2-dev libssl-dev pkg-config libwayland-dev libxkbcommon-x11-dev libxcb1-dev libx11-xcb-dev libvulkan-dev mesa-vulkan-drivers libfontconfig-dev
+```
+
+**Fedora:**
+
+```sh
+sudo dnf install gcc pkgconf-pkg-config alsa-lib-devel openssl-devel wayland-devel libxkbcommon-x11-devel libxcb-devel libX11-devel vulkan-loader-devel mesa-vulkan-drivers fontconfig-devel
+```
+
+**Arch:**
+
+```sh
+sudo pacman -S --needed base-devel pkgconf alsa-lib openssl wayland libxkbcommon-x11 libxcb libx11 vulkan-icd-loader fontconfig
+```
+
+On Arch, also install the Vulkan driver for your GPU (for example `vulkan-radeon`, `vulkan-intel` or `nvidia-utils`).
+
+**macOS:** install the Xcode command line tools with `xcode-select --install`. Nothing else is needed.
+
+**Windows:** install [Visual Studio Build Tools](https://visualstudio.microsoft.com/downloads/) with the "Desktop development with C++" workload. Nothing else is needed.
+
+Then build and run:
+
+```sh
+cargo run -p duragon-app --bin duragon
+
+# Release binary
+cargo build --release -p duragon-app --bin duragon
+./target/release/duragon
+```
+
+The voice helper is a separate binary. To build it, run `cargo build --release -p duragon-voice --bin duragon-voice`.
 
 ### Project layout
 
@@ -121,18 +161,21 @@ docs             Wiki and demo media
 
 ### Tests and checks
 
+These are the commands CI runs:
+
 ```sh
-nix develop -c cargo test --workspace       # unit and integration tests (offline)
-nix develop -c cargo clippy --workspace --all-targets -- -D warnings
-nix develop -c cargo test -p duragon-app --features test-support -- --test-threads=1   # headless UI tests
+cargo clippy --workspace --all-targets --features duragon-app/test-support -- -D warnings
+cargo test --workspace --features duragon-app/test-support -- --test-threads=1
 ```
+
+With Nix, prefix each with `nix develop -c`. The headless UI tests only run on Linux. On Windows and macOS, CI runs `cargo test -p duragon-core -p duragon-editor -p duragon-voice`.
 
 - `cargo test -p duragon-voice --test real_models -- --ignored` downloads the voice models and runs a speak-then-transcribe round trip.
 - `docs/demos/render.sh` rebuilds the README GIFs: the `demos` binary drives the app headless and a script assembles the frames with `gifski`.
 
 ## Contributing
 
-Bug reports, ideas and pull requests are welcome. For anything larger than a small fix, please [open an issue](https://github.com/areummon/duragon/issues) first so we can agree on the approach. Before you open a pull request, make sure `cargo test --workspace` and `cargo clippy` pass.
+Bug reports, ideas and pull requests are welcome. For anything larger than a small fix, please [open an issue](https://github.com/areummon/duragon/issues) first. See [CONTRIBUTING.md](CONTRIBUTING.md) for setup, checks and commit style. Report security problems as described in [SECURITY.md](SECURITY.md).
 
 ## Acknowledgments
 

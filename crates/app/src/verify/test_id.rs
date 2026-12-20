@@ -27,7 +27,6 @@ pub enum TestId {
     PageHandleRight,
     NoteSlot,
     VimPill,
-    VoiceHint,
     ListeningPill,
     Toast,
     /// P5: Palette, NoteHeaderRow, Trash & History dialogs.
