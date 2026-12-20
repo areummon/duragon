@@ -35,6 +35,7 @@ pub enum SlashItemId {
     Blockquote,
     CodeBlock,
     Divider,
+    Image,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -43,7 +44,7 @@ pub struct SlashItem {
     pub label: &'static str,
 }
 
-/// The 10 slash menu items in exact spec order.
+/// The 11 slash menu items in exact spec order.
 pub const SLASH_ITEMS: &[SlashItem] = &[
     SlashItem { id: SlashItemId::Text, label: "Text" },
     SlashItem { id: SlashItemId::H1, label: "Heading 1" },
@@ -55,6 +56,7 @@ pub const SLASH_ITEMS: &[SlashItem] = &[
     SlashItem { id: SlashItemId::Blockquote, label: "Quote" },
     SlashItem { id: SlashItemId::CodeBlock, label: "Code block" },
     SlashItem { id: SlashItemId::Divider, label: "Divider" },
+    SlashItem { id: SlashItemId::Image, label: "Image" },
 ];
 
 pub fn filter_slash_items(query: &str) -> Vec<&'static SlashItem> {
@@ -254,6 +256,8 @@ pub fn apply_slash_item(state: &EditorState, range: Range<Pos>, item: SlashItemI
         SlashItemId::Blockquote => commands::toggle_blockquote(&intermediate, time_ms),
         SlashItemId::CodeBlock => commands::set_code_block(&intermediate, time_ms),
         SlashItemId::Divider => commands::insert_horizontal_rule(&intermediate, time_ms),
+        // The app intercepts this item (it needs a file picker); the model alone cannot make an image.
+        SlashItemId::Image => return None,
     };
 
     // Compose delete + block command into a single Transaction so Undo reverts both in one step.
@@ -410,5 +414,14 @@ mod tests {
         let untitled = filter_note_links(&notes, Some("a"), "untit");
         assert_eq!(untitled.len(), 1);
         assert_eq!(untitled[0].id, "c");
+    }
+
+    #[test]
+    fn the_image_item_is_listed_last_and_is_left_to_the_app() {
+        assert_eq!(SLASH_ITEMS.last().map(|i| i.id), Some(SlashItemId::Image));
+        assert_eq!(filter_slash_items("imag").iter().map(|i| i.label).collect::<Vec<_>>(), ["Image"]);
+        let state = state_with_para("/ima");
+        let range = Pos::new(8)..Pos::new(12);
+        assert!(apply_slash_item(&state, range, SlashItemId::Image, 1).is_none(), "the model alone cannot make an image");
     }
 }

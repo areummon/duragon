@@ -2,7 +2,11 @@
 # A fake ACP agent: `acp-agent.sh <dir>`. Sends each line of <dir>/asks during the prompt, keeps the replies.
 out=$1
 read -r first; echo "$first" > "$1/initialize"
-echo '{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1}}'
+if [ -f "$out/image" ]; then
+  echo "{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"protocolVersion\":1,\"agentCapabilities\":{\"promptCapabilities\":{\"image\":$(cat "$out/image")}}}}"
+else
+  echo '{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1}}'
+fi
 read -r line
 echo "$line" > "$out/session-new"
 pwd > "$out/cwd"
@@ -11,7 +15,8 @@ ls -A > "$out/ls"
 [ -f .agents/hooks.json ] && cp .agents/hooks.json "$out/hooks"
 [ -f "$out/linger" ] && sleep 30 > /dev/null &
 echo '{"jsonrpc":"2.0","id":2,"result":{"sessionId":"s1"}}'
-read -r _
+read -r prompt
+echo "$prompt" > "$out/prompt"
 touch "$out/left-behind" left-behind
 [ -f "$out/hang" ] && exec sleep 30
 while read -r ask <&3; do

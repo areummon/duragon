@@ -42,7 +42,7 @@ fn textblock_at(node: &Node, start_side: bool, only: bool) -> bool {
     false
 }
 
-fn find_cut_before(r: &ResolvedPos) -> Option<ResolvedPos> {
+pub(crate) fn find_cut_before(r: &ResolvedPos) -> Option<ResolvedPos> {
     if r.parent().ty().is_isolating() {
         return None;
     }
@@ -57,7 +57,7 @@ fn find_cut_before(r: &ResolvedPos) -> Option<ResolvedPos> {
     None
 }
 
-fn find_cut_after(r: &ResolvedPos) -> Option<ResolvedPos> {
+pub(crate) fn find_cut_after(r: &ResolvedPos) -> Option<ResolvedPos> {
     if r.parent().ty().is_isolating() {
         return None;
     }
@@ -267,28 +267,25 @@ pub(crate) fn join_forward(tr: &mut Transaction) -> bool {
 
 /// `selectNodeBackward`.
 pub(crate) fn select_node_backward(tr: &mut Transaction) -> bool {
-    let sel = tr.selection();
-    if !sel.is_empty(tr.doc()) {
-        return false;
-    }
-    let Some(head) = resolve(tr, sel.head(tr.doc()).get()) else { return false };
-    let mut cut = Some(head.clone());
-    if head.parent().is_textblock() {
-        if head.parent_offset > 0 {
-            return false;
-        }
-        cut = find_cut_before(&head);
-    }
-    let Some((cut, node)) = cut.and_then(|c| c.node_before().map(|n| (c, n))) else { return false };
-    if !node.ty().is_selectable() {
-        return false;
-    }
-    tr.set_selection(Selection::Node { pos: Pos::new(cut.pos.get() - node.size()) });
-    true
+    select_adjacent(tr, -1, false)
 }
 
 /// `selectNodeForward`.
 pub(crate) fn select_node_forward(tr: &mut Transaction) -> bool {
+    select_adjacent(tr, 1, false)
+}
+
+/// `selectNodeBackward` for an image only, run before `joinBackward` so the first Backspace selects a picture and the
+/// second removes it (`joinBackward` would delete any atom outright).
+pub(crate) fn select_image_backward(tr: &mut Transaction) -> bool {
+    select_adjacent(tr, -1, true)
+}
+
+pub(crate) fn select_image_forward(tr: &mut Transaction) -> bool {
+    select_adjacent(tr, 1, true)
+}
+
+fn select_adjacent(tr: &mut Transaction, dir: i32, images_only: bool) -> bool {
     let sel = tr.selection();
     if !sel.is_empty(tr.doc()) {
         return false;
@@ -296,16 +293,19 @@ pub(crate) fn select_node_forward(tr: &mut Transaction) -> bool {
     let Some(head) = resolve(tr, sel.head(tr.doc()).get()) else { return false };
     let mut cut = Some(head.clone());
     if head.parent().is_textblock() {
-        if head.parent_offset < head.parent().content_size() {
+        let at_edge = if dir < 0 { head.parent_offset == 0 } else { head.parent_offset >= head.parent().content_size() };
+        if !at_edge {
             return false;
         }
-        cut = find_cut_after(&head);
+        cut = if dir < 0 { find_cut_before(&head) } else { find_cut_after(&head) };
     }
-    let Some((cut, node)) = cut.and_then(|c| c.node_after().map(|n| (c, n))) else { return false };
-    if !node.ty().is_selectable() {
+    let Some(cut) = cut else { return false };
+    let Some(node) = (if dir < 0 { cut.node_before() } else { cut.node_after() }) else { return false };
+    if !node.ty().is_selectable() || (images_only && !matches!(node.ty(), crate::schema::NodeType::Image { .. })) {
         return false;
     }
-    tr.set_selection(Selection::Node { pos: cut.pos });
+    let pos = if dir < 0 { cut.pos.get() - node.size() } else { cut.pos.get() };
+    tr.set_selection(Selection::Node { pos: Pos::new(pos) });
     true
 }
 

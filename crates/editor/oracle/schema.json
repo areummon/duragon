@@ -66,6 +66,10 @@
        1
       ],
       [
+       "image",
+       1
+      ],
+      [
        "orderedList",
        1
       ],
@@ -96,6 +100,10 @@
       ],
       [
        "horizontalRule",
+       1
+      ],
+      [
+       "image",
        1
       ],
       [
@@ -201,6 +209,20 @@
    ]
   },
   {
+   "name": "image",
+   "content": "",
+   "inline": false,
+   "textblock": false,
+   "leaf": true,
+   "marks": [],
+   "dfa": [
+    {
+     "validEnd": true,
+     "edges": []
+    }
+   ]
+  },
+  {
    "name": "listItem",
    "content": "paragraph block*",
    "inline": false,
@@ -238,6 +260,10 @@
       ],
       [
        "horizontalRule",
+       1
+      ],
+      [
+       "image",
        1
       ],
       [
@@ -335,6 +361,10 @@
        2
       ],
       [
+       "image",
+       2
+      ],
+      [
        "orderedList",
        2
       ],
@@ -365,6 +395,10 @@
       ],
       [
        "horizontalRule",
+       2
+      ],
+      [
+       "image",
        2
       ],
       [

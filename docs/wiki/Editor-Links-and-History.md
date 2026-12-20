@@ -35,3 +35,13 @@ Duragon's editor (`crates/editor`) follows the ProseMirror document model with a
 - **Folder export:** Open a folder's menu in the sidebar and choose **Export folder…** to export that folder and its subfolders as a directory tree of `.md` files.
 - **Full notebook export & Markdown import:** Open the sidebar **Settings** menu for **Import Markdown…** (up to 5 MB UTF-8 files, safe link sanitization, round-trip formatting) and **Export all notes…**.
 - Bulk export enforces canonical root containment, rejects symlinks, never overwrites pre-existing `.md` files (`create_new`), caps filenames to 180 UTF-8 bytes, and escapes Windows reserved device names.
+
+### Images
+
+Images in a note come along on every export and import.
+
+- **Markdown export:** an image becomes `![alt](attachments/<hash>.<ext>)` and its file is copied into an `attachments/` folder next to the `.md` (made only when the note has images). **Export folder…** and **Export all notes…** write one `attachments/` folder at the top of the export, and each note links to it with a relative path (`../attachments/…` from a subfolder), so the links work wherever the note sits. A folder of yours named `attachments` is renamed to `attachments (2)`. An image whose file is missing is written as `[image: alt]` text instead of a dead link.
+- **Markdown import:** a line that is only `![alt](path)` (or `![alt](<path with spaces>)`) becomes an image block when the path is a local PNG, JPEG, WebP or GIF, relative to the `.md` file or absolute, up to 20 MB. Remote (`http`, `https`, `data:`) images are never fetched, and a missing, unsupported or oversize file keeps the original Markdown line as text. An image in the middle of a paragraph also stays as text.
+- **Word (`.docx`):** the picture is embedded, scaled to fit the page width. A missing file becomes an `[image: alt]` line.
+- **PDF:** the print page shows the image at most as wide as the page. A missing file becomes `[image: alt]`.
+- **Copy note, and the AI:** the clipboard text and everything the AI reads show an image as `[image: alt]`, because a link to a file on your disk would be dead elsewhere and not every model can see images. Write a useful alt text so the AI knows what the image shows.

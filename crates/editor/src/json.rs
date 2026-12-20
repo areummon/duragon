@@ -127,6 +127,17 @@ pub(crate) fn parse_node(v: &Value) -> Result<Node, ParseError> {
                 _ => return Ok(opaque()),
             }
         }
+        "image" => {
+            let Some(Some(a)) = attrs(&["id", "ext", "alt", "width", "height"]) else { return Ok(opaque()) };
+            let s = |k: &str| a.get(k).and_then(Value::as_str);
+            let n = |k: &str| a.get(k).and_then(Value::as_u64).and_then(|v| u32::try_from(v).ok());
+            match (s("id"), s("ext"), n("width"), n("height"), a.get("alt").map_or(Some(""), Value::as_str)) {
+                (Some(id), Some(ext), Some(w), Some(h), Some(alt)) if !id.is_empty() => {
+                    NodeType::Image { id: id.into(), ext: ext.into(), alt: alt.into(), w, h }
+                }
+                _ => return Ok(opaque()),
+            }
+        }
         _ => return Ok(opaque()),
     };
     let marks_ok = match obj.get("marks") {
@@ -248,6 +259,15 @@ pub fn node_json(n: &Node) -> Value {
             NodeType::CodeBlock { language } => {
                 let mut a = Map::new();
                 a.insert("language".into(), json!(language.as_deref()));
+                Some(Value::Object(a))
+            }
+            NodeType::Image { id, ext, alt, w, h } => {
+                let mut a = Map::new();
+                a.insert("alt".into(), json!(&**alt));
+                a.insert("ext".into(), json!(&**ext));
+                a.insert("height".into(), json!(h));
+                a.insert("id".into(), json!(&**id));
+                a.insert("width".into(), json!(w));
                 Some(Value::Object(a))
             }
             NodeType::NoteLink { id, title } => {
@@ -441,6 +461,15 @@ fn write_node_json(n: &Node, out: &mut String, skip_last_child: bool) {
                 None => out.push_str("null"),
             }
             out.push_str("},");
+        }
+        NodeType::Image { id, ext, alt, w, h } => {
+            out.push_str(r#""attrs":{"alt":"#);
+            write_json_str(alt, out);
+            out.push_str(r#","ext":"#);
+            write_json_str(ext, out);
+            let _ = write!(out, r#","height":{h},"id":"#);
+            write_json_str(id, out);
+            let _ = write!(out, r#","width":{w}}},"#);
         }
         NodeType::NoteLink { id, title } => {
             out.push_str(r#""attrs":{"id":"#);

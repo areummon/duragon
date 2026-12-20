@@ -14,7 +14,10 @@ const MAX_DEPTH: usize = 24;
 const MAX_LINK_SCAN_BYTES: usize = 1024;
 
 /// Reads a Markdown file (capped at 5 MB, UTF-8), parses it, and inserts a note atomically into `folder_id`.
-pub fn import_markdown_file(db: &Db, path: &Path, folder_id: Option<&str>) -> Result<Note> {
+/// A line that is only `![alt](path)` becomes an image block when `path` is a local png, jpeg, webp or gif (relative
+/// to the file, or absolute) that stores into `data_root`; any other image, including every http(s) one, and any
+/// image in the middle of a paragraph, stays as the Markdown text it was.
+pub fn import_markdown_file(db: &Db, data_root: &Path, path: &Path, folder_id: Option<&str>) -> Result<Note> {
     let file = std::fs::File::open(path)?;
     let meta = file.metadata()?;
     if !meta.is_file() {
@@ -33,7 +36,9 @@ pub fn import_markdown_file(db: &Db, path: &Path, folder_id: Option<&str>) -> Re
         .file_stem()
         .and_then(|s| s.to_str())
         .unwrap_or("Untitled");
-    let (title, document) = from_markdown(&md, fallback);
+    let base = path.parent().unwrap_or_else(|| Path::new("."));
+    let mut resolve = |alt: &str, dest: &str| local_image(data_root, base, alt, dest);
+    let (title, document) = from_markdown_with(&md, fallback, &mut resolve);
     db.create_note_in_folder(&title, document, folder_id)
 }
 
@@ -43,6 +48,14 @@ pub fn import_markdown_file(db: &Db, path: &Path, folder_id: Option<&str>) -> Re
 /// are shifted down by one (`##` -> H1, `###` -> H2, ...) to invert `to_markdown`; otherwise
 /// `fallback_title` is used.
 pub fn from_markdown(md: &str, fallback_title: &str) -> (String, Value) {
+    from_markdown_with(md, fallback_title, &mut |_, _| None)
+}
+
+/// Turns an image line into a node for `(alt, destination)`, or `None` to keep the line as text.
+type ImageResolver<'a> = &'a mut dyn FnMut(&str, &str) -> Option<Value>;
+
+/// `from_markdown`, with `images` asked about each image-only line.
+fn from_markdown_with(md: &str, fallback_title: &str, images: ImageResolver) -> (String, Value) {
     let lines: Vec<&str> = md.lines().collect();
     let mut start = 0;
     while start < lines.len() && lines[start].trim().is_empty() {
@@ -60,7 +73,7 @@ pub fn from_markdown(md: &str, fallback_title: &str) -> (String, Value) {
         (fallback_title.trim().to_string(), false)
     };
 
-    let mut body = parse_blocks(&lines[start..], shift_headings, 0);
+    let mut body = parse_blocks(&lines[start..], shift_headings, 0, images);
     if body.is_empty() {
         body.push(doc::paragraph(""));
     }
@@ -71,7 +84,7 @@ pub fn from_markdown(md: &str, fallback_title: &str) -> (String, Value) {
     (title, doc::doc(content))
 }
 
-fn parse_blocks(lines: &[&str], shift_headings: bool, depth: usize) -> Vec<Value> {
+fn parse_blocks(lines: &[&str], shift_headings: bool, depth: usize, images: ImageResolver) -> Vec<Value> {
     let mut out = Vec::new();
     let mut i = 0;
 
@@ -140,7 +153,7 @@ fn parse_blocks(lines: &[&str], shift_headings: bool, depth: usize) -> Vec<Value
                     vec![paragraph_node(vec![doc::text_node(&literal)])]
                 }
             } else {
-                parse_blocks(&inner_lines, shift_headings, depth + 1)
+                parse_blocks(&inner_lines, shift_headings, depth + 1, &mut |_, _| None)
             };
             if inner.is_empty() {
                 inner.push(doc::paragraph(""));
@@ -190,6 +203,16 @@ fn parse_blocks(lines: &[&str], shift_headings: bool, depth: usize) -> Vec<Value
             continue;
         }
 
+        if depth == 0 {
+            if let Some((alt, dest)) = parse_image_line(line) {
+                if let Some(node) = images(&alt, &dest) {
+                    out.push(node);
+                    i += 1;
+                    continue;
+                }
+            }
+        }
+
         let mut para_lines = Vec::new();
         while i < lines.len() && !lines[i].trim().is_empty() && !is_block_start(lines[i]) {
             para_lines.push(lines[i]);
@@ -216,6 +239,74 @@ fn parse_blocks(lines: &[&str], shift_headings: bool, depth: usize) -> Vec<Value
     }
 
     out
+}
+
+/// `![alt](dest)` and nothing else on the line: the alt with its `\` escapes undone, and the destination, bare or
+/// in `<...>` (which may hold spaces), with an optional `"title"` dropped.
+fn parse_image_line(line: &str) -> Option<(String, String)> {
+    let rest = line.trim().strip_prefix("![")?;
+    let mut alt = String::new();
+    let mut chars = rest.char_indices();
+    let after_alt = loop {
+        match chars.next()? {
+            (_, '\\') => alt.push(chars.next()?.1),
+            (i, ']') => break &rest[i + 1..],
+            (_, c) => alt.push(c),
+        }
+    };
+    let inner = after_alt.strip_prefix('(')?.strip_suffix(')')?.trim();
+    let dest = if let Some(angled) = inner.strip_prefix('<') {
+        let end = angled.find('>')?;
+        let tail = angled[end + 1..].trim();
+        if !tail.is_empty() && !(tail.starts_with('"') && tail.ends_with('"')) {
+            return None;
+        }
+        &angled[..end]
+    } else {
+        let end = inner.find(char::is_whitespace).unwrap_or(inner.len());
+        let tail = inner[end..].trim();
+        if !tail.is_empty() && !(tail.starts_with('"') && tail.ends_with('"') && tail.len() >= 2) {
+            return None;
+        }
+        &inner[..end]
+    };
+    (!dest.is_empty()).then(|| (alt, dest.to_string()))
+}
+
+/// Stores the local picture `dest` names (relative to `base`, or absolute) and returns its image block. Remote
+/// destinations are never fetched; a missing, unsupported or oversize file returns `None`.
+fn local_image(data_root: &Path, base: &Path, alt: &str, dest: &str) -> Option<Value> {
+    let lower = dest.to_ascii_lowercase();
+    let local = match lower.strip_prefix("file://") {
+        Some(_) => &dest[7..],
+        None if lower.contains("://") || lower.starts_with("data:") || lower.starts_with("//") => return None,
+        None => dest,
+    };
+    let bytes = crate::attachments::read_file(&base.join(local))
+        .or_else(|_| crate::attachments::read_file(&base.join(percent_decode(local).ok_or_else(|| anyhow!("bad escape"))?)))
+        .ok()?;
+    let r = crate::attachments::store(data_root, &bytes).ok()?;
+    Some(json!({
+        "type": "image",
+        "attrs": { "id": r.id, "ext": r.ext, "alt": alt, "width": r.w, "height": r.h },
+    }))
+}
+
+fn percent_decode(s: &str) -> Option<String> {
+    let b = s.as_bytes();
+    let mut out = Vec::with_capacity(b.len());
+    let mut i = 0;
+    while i < b.len() {
+        if b[i] == b'%' {
+            let hex = s.get(i + 1..i + 3)?;
+            out.push(u8::from_str_radix(hex, 16).ok()?);
+            i += 3;
+        } else {
+            out.push(b[i]);
+            i += 1;
+        }
+    }
+    String::from_utf8(out).ok()
 }
 
 fn is_block_start(line: &str) -> bool {

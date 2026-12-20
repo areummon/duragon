@@ -586,6 +586,8 @@ pub struct Settings {
     pub about_you: String,
     pub learn_about_you: bool,
     pub search_my_notes: bool,
+    /// Sends the images in a note to models that can see them. Off, every model reads only `[image: alt]`.
+    pub show_images_to_ai: bool,
     pub explain_symbols: bool,
     pub read_provider: String,
     pub chat_provider: String,
@@ -631,6 +633,7 @@ impl Default for Settings {
             about_you: String::new(),
             learn_about_you: true,
             search_my_notes: false,
+            show_images_to_ai: false,
             explain_symbols: false,
             read_provider: DEFAULT_PROVIDER_ID.into(),
             chat_provider: DEFAULT_PROVIDER_ID.into(),

@@ -114,6 +114,7 @@ async fn end_to_end_tool_loop_openai_and_ollama() {
         notes_exclude: None,
         mcp_server: None,
         db: None,
+        images: vec![],
     };
 
     let out = run_ai(openai_req).await.unwrap();
@@ -195,6 +196,7 @@ async fn end_to_end_tool_loop_openai_and_ollama() {
         notes_exclude: None,
         mcp_server: None,
         db: None,
+        images: vec![],
     };
 
     let out = run_ai(ollama_req).await.unwrap();
@@ -387,6 +389,7 @@ async fn claude_cli_uses_builtin_web_without_search_key_and_mcp_web_with_search_
             notes_exclude,
             mcp_server,
             db: None,
+            images: vec![],
         };
         run_ai(req).await.unwrap();
         let raw = std::fs::read_to_string(dir.path().join("claude.args")).unwrap();

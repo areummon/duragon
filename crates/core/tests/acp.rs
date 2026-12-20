@@ -2,6 +2,7 @@
 mod common;
 use common::fixture;
 use duragon_core::ai::notes_mcp::NotesSearch;
+use duragon_core::ai::vision::PreparedImage;
 use duragon_core::ai::{run_ai, AiError, AiRequest, WebAccess};
 use duragon_core::model::{ProviderConfig, ProviderKind, ThinkingLevel};
 use serde_json::{json, Value};
@@ -36,6 +37,7 @@ fn request(dir: &Path) -> AiRequest {
         notes_exclude: None,
         mcp_server: None,
         db: None,
+        images: vec![],
     }
 }
 
@@ -236,4 +238,50 @@ async fn an_agent_that_leaves_a_child_behind_still_answers() {
     let mut req = request(dir.path());
     req.timeout = Duration::from_secs(5);
     assert_eq!(run_ai(req).await.unwrap(), json!({"said": true}));
+}
+
+fn picture(label: &str) -> PreparedImage {
+    PreparedImage { bytes: b"JPEG-BYTES".to_vec(), mime: "image/jpeg", label: label.into() }
+}
+
+async fn prompt_blocks(image_capability: Option<&str>, images: Vec<PreparedImage>) -> Vec<Value> {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("asks"), "").unwrap();
+    if let Some(cap) = image_capability {
+        std::fs::write(dir.path().join("image"), cap).unwrap();
+    }
+    let mut req = request(dir.path());
+    req.images = images;
+    run_ai(req).await.unwrap();
+    let line = std::fs::read_to_string(dir.path().join("prompt")).unwrap();
+    let msg: Value = serde_json::from_str(line.trim()).unwrap();
+    assert_eq!(msg["method"], "session/prompt");
+    msg["params"]["prompt"].as_array().unwrap().clone()
+}
+
+#[tokio::test]
+async fn an_agent_that_takes_images_gets_them_after_the_text() {
+    let blocks = prompt_blocks(Some("true"), vec![picture("Image 1, shown as [image: cat]")]).await;
+    assert_eq!(blocks.len(), 2, "{blocks:?}");
+    assert_eq!(blocks[0]["type"], "text");
+    let text = blocks[0]["text"].as_str().unwrap();
+    assert!(text.contains("Image 1, shown as [image: cat]") && text.ends_with("hello"), "{text}");
+    assert_eq!(blocks[1], json!({ "type": "image", "mimeType": "image/jpeg", "data": "SlBFRy1CWVRFUw==" }));
+}
+
+#[tokio::test]
+async fn an_agent_that_does_not_take_images_gets_text_alone() {
+    for capability in [Some("false"), None] {
+        let blocks = prompt_blocks(capability, vec![picture("Image 1, shown as [image: cat]")]).await;
+        assert_eq!(blocks.len(), 1, "{capability:?}: {blocks:?}");
+        let text = blocks[0]["text"].as_str().unwrap();
+        assert!(!text.contains("Image 1"), "{text}");
+        assert!(text.ends_with("---\n\nhello"), "{text}");
+    }
+}
+
+#[tokio::test]
+async fn an_agent_that_takes_images_is_sent_text_alone_when_there_are_none() {
+    let blocks = prompt_blocks(Some("true"), vec![]).await;
+    assert_eq!(blocks.len(), 1, "{blocks:?}");
 }

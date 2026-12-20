@@ -1,3 +1,5 @@
+mod common;
+use common::StubServer;
 use duragon_core::ai::{run_ai, AiError, AiRequest, WebAccess};
 use duragon_core::model::{ProviderConfig, ProviderKind, ThinkingLevel};
 use serde_json::json;
@@ -33,6 +35,7 @@ fn request(kind: ProviderKind, base_url: String) -> AiRequest {
         notes_exclude: None,
         mcp_server: None,
         db: None,
+        images: vec![],
     }
 }
 
@@ -232,4 +235,90 @@ async fn openai_400_fallback_retries_do_not_burn_tool_rounds() {
     // 2 fallback 400s + 5 tool-call rounds + 1 final answer = 6 successful rounds (would fail if 400s burned rounds)
     let out = run_ai(req).await.unwrap();
     assert_eq!(out, json!({"ok": true}));
+}
+
+mod vision_wire {
+    use super::*;
+    use duragon_core::ai::vision::{sees_images, PreparedImage, Sight};
+
+    fn cat() -> PreparedImage {
+        PreparedImage { bytes: vec![1, 2, 3], mime: "image/png", label: "Image 1, shown as [image: cat]".into() }
+    }
+
+    fn ask(kind: ProviderKind, model: &str, images: Vec<PreparedImage>, status_for: impl Fn(&str) -> u16 + Send + 'static, reply: Value) -> (StubServer, impl std::future::Future<Output = Result<Value, AiError>>) {
+        let server = StubServer::start(move |req, _| (status_for(&req.body), reply.to_string()));
+        let mut req = request(kind, server.url.clone());
+        req.model = model.into();
+        req.images = images;
+        (server, run_ai(req))
+    }
+
+    const OPENAI_OK: &str = r#"{"choices":[{"message":{"content":"{\"said\":true}"}}]}"#;
+
+    #[tokio::test]
+    async fn openai_gets_a_content_array_with_a_data_url_and_no_images_is_the_plain_string() {
+        let seen = Arc::new(Mutex::new(Vec::<Value>::new()));
+        let kept = seen.clone();
+        let server = StubServer::start(move |req, _| {
+            kept.lock().unwrap().push(serde_json::from_str(&req.body).unwrap());
+            (200, OPENAI_OK.to_string())
+        });
+        for images in [vec![cat()], vec![]] {
+            let mut req = request(ProviderKind::OpenAi, server.url.clone());
+            req.model = "gpt-4o".into();
+            req.images = images;
+            assert_eq!(run_ai(req).await.unwrap(), json!({"said": true}));
+        }
+        let seen = seen.lock().unwrap();
+        let with = &seen[0]["messages"][1]["content"];
+        assert_eq!(with[0]["type"], "text");
+        let text = with[0]["text"].as_str().unwrap();
+        assert!(text.contains("Image 1, shown as [image: cat]") && text.ends_with("the writer's note"), "{text}");
+        assert_eq!(with[1], json!({"type": "image_url", "image_url": {"url": "data:image/png;base64,AQID"}}));
+        assert_eq!(seen[1]["messages"][1], json!({"role": "user", "content": "the writer's note"}), "no images, no change");
+    }
+
+    #[tokio::test]
+    async fn anthropic_gets_base64_image_blocks_and_gemini_inline_data() {
+        let seen = Arc::new(Mutex::new(Vec::<Value>::new()));
+        let kept = seen.clone();
+        let server = StubServer::start(move |req, _| {
+            kept.lock().unwrap().push(serde_json::from_str(&req.body).unwrap());
+            if req.path.contains("generateContent") {
+                (200, json!({"candidates":[{"content":{"parts":[{"text":"{\"said\":true}"}]}}]}).to_string())
+            } else {
+                (200, respond().to_string())
+            }
+        });
+        for (kind, images) in [(ProviderKind::Anthropic, vec![cat()]), (ProviderKind::Anthropic, vec![]), (ProviderKind::Gemini, vec![cat()]), (ProviderKind::Gemini, vec![])] {
+            let mut req = request(kind, server.url.clone());
+            req.images = images;
+            assert_eq!(run_ai(req).await.unwrap(), json!({"said": true}));
+        }
+        let seen = seen.lock().unwrap();
+        let content = &seen[0]["messages"][0]["content"];
+        assert_eq!(content[0], json!({"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": "AQID"}}));
+        assert!(content[1]["text"].as_str().unwrap().ends_with("the writer's note"));
+        assert_eq!(seen[1]["messages"][0], json!({"role": "user", "content": "the writer's note"}));
+        let parts = &seen[2]["contents"][0]["parts"];
+        assert!(parts[0]["text"].as_str().unwrap().contains("[image: cat]"));
+        assert_eq!(parts[1], json!({"inlineData": {"mimeType": "image/png", "data": "AQID"}}));
+        assert_eq!(seen[3]["contents"][0]["parts"], json!([{"text": "the writer's note"}]));
+    }
+
+    #[tokio::test]
+    async fn a_model_that_refuses_images_is_asked_again_in_text_and_remembered() {
+        let (server, run) = ask(ProviderKind::OpenAi, "mystery-text-model", vec![cat()], |body| if body.contains("image_url") { 400 } else { 200 }, serde_json::from_str(OPENAI_OK).unwrap());
+        assert_eq!(run.await.unwrap(), json!({"said": true}));
+        let _ = server;
+        assert_eq!(sees_images(&request(ProviderKind::OpenAi, String::new()).provider, "mystery-text-model"), Sight::No);
+        assert_eq!(sees_images(&request(ProviderKind::OpenAi, String::new()).provider, "mystery-other-model"), Sight::Unknown);
+    }
+
+    #[tokio::test]
+    async fn a_refusal_is_not_blamed_on_images_for_a_model_known_to_see() {
+        let (_server, run) = ask(ProviderKind::OpenAi, "gpt-4o", vec![cat()], |_| 400, json!({"error": {"message": "bad"}}));
+        assert!(matches!(run.await, Err(AiError::Failed(m)) if m.contains("400")));
+        assert_eq!(sees_images(&request(ProviderKind::OpenAi, String::new()).provider, "gpt-4o"), Sight::Yes);
+    }
 }

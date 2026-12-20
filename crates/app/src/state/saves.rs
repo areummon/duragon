@@ -109,6 +109,12 @@ pub fn serialize_save_doc(doc: &duragon_editor::Node) -> SaveDoc {
                     *first = false;
                 }
             }
+            NodeType::Image { alt, .. } => {
+                if !*first {
+                    plain.push('\n');
+                }
+                plain.push_str(&duragon_editor::text::image_placeholder(alt));
+            }
             NodeType::Opaque(v) => {
                 for b in duragon_core::doc::blocks(v) {
                     if !*first {
@@ -511,6 +517,9 @@ mod tests {
                     },
                     { "type": "codeBlock", "attrs": { "language": "rust" }, "content": [{ "type": "text", "text": "fn f() {}\n" }] },
                     { "type": "horizontalRule" },
+                    { "type": "image", "attrs": { "alt": "a cat", "ext": "png", "height": 3, "id": "abc", "width": 4 } },
+                    { "type": "image", "attrs": { "alt": "", "ext": "jpg", "height": 3, "id": "def", "width": 4 } },
+                    { "type": "image", "attrs": { "alt": "from the future", "ext": "png", "id": "x", "future": true } },
                     { "type": "unknownBlock", "content": [{ "type": "paragraph", "content": [{ "type": "text", "text": "Inside opaque" }] }] },
                     { "type": "paragraph" }
                 ]

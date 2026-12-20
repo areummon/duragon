@@ -87,7 +87,7 @@ fn paragraph(nodes: &[Value], style: &Style, indent: i32, prefix: &str) -> Parag
 
 const PLAIN: Style = Style { size: None, bold: false, italic: false, mono: false };
 
-fn block(n: &Value, indent: i32, doc: &mut Vec<Paragraph>) {
+fn block(n: &Value, indent: i32, root: &Path, doc: &mut Vec<Paragraph>) {
     match kind(n) {
         "title" => doc.push(paragraph(
             children(n),
@@ -115,7 +115,7 @@ fn block(n: &Value, indent: i32, doc: &mut Vec<Paragraph>) {
                     if first && kind(child) == "paragraph" {
                         doc.push(paragraph(children(child), &PLAIN, indent + 360, &marker));
                     } else {
-                        block(child, indent + 360, doc);
+                        block(child, indent + 360, root, doc);
                     }
                     first = false;
                 }
@@ -131,7 +131,7 @@ fn block(n: &Value, indent: i32, doc: &mut Vec<Paragraph>) {
                         "",
                     ));
                 } else {
-                    block(child, indent + 720, doc);
+                    block(child, indent + 720, root, doc);
                 }
             }
         }
@@ -153,6 +153,7 @@ fn block(n: &Value, indent: i32, doc: &mut Vec<Paragraph>) {
             }
             doc.push(p);
         }
+        "image" => doc.push(image_paragraph(n, indent, root)),
         "horizontalRule" => doc.push(
             Paragraph::new()
                 .align(docx_rs::AlignmentType::Center)
@@ -160,16 +161,54 @@ fn block(n: &Value, indent: i32, doc: &mut Vec<Paragraph>) {
         ),
         _ => {
             for child in children(n) {
-                block(child, indent, doc);
+                block(child, indent, root, doc);
             }
         }
     }
 }
 
-pub fn to_docx(doc: &Value, path: &Path) -> Result<()> {
+/// 6 inches wide and 9 tall, in 96 dpi pixels: what fits a page with default margins.
+const MAX_W_PX: f64 = 576.0;
+const MAX_H_PX: f64 = 864.0;
+
+/// The picture upright (EXIF applied) as PNG, with its size in pixels. `None` when the file is missing or unreadable.
+fn load_picture(n: &Value, root: &Path) -> Option<(Vec<u8>, u32, u32)> {
+    use image::{DynamicImage, ImageDecoder, ImageReader};
+    let attr = |k| n.get("attrs")?.get(k)?.as_str();
+    let path = crate::attachments::path(root, attr("id")?, attr("ext")?)?;
+    let bytes = crate::attachments::read_file(&path).ok()?;
+    let mut decoder = ImageReader::new(std::io::Cursor::new(bytes)).with_guessed_format().ok()?.into_decoder().ok()?;
+    let orientation = decoder.orientation().ok()?;
+    let mut img = DynamicImage::from_decoder(decoder).ok()?;
+    img.apply_orientation(orientation);
+    let (w, h) = (img.width(), img.height());
+    let mut png = std::io::Cursor::new(Vec::new());
+    img.write_to(&mut png, image::ImageFormat::Png).ok()?;
+    Some((png.into_inner(), w, h))
+}
+
+fn image_paragraph(n: &Value, indent: i32, root: &Path) -> Paragraph {
+    let mut p = Paragraph::new();
+    if indent > 0 {
+        p = p.indent(Some(indent), None, None, None);
+    }
+    match load_picture(n, root) {
+        Some((png, w, h)) => {
+            let scale = (MAX_W_PX / f64::from(w)).min(MAX_H_PX / f64::from(h)).min(1.0);
+            let fit = |px: u32| ((f64::from(px) * scale).round() as u32).max(1);
+            let pic = docx_rs::Pic::new_with_dimensions(png, w, h).size(fit(w) * 9525, fit(h) * 9525);
+            p.add_run(Run::new().add_image(pic))
+        }
+        None => p.add_run(Run::new().add_text(crate::doc::image_text(n))),
+    }
+}
+
+/// Image blocks are embedded from the attachments under `root`, scaled to fit the page; one whose file is missing or
+/// unreadable becomes its `[image: alt]` text.
+pub fn to_docx(doc: &Value, root: &Path, path: &Path) -> Result<()> {
     let mut paragraphs = Vec::new();
     for n in children(doc) {
-        block(n, 0, &mut paragraphs);
+        block(n, 0, root, &mut paragraphs);
     }
     let mut d = Docx::new();
     for p in paragraphs {

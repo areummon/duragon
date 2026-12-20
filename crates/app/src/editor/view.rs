@@ -22,8 +22,10 @@ use gpui_kit::base::text::editor_host::{FlowPosition, RenderContext};
 use gpui_kit::base::text::TextViewStyle;
 use gpui_kit::base::{Scrollbar, ScrollbarMode};
 use gpui_kit::*;
+use gpui_kit::PathPromptOptions;
 
 use super::bindings;
+use super::image_paste;
 use super::caret::{CaretOverlay, PlaceholderEntry, PlaceholderOverlay, PlaceholderPaint};
 use super::element::{EditorElement, LeafInfo};
 use super::geometry::FrameGeometry;
@@ -56,6 +58,12 @@ pub enum EditorEvent {
 }
 
 impl EventEmitter<EditorEvent> for NoteEditor {}
+
+/// Where a stored image comes from: a file on disk, or bytes already in memory (a pasted picture).
+pub enum ImageInput {
+    File(std::path::PathBuf),
+    Bytes { bytes: Vec<u8>, alt: String },
+}
 
 /// Internal clipboard cache holding the last copied ProseMirror slice across note switches.
 #[derive(Default)]
@@ -174,6 +182,8 @@ pub struct NoteEditor {
     goal_x: Option<Pixels>,
     dragging: Option<DragMode>,
     drag_move: Option<DragMove>,
+    /// Where a file being dragged over the note would land, for the drop indicator.
+    file_over: Option<Pos>,
     /// The note link a left press landed on; released on the same link, it opens that note.
     link_press: Option<String>,
     caret_visible: bool,
@@ -267,6 +277,7 @@ impl NoteEditor {
             goal_x: None,
             dragging: None,
             drag_move: None,
+            file_over: None,
             link_press: None,
             caret_visible: true,
             blink_task: None,
@@ -911,9 +922,48 @@ impl NoteEditor {
             }
         }
 
+        if slice_json.is_none() && self.paste_images(&item, &plain, html.as_deref(), cx) {
+            return;
+        }
+
         if let Some(tr) = clipboard::paste(&self.state, &plain, slice_json.as_ref(), html.as_deref(), self.now_ms()) {
             self.dispatch(tr, cx);
         }
+    }
+
+    /// Pastes the pictures a clipboard holds, when it holds any. A copied picture wins when the text beside it is empty
+    /// or only points at it (its path or address), otherwise the text wins. Text that is an image file path or a
+    /// `file:` URI list becomes those images. Html keeps only `file:` pictures as images and its alt text as text; a
+    /// remote picture is never fetched. Returns whether the paste was handled.
+    fn paste_images(&mut self, item: &ClipboardItem, plain: &str, html: Option<&str>, cx: &mut Context<Self>) -> bool {
+        let copied = item.entries().iter().find_map(|e| match e {
+            ClipboardEntry::Image(i) => Some(i.bytes.clone()),
+            _ => None,
+        });
+        if let Some(bytes) = copied.filter(|_| image_paste::text_points_at_image(plain)) {
+            self.insert_images(vec![ImageInput::Bytes { bytes, alt: "pasted image".into() }], cx);
+            return true;
+        }
+        let Some(html) = html else {
+            return match image_paste::image_files_in_text(plain) {
+                Some(files) => {
+                    self.insert_images(files.into_iter().map(ImageInput::File).collect(), cx);
+                    true
+                }
+                None => false,
+            };
+        };
+        let (kept, files) = image_paste::split_local_images(html);
+        if files.is_empty() {
+            return false;
+        }
+        if !clipboard::parse_html_to_slice(&kept).content.is_empty() {
+            if let Some(tr) = clipboard::paste(&self.state, plain, None, Some(&kept), self.now_ms()) {
+                self.dispatch(tr, cx);
+            }
+        }
+        self.insert_images(files.into_iter().map(ImageInput::File).collect(), cx);
+        true
     }
 
     /// Directly pastes HTML (with plain-text fallback) into the editor.
@@ -983,6 +1033,11 @@ impl NoteEditor {
     }
 
     fn move_vertical(&mut self, dir: i32, extend: bool, cx: &mut Context<Self>) {
+        if !extend && matches!(self.state.selection, Selection::Node { .. }) {
+            let sel = commands::move_char(&self.state, dir, false);
+            self.set_selection(sel, false, cx);
+            return;
+        }
         let doc = &self.state.doc;
         let sel = self.state.selection;
         let head = if !extend && !sel.is_empty(doc) {
@@ -991,6 +1046,13 @@ impl NoteEditor {
             sel.head(doc)
         };
         let moved = self.geometry.borrow().move_vertical(head, dir, self.goal_x);
+        if !extend {
+            let reach = moved.map_or_else(|| commands::move_doc_edge(&self.state, dir > 0, false).head(doc), |(p, _)| p);
+            if let Some(image) = commands::image_between(doc, head, reach) {
+                self.set_selection(image, false, cx);
+                return;
+            }
+        }
         if let Some((next_pos, gx)) = moved {
             self.goal_x = Some(gx);
             let next_sel = if extend { Selection::new(sel.anchor(), next_pos) } else { Selection::cursor(next_pos) };
@@ -1247,6 +1309,16 @@ impl NoteEditor {
         let Some(m) = self.inline_menu.active.take() else { return };
         self.inline_menu.index = 0;
         let now = self.now_ms();
+        if matches!(choice, super::menus::MenuChoice::Slash(duragon_editor::menus::SlashItemId::Image)) {
+            // The model cannot make an image on its own: drop the `/query` now, then ask for a file.
+            let mut tr = self.state.tr(duragon_editor::Origin::Command, now);
+            if tr.delete(m.range.start, m.range.end).is_ok() {
+                tr.set_selection(Selection::cursor(m.range.start));
+                self.dispatch(tr, cx);
+            }
+            self.pick_image(cx);
+            return;
+        }
         let tx = match choice {
             super::menus::MenuChoice::Slash(id) => apply_slash_item(&self.state, m.range, id, now),
             super::menus::MenuChoice::NoteLink { id, title } => apply_note_link(&self.state, m.range, &id, &title, now),
@@ -1255,6 +1327,114 @@ impl NoteEditor {
             self.dispatch(tx, cx);
         } else {
             cx.notify();
+        }
+    }
+
+    /// Asks for an image file, then inserts it at the caret.
+    fn pick_image(&mut self, cx: &mut Context<Self>) {
+        let receiver = cx.prompt_for_paths(PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: false,
+            prompt: Some("Insert image".into()),
+        });
+        cx.spawn(async move |this, cx| {
+            if let Ok(Ok(Some(mut paths))) = receiver.await {
+                if let Some(path) = paths.pop() {
+                    this.update(cx, |this, cx| this.insert_image_file(path, cx)).ok();
+                }
+            }
+        })
+        .detach();
+    }
+
+    /// Stores the file as an attachment off the main thread, then inserts an image block (alt text: the file's name
+    /// without its extension) at the caret. A file that is not a supported image shows a toast and changes nothing.
+    pub fn insert_image_file(&mut self, path: std::path::PathBuf, cx: &mut Context<Self>) {
+        self.insert_images(vec![ImageInput::File(path)], cx);
+    }
+
+    /// Stores every source off the main thread, in one task so they land in order, then places each after the one
+    /// before it. A source that fails shows its own toast and the rest still go in.
+    pub fn insert_images(&mut self, sources: Vec<ImageInput>, cx: &mut Context<Self>) {
+        let Some(root) = cx.try_global::<crate::services::Services>().map(|s| s.dirs.root().to_path_buf()) else { return };
+        let stored = cx.background_spawn(async move {
+            sources
+                .into_iter()
+                .map(|source| {
+                    let (bytes, alt) = match source {
+                        ImageInput::File(path) => {
+                            let alt = path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+                            (duragon_core::attachments::read_file(&path), alt)
+                        }
+                        ImageInput::Bytes { bytes, alt } => (Ok(bytes), alt),
+                    };
+                    (bytes.and_then(|b| duragon_core::attachments::store(&root, &b)), alt)
+                })
+                .collect::<Vec<_>>()
+        });
+        cx.spawn(async move |this, cx| {
+            let outcomes = stored.await;
+            this.update(cx, |this, cx| {
+                let mut placed = false;
+                for (outcome, alt) in outcomes {
+                    match outcome {
+                        Ok(r) => placed = this.place_image_run(&r, &alt, placed, cx),
+                        Err(e) => {
+                            let msg = e.to_string();
+                            Models::get(cx).toasts.clone().update(cx, |t, cx| t.show(msg, None, cx));
+                        }
+                    }
+                }
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// Files dropped on the note go in at the drop point, in order. Anything that is not a picture is skipped with one
+    /// toast. A drop outside the text leaves the caret where it was.
+    fn drop_files(&mut self, paths: &[std::path::PathBuf], at: Point<Pixels>, cx: &mut Context<Self>) {
+        let (images, others): (Vec<_>, Vec<_>) = paths.iter().cloned().partition(|p| image_paste::is_image_path(p) && p.is_file());
+        if !others.is_empty() {
+            Models::get(cx).toasts.clone().update(cx, |t, cx| t.show("Only images can be dropped into a note", None, cx));
+        }
+        if images.is_empty() {
+            return;
+        }
+        let at_pos = self.geometry.borrow().pos_at(at);
+        if let Some(pos) = at_pos {
+            self.set_selection(Selection::cursor(pos), false, cx);
+        }
+        self.insert_images(images.into_iter().map(ImageInput::File).collect(), cx);
+    }
+
+    /// Inserts an already stored image after the caret's block. When it cannot go in (the note was switched away
+    /// while the file was being stored, or the caret is in the title) a toast says so.
+    pub fn place_image(&mut self, r: &duragon_core::attachments::ImageRef, alt: &str, cx: &mut Context<Self>) {
+        self.place_image_run(r, alt, false, cx);
+    }
+
+    /// `place_image`, or with `after_previous` the image goes right after the one the last call placed. Returns whether it went in.
+    fn place_image_run(&mut self, r: &duragon_core::attachments::ImageRef, alt: &str, after_previous: bool, cx: &mut Context<Self>) -> bool {
+        let note_closed = self.note_id.is_none() && cx.try_global::<Models>().is_some();
+        let tr = if note_closed {
+            None
+        } else {
+            let ty = NodeType::Image { id: r.id.as_str().into(), ext: r.ext.into(), alt: alt.into(), w: r.w, h: r.h };
+            let cmd = if after_previous { commands::insert_image_before_block } else { commands::insert_image };
+            cmd(&self.state, ty, self.now_ms()).tr
+        };
+        match tr {
+            Some(tr) => {
+                self.dispatch(tr, cx);
+                true
+            }
+            None => {
+                let msg = if note_closed { "That note was closed, so the image was not added" } else { "Move the caret into the note's body to add an image" };
+                Models::get(cx).toasts.clone().update(cx, |t, cx| t.show(msg.to_string(), None, cx));
+                false
+            }
         }
     }
 
@@ -1449,6 +1629,7 @@ fn container_of(b: &Node) -> Container {
         NodeType::Paragraph => Container::Text { leaf: 0, role: TextRole::Paragraph },
         NodeType::CodeBlock { language } => Container::Code { leaf: 0, language: language.clone(), rel_pos: 0 },
         NodeType::HorizontalRule => Container::Rule,
+        NodeType::Image { id, ext, alt, w, h } => Container::Image { id: id.clone(), ext: ext.clone(), alt: alt.clone(), w: *w, h: *h, rel_pos: 0 },
         NodeType::Blockquote => Container::Quote(Vec::new()),
         NodeType::BulletList | NodeType::OrderedList { .. } => Container::List { start: None, items: Vec::new() },
         _ => Container::Unknown,
@@ -1498,6 +1679,8 @@ fn active_mind_name(cx: &App) -> String {
 struct Draw<'a, 'b> {
     leaves: &'a [Leaf],
     origin: Pos,
+    /// Where a node selection (a selected image) sits.
+    node_sel: Option<Pos>,
     rc: &'a RenderContext,
     code_scrolls: &'a mut HashMap<u64, ScrollHandle>,
     code_tools: &'a super::code_tools::CodeToolsState,
@@ -1764,6 +1947,71 @@ impl Draw<'_, '_> {
                             ),
                     )
                     .child(tools_el)
+                    .into_any_element()
+            }
+            Container::Image { id, alt, w, h, rel_pos, ext } => {
+                let pos = Pos::new(self.origin.get() + *rel_pos);
+                let selected = self.node_sel == Some(pos);
+                let (dw, dh) = super::images::display_size(*w, *h, f32::MAX);
+                let pic = match super::images::lookup(id) {
+                    Some(p) => p,
+                    None => {
+                        if super::images::begin(id) {
+                            let path = self
+                                .cx
+                                .try_global::<crate::services::Services>()
+                                .and_then(|s| duragon_core::attachments::path(s.dirs.root(), id, ext));
+                            match path {
+                                Some(path) => {
+                                    let id = id.clone();
+                                    self.cx
+                                        .spawn(async move |this, cx| {
+                                            let loaded = cx.background_executor().spawn(async move { super::images::load(&path) }).await;
+                                            super::images::finish(&id, loaded);
+                                            this.update(cx, |_, cx| cx.notify()).ok();
+                                        })
+                                        .detach();
+                                }
+                                None => super::images::finish(id, None),
+                            }
+                        }
+                        super::images::Pic::Loading
+                    }
+                };
+                let body = match pic {
+                    super::images::Pic::Ready(im) => img(ImageSource::Render(im)).size_full().into_any_element(),
+                    super::images::Pic::Loading => div().size_full().bg(t.c.code).into_any_element(),
+                    super::images::Pic::Missing => div()
+                        .size_full()
+                        .bg(t.c.code)
+                        .flex()
+                        .flex_col()
+                        .items_center()
+                        .justify_center()
+                        .gap(px(2.))
+                        .font_family(t.font.serif)
+                        .text_size(px(size * 0.85))
+                        .text_color(t.c.faint)
+                        .child("Image missing")
+                        .child(div().text_size(px(size * 0.7)).child(alt.to_string()))
+                        .into_any_element(),
+                };
+                let mut frame = div().relative().w(px(dw)).max_w_full().aspect_ratio(dw / dh).rounded(px(4.)).overflow_hidden().child(body);
+                if selected {
+                    frame = frame.child(
+                        div().absolute().top_0().left_0().right_0().bottom_0().rounded(px(4.)).border(px(2.)).border_color(t.c.riddle_line),
+                    );
+                }
+                div()
+                    .id(("image-block", u64::from(pos.get())))
+                    .w_full()
+                    .flex()
+                    .on_mouse_down(MouseButton::Left, self.cx.listener(move |this, _, window, cx| {
+                        cx.stop_propagation();
+                        window.focus(&this.focus, cx);
+                        this.set_selection(Selection::Node { pos }, false, cx);
+                    }))
+                    .child(frame)
                     .into_any_element()
             }
             Container::Rule => div()
@@ -2046,6 +2294,7 @@ impl Render for NoteEditor {
             let mut d = Draw {
                 leaves: &p.leaves,
                 origin: origins[k],
+                node_sel: match sel { Selection::Node { pos } => Some(pos), _ => None },
                 rc: &rc,
                 code_scrolls: &mut self.code_scrolls,
                 code_tools: &self.code_tools,
@@ -2185,7 +2434,7 @@ impl Render for NoteEditor {
         if let Some(overlay) = caret_overlay {
             el.caret_slot = Some((overlay.slot, self.focus.clone(), self.caret_visible));
         }
-        el.drop_cursor = self.drag_move.filter(|d| d.active).and_then(|d| d.over).map(|p| (p, t.c.ink.into()));
+        el.drop_cursor = self.drag_move.filter(|d| d.active).and_then(|d| d.over).or(self.file_over.filter(|_| cx.has_active_drag())).map(|p| (p, t.c.ink.into()));
         if let Some(marked) = &self.marked_range {
             el.marked = Some((marked.clone(), t.c.ink.into()));
         }
@@ -2220,6 +2469,18 @@ impl Render for NoteEditor {
             .letter_spacing(px(0.))
             .on_mouse_down(MouseButton::Left, cx.listener(Self::on_mouse_down))
             .on_mouse_move(cx.listener(Self::on_mouse_move))
+            .can_drop(|v, _, _| v.downcast_ref::<ExternalPaths>().is_some())
+            .on_drag_move::<ExternalPaths>(cx.listener(|this, e: &DragMoveEvent<ExternalPaths>, _, cx| {
+                let over = this.geometry.borrow().pos_at(e.event.position);
+                if over != this.file_over {
+                    this.file_over = over;
+                    cx.notify();
+                }
+            }))
+            .on_drop::<ExternalPaths>(cx.listener(|this, paths: &ExternalPaths, window, cx| {
+                this.file_over = None;
+                this.drop_files(&paths.0, window.mouse_position(), cx);
+            }))
             .on_mouse_up(MouseButton::Left, cx.listener(Self::on_mouse_up))
             .on_mouse_up_out(
                 MouseButton::Left,

@@ -7,15 +7,18 @@ use std::path::{Component, Path, PathBuf};
 use anyhow::{anyhow, bail, Result};
 
 use crate::db::Db;
-use crate::export::to_markdown;
+use crate::export::{copy_attachments, to_markdown_with, ImageLinks};
 use crate::model::Folder;
 
+const ATTACHMENTS: &str = "attachments";
 const MAX_NAME_CHARS: usize = 100;
 const MAX_NAME_BYTES: usize = 180;
 
 /// Exports all notes (when `folder_id` is `None`) or all notes within `folder_id` and its descendant
 /// subfolders (when `Some(id)`) into `dir` as `.md` files, preserving folder hierarchy safely.
-pub fn export_notebook_markdown(db: &Db, dir: &Path, folder_id: Option<&str>) -> Result<usize> {
+/// Images go in one `attachments/` folder at the top of `dir`, linked relatively from each note, so a note keeps
+/// its images wherever it sits; a user folder named `attachments` is renamed to make room.
+pub fn export_notebook_markdown(db: &Db, data_root: &Path, dir: &Path, folder_id: Option<&str>) -> Result<usize> {
     let folders = db.list_folders()?;
 
     let folder_map: HashMap<&str, &Folder> = folders.iter().map(|f| (f.id.as_str(), f)).collect();
@@ -35,6 +38,7 @@ pub fn export_notebook_markdown(db: &Db, dir: &Path, folder_id: Option<&str>) ->
 
     let mut used_entries: HashMap<PathBuf, HashSet<String>> = HashMap::new();
     let mut folder_dirs: HashMap<&str, PathBuf> = HashMap::new();
+    used_entries.entry(canon_root.clone()).or_default().insert(ATTACHMENTS.to_string());
     let mut visited: HashSet<&str> = HashSet::new();
 
     if let Some(root_id) = folder_id {
@@ -73,7 +77,14 @@ pub fn export_notebook_markdown(db: &Db, dir: &Path, folder_id: Option<&str>) ->
 
         let safe_dir = ensure_safe_dir(target_dir, &canon_root)?;
         let stem = sanitize_name(&note.title, "Untitled");
-        let content = to_markdown(&note.doc);
+        let depth = safe_dir.strip_prefix(&canon_root).map_or(0, |r| r.components().count());
+        let prefix = format!("{}{ATTACHMENTS}", "../".repeat(depth));
+        let content = to_markdown_with(&note.doc, Some(ImageLinks { root: data_root, prefix: &prefix }));
+        let att_dir = safe_join(&canon_root, ATTACHMENTS, &canon_root)?;
+        if std::fs::symlink_metadata(&att_dir).is_ok_and(|m| m.file_type().is_symlink()) {
+            bail!("refusing to export through symlink directory: {}", att_dir.display());
+        }
+        copy_attachments(data_root, &note.doc, &att_dir)?;
         let used = used_entries.entry(safe_dir.clone()).or_default();
         loop {
             let file_name = unique_entry(used, &stem, ".md");

@@ -1,0 +1,40 @@
+diff --git a/gpui-pre-linux/src/linux/wayland/clipboard.rs b/gpui-pre-linux/src/linux/wayland/clipboard.rs
+index 86dc7da..24f203e 100644
+--- a/gpui-pre-linux/src/linux/wayland/clipboard.rs
++++ b/gpui-pre-linux/src/linux/wayland/clipboard.rs
+@@ -200,9 +200,7 @@ impl Clipboard {
+             return self.contents.clone();
+         }
+ 
+-        let item = offer
+-            .read_text(&self.connection)
+-            .or_else(|| offer.read_image(&self.connection))?;
++        let item = read_offer(offer, &self.connection)?;
+ 
+         self.cached_read = Some(item.clone());
+         Some(item)
+@@ -218,9 +216,7 @@ impl Clipboard {
+             return self.primary_contents.clone();
+         }
+ 
+-        let item = offer
+-            .read_text(&self.connection)
+-            .or_else(|| offer.read_image(&self.connection))?;
++        let item = read_offer(offer, &self.connection)?;
+ 
+         self.cached_primary_read = Some(item.clone());
+         Some(item)
+@@ -255,3 +251,13 @@ impl Clipboard {
+             .unwrap();
+     }
+ }
++
++/// Reads what an offer holds: its text, and its image too when it has both, so a caller can tell a copied picture
++/// from a copied file name. The text entry comes first, so `ClipboardItem::text` is unchanged.
++fn read_offer<T: ReceiveData>(offer: &DataOffer<T>, connection: &Connection) -> Option<ClipboardItem> {
++    let mut entries = offer.read_text(connection).map(|i| i.entries).unwrap_or_default();
++    if let Some(image) = offer.read_image(connection) {
++        entries.extend(image.entries);
++    }
++    (!entries.is_empty()).then_some(ClipboardItem { entries })
++}

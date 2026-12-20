@@ -1,9 +1,10 @@
 #![cfg(unix)]
 mod common;
 use common::fixture;
+use duragon_core::ai::vision::PreparedImage;
 use duragon_core::ai::{cancel, run_claude, AiError, CancelKey, ClaudeRequest};
 use duragon_core::model::AiTask;
-use serde_json::json;
+use serde_json::{json, Value};
 use std::os::unix::fs::PermissionsExt;
 use std::time::{Duration, Instant};
 
@@ -18,6 +19,7 @@ fn req(bin: std::path::PathBuf) -> ClaudeRequest {
         cancel: None,
         bin: Some(bin),
         mcp: None,
+        images: vec![],
     }
 }
 
@@ -137,4 +139,76 @@ async fn notes_search_adds_its_server_and_tools_alongside_web() {
     assert_eq!(config, json!({"mcpServers":{"duragon_notes":{"command":"/opt/duragon","args":["--notes-mcp","/data/duragon.db","note-1"]}}}));
     assert_eq!(at("--allowedTools"), "WebSearch,WebFetch,mcp__duragon_notes__search_notes,mcp__duragon_notes__read_note");
     assert!(args.contains(&"--strict-mcp-config".to_string()));
+}
+
+fn picture(label: &str, mime: &'static str, bytes: &[u8]) -> PreparedImage {
+    PreparedImage { bytes: bytes.to_vec(), mime, label: label.into() }
+}
+
+fn with_pictures(bin: std::path::PathBuf) -> ClaudeRequest {
+    let mut r = req(bin);
+    r.images = vec![
+        picture("Image 1, shown as [image: cat]", "image/jpeg", b"JPEG-BYTES"),
+        picture("Image 2, shown as [image: chart]", "image/png", b"PNG-BYTES"),
+    ];
+    r
+}
+
+#[tokio::test]
+async fn pictures_go_over_stream_json_as_one_user_line() {
+    let dir = tempfile::tempdir().unwrap();
+    let bin = common::stream_claude(dir.path(), &common::stream_lines(json!({"said": true})));
+    assert_eq!(run_claude(with_pictures(bin)).await.unwrap(), json!({"said": true}));
+    let args: Vec<String> =
+        std::fs::read_to_string(dir.path().join("claude-stream.args")).unwrap().lines().map(String::from).collect();
+    let expected: Vec<&str> = vec![
+        "-p", "--model", "haiku", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose",
+        "--json-schema", "{\"type\":\"object\"}", "--system-prompt", "SYS", "--tools", "", "--setting-sources", "",
+        "--strict-mcp-config", "--no-session-persistence", "--disable-slash-commands",
+    ];
+    assert_eq!(args, expected);
+    let stdin = std::fs::read_to_string(dir.path().join("claude-stream.stdin")).unwrap();
+    assert!(stdin.ends_with('\n') && stdin.matches('\n').count() == 1, "{stdin:?}");
+    let line: Value = serde_json::from_str(&stdin).unwrap();
+    assert_eq!((line["type"].as_str(), line["message"]["role"].as_str()), (Some("user"), Some("user")));
+    let content = line["message"]["content"].as_array().unwrap();
+    assert_eq!(content.len(), 3);
+    assert_eq!(content[0]["type"], "text");
+    let text = content[0]["text"].as_str().unwrap();
+    assert!(text.contains("Image 1, shown as [image: cat]") && text.contains("Image 2, shown as [image: chart]"), "{text}");
+    assert!(text.ends_with("hello"), "{text}");
+    assert_eq!(content[1], json!({ "type": "image", "source": { "type": "base64", "media_type": "image/jpeg", "data": "SlBFRy1CWVRFUw==" } }));
+    assert_eq!(content[2]["source"]["media_type"], "image/png");
+}
+
+#[tokio::test]
+async fn a_stream_json_error_result_is_an_error_with_its_message() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut lines = common::stream_lines(json!({}));
+    lines.pop();
+    lines.pop();
+    lines.push(json!({ "type": "result", "is_error": true, "result": "rate limited" }).to_string());
+    let bin = common::stream_claude(dir.path(), &lines);
+    let AiError::Failed(m) = run_claude(with_pictures(bin)).await.unwrap_err() else { panic!("expected failure") };
+    assert!(m.contains("rate limited"), "{m}");
+}
+
+#[tokio::test]
+async fn stream_json_without_an_answer_or_a_result_is_an_error() {
+    let dir = tempfile::tempdir().unwrap();
+    let no_output = vec![json!({ "type": "result", "is_error": false, "result": "text", "structured_output": null }).to_string()];
+    let bin = common::stream_claude(dir.path(), &no_output);
+    let AiError::Failed(m) = run_claude(with_pictures(bin)).await.unwrap_err() else { panic!("expected failure") };
+    assert!(m.contains("no structured_output"), "{m}");
+    let bin = common::stream_claude(dir.path(), &["{\"type\":\"system\"}".into(), "junk".into()]);
+    let AiError::Failed(m) = run_claude(with_pictures(bin)).await.unwrap_err() else { panic!("expected failure") };
+    assert!(m.contains("no result"), "{m}");
+}
+
+#[tokio::test]
+async fn a_call_without_pictures_keeps_the_json_command_line_and_parser() {
+    let (args, stdin) = args_for(false).await;
+    assert!(args.windows(2).any(|w| w == ["--output-format", "json"]), "{args:?}");
+    assert!(!args.iter().any(|a| a == "stream-json" || a == "--verbose" || a == "--input-format"), "{args:?}");
+    assert_eq!(stdin, "hello");
 }

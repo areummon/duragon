@@ -376,13 +376,13 @@ pub fn key(state: &EditorState, key: Key, time_ms: u64) -> Cmd {
                 || title_backspace(&mut tr)
                 || list_keymap_backspace(&mut tr)
                 || blockquote_backspace(&mut tr)
-                || first(&mut tr, &[clear_first_block, delete_selection_cmd, pm::join_backward, pm::select_node_backward])
+                || first(&mut tr, &[clear_first_block, delete_selection_cmd, pm::select_image_backward, pm::join_backward, pm::select_node_backward])
         }
         Key::Delete => {
             last_line_delete(&mut tr)
                 || title_delete(&mut tr)
                 || list_keymap_delete(&mut tr)
-                || first(&mut tr, &[delete_selection_cmd, pm::delete_current_node, pm::join_forward, pm::select_node_forward])
+                || first(&mut tr, &[delete_selection_cmd, pm::delete_current_node, pm::select_image_forward, pm::join_forward, pm::select_node_forward])
         }
     };
     if handled {
@@ -1092,6 +1092,32 @@ pub fn exit_code(state: &EditorState, time_ms: u64) -> Cmd {
 
 /// Inserts a `horizontalRule` block and moves the caret into the following paragraph.
 pub fn insert_horizontal_rule(state: &EditorState, time_ms: u64) -> Cmd {
+    insert_leaf_block(state, time_ms, NodeType::HorizontalRule)
+}
+
+/// Inserts an `image` block (replacing an empty line, else after the current block) and moves the caret into the
+/// following paragraph. `ty` must be a `NodeType::Image`.
+pub fn insert_image(state: &EditorState, ty: NodeType, time_ms: u64) -> Cmd {
+    debug_assert!(matches!(ty, NodeType::Image { .. }));
+    insert_leaf_block(state, time_ms, ty)
+}
+
+/// Inserts an `image` block directly before the caret's block, which is right after the image a previous call placed
+/// (that call left the caret in the block that follows it). The caret stays where it was. Used to drop several images
+/// in a row without each landing after the one before.
+pub fn insert_image_before_block(state: &EditorState, ty: NodeType, time_ms: u64) -> Cmd {
+    debug_assert!(matches!(ty, NodeType::Image { .. }));
+    run(state, Origin::Command, time_ms, |tr| {
+        let doc = tr.doc().clone();
+        let Ok(from) = doc.resolve(tr.selection().from(&doc)) else { return false };
+        if from.parent().ty().kind() == Kind::Title {
+            return false;
+        }
+        tr.insert(Pos::new(from.before(from.depth())), vec![Node::leaf(ty)]).is_ok()
+    })
+}
+
+fn insert_leaf_block(state: &EditorState, time_ms: u64, ty: NodeType) -> Cmd {
     run(state, Origin::Command, time_ms, |tr| {
         let doc = tr.doc().clone();
         let sel = tr.selection();
@@ -1103,7 +1129,7 @@ pub fn insert_horizontal_rule(state: &EditorState, time_ms: u64) -> Cmd {
         let block_after = Pos::new(from.after(from.depth()));
         let empty = from.parent().content_size() == 0;
         if empty {
-            if tr.replace_with(block_before, block_after, vec![Node::leaf(NodeType::HorizontalRule)]).is_err() {
+            if tr.replace_with(block_before, block_after, vec![Node::leaf(ty.clone())]).is_err() {
                 return false;
             }
             let after_hr = Pos::new(block_before.get() + 1);
@@ -1120,7 +1146,7 @@ pub fn insert_horizontal_rule(state: &EditorState, time_ms: u64) -> Cmd {
             tr.set_selection(near);
             true
         } else {
-            if tr.insert(block_after, vec![Node::leaf(NodeType::HorizontalRule)]).is_err() {
+            if tr.insert(block_after, vec![Node::leaf(ty.clone())]).is_err() {
                 return false;
             }
             let after_hr = Pos::new(block_after.get() + 1);
@@ -1574,6 +1600,11 @@ pub fn step_char_pos(doc: &Node, pos: Pos, dir: i32) -> Pos {
 pub fn move_char(state: &EditorState, dir: i32, extend: bool) -> Selection {
     let doc = &state.doc;
     let sel = state.selection;
+    if !extend {
+        if let Some(sel) = move_across_image(doc, sel, dir) {
+            return sel;
+        }
+    }
     if !extend && !sel.is_empty(doc) {
         return Selection::cursor(if dir < 0 { sel.from(doc) } else { sel.to(doc) });
     }
@@ -1584,6 +1615,31 @@ pub fn move_char(state: &EditorState, dir: i32, extend: bool) -> Selection {
     } else {
         Selection::cursor(next)
     }
+}
+
+/// An arrow onto an image selects it as a node; an arrow off a selected image lands the caret in the adjacent text.
+fn move_across_image(doc: &Node, sel: Selection, dir: i32) -> Option<Selection> {
+    if let Selection::Node { pos } = sel {
+        let node = doc.node_at(pos)?;
+        if !matches!(node.ty(), NodeType::Image { .. }) {
+            return None;
+        }
+        let edge = if dir < 0 { pos } else { Pos::new(pos.get() + node.size()) };
+        return crate::state::find_from(&doc.resolve(edge).ok()?, dir, true);
+    }
+    let head = sel.head(doc);
+    let r = doc.resolve(head).ok()?;
+    let at_edge = if dir < 0 { r.parent_offset == 0 } else { r.parent_offset >= r.parent().content_size() };
+    if !r.parent().is_textblock() || !at_edge {
+        return None;
+    }
+    let cut = if dir < 0 { pm::find_cut_before(&r) } else { pm::find_cut_after(&r) }?;
+    let node = if dir < 0 { cut.node_before() } else { cut.node_after() }?;
+    if !matches!(node.ty(), NodeType::Image { .. }) {
+        return None;
+    }
+    let pos = if dir < 0 { cut.pos.get() - node.size() } else { cut.pos.get() };
+    Some(Selection::Node { pos: Pos::new(pos) })
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -1744,6 +1800,21 @@ pub fn move_block_edge(state: &EditorState, end: bool, extend: bool) -> Selectio
     } else {
         Selection::cursor(target)
     }
+}
+
+/// The nearest image between a caret at `head` and `target`, selected as a node. A vertical move that would jump over
+/// a picture stops on it instead, as ProseMirror's arrow keys do.
+pub fn image_between(doc: &Node, head: Pos, target: Pos) -> Option<Selection> {
+    let (lo, hi) = (head.get().min(target.get()), head.get().max(target.get()));
+    let mut found: Vec<u32> = Vec::new();
+    doc.content().nodes_between(lo, hi, &mut |n, pos, _, _| {
+        if matches!(n.ty(), NodeType::Image { .. }) && pos >= lo && pos + n.size() <= hi {
+            found.push(pos);
+        }
+        true
+    }, 0, Some(doc));
+    let pos = if target.get() >= head.get() { found.into_iter().min() } else { found.into_iter().max() }?;
+    Some(Selection::Node { pos: Pos::new(pos) })
 }
 
 pub fn move_doc_edge(state: &EditorState, end: bool, extend: bool) -> Selection {

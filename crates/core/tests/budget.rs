@@ -1,6 +1,6 @@
-use duragon_core::ai::budget::{fit, tokens, Section, Stage, Step, Unit};
+use duragon_core::ai::budget::{fit, fit_images, tokens, Section, SectionImage, Stage, Step, Unit, IMAGE_TOKENS, MAX_IMAGES};
 use duragon_core::ai::prompts::*;
-use duragon_core::doc::{self, Block};
+use duragon_core::doc::{self, Block, ImageAttr};
 use duragon_core::model::*;
 use serde_json::Value;
 
@@ -79,12 +79,12 @@ fn para(words: usize, tag: &str) -> String {
 
 /// A note of 40 paragraphs of 50 words under 4 headings, the cursor in paragraph 25.
 fn long_note() -> Vec<Block> {
-    let mut blocks = vec![Block { text: "Biology".into(), heading: true }];
+    let mut blocks = vec![Block { text: "Biology".into(), heading: true, image: None }];
     for p in 0..40 {
         if p % 10 == 0 {
-            blocks.push(Block { text: format!("Chapter {}", p / 10), heading: true });
+            blocks.push(Block { text: format!("Chapter {}", p / 10), heading: true, image: None });
         }
-        blocks.push(Block { text: para(50, &format!("p{p}w")), heading: false });
+        blocks.push(Block { text: para(50, &format!("p{p}w")), heading: false, image: None });
     }
     blocks
 }
@@ -171,7 +171,7 @@ fn never_cut_sections_survive_any_budget() {
 fn a_single_huge_paragraph_shrinks_around_the_target() {
     let text = para(20_000, "w");
     let target = "w12000 w12001 w12002";
-    let blocks = vec![Block { text: "Huge".into(), heading: true }, Block { text: text.clone(), heading: false }];
+    let blocks = vec![Block { text: "Huge".into(), heading: true, image: None }, Block { text: text.clone(), heading: false, image: None }];
     let (out, cut) = fit(&target_payload("Huge", &blocks, target, 0, TargetIs::JustWritten, &[], "Duragon"), 2_000);
     assert!(!cut.is_empty());
     assert!(tokens(&out) <= 2_000);
@@ -208,4 +208,56 @@ fn blocks_mark_title_and_headings_and_join_to_plain() {
     let b = doc::blocks(&d);
     assert_eq!(b.iter().map(|b| b.heading).collect::<Vec<_>>(), vec![true, true, false]);
     assert_eq!(doc::plain_text(&d), "T\nH\na\nb");
+}
+
+fn picture(n: usize, rank: usize) -> SectionImage {
+    SectionImage { attr: ImageAttr { id: format!("{n:064}"), ext: "png".into() }, marker: format!("[image: {n}]"), rank }
+}
+
+/// A head, then ten words per piece and a picture on every other piece, with piece `k` at distance `k`.
+fn note_with_pictures(pieces: usize) -> Vec<Section> {
+    let mut out = vec![Section::keep("head\n")];
+    for k in 0..pieces {
+        let text = format!("word{k} {}\n", "filler ".repeat(40));
+        let section = Section::droppable(text, Step(Stage::DistantNote, pieces - k), Unit::Words);
+        out.push(if k % 2 == 0 { section.with_image(Some(picture(k, k))) } else { section });
+    }
+    out
+}
+
+#[test]
+fn at_most_four_images_come_back_the_nearest_first_chosen_and_in_note_order() {
+    let sections = note_with_pictures(20);
+    let fitted = fit_images(&sections, 1_000_000, true);
+    let kept: Vec<usize> = fitted.images.iter().map(|i| i.rank).collect();
+    assert_eq!(kept, vec![0, 2, 4, 6]);
+    assert_eq!(kept.len(), MAX_IMAGES);
+    assert!(fit_images(&sections, 1_000_000, false).images.is_empty(), "off, none are picked");
+}
+
+#[test]
+fn each_image_is_counted_against_the_budget() {
+    let sections = note_with_pictures(20);
+    let text = |budget, with| fit_images(&sections, budget, with).text.len();
+    let room = tokens(&fit_images(&sections, 1_000_000, false).text);
+    assert!(text(room, true) < text(room, false), "four pictures leave less room for words");
+    let tight = room + 4 * IMAGE_TOKENS;
+    assert_eq!(fit_images(&sections, tight, true).text, fit_images(&sections, room, false).text);
+    assert_eq!(fit(&sections, room).0, fit_images(&sections, room, false).text, "`fit` is `fit_images` without pictures");
+}
+
+#[test]
+fn an_image_whose_section_was_cut_is_not_sent() {
+    let mut sections = vec![Section::keep("head\n")];
+    for k in 0..20 {
+        let text = format!("word{k} {}\n", "filler ".repeat(40));
+        let image = (k == 0 || k == 19).then(|| picture(k, k));
+        sections.push(Section::droppable(text, Step(Stage::DistantNote, 20 - k), Unit::Words).with_image(image));
+    }
+    let whole = fit_images(&sections, 1_000_000, true);
+    assert_eq!(whole.images.iter().map(|i| i.rank).collect::<Vec<_>>(), vec![0, 19]);
+    let room = tokens(&whole.text);
+    let cut = fit_images(&sections, room / 2 + 2 * IMAGE_TOKENS, true);
+    assert!(cut.text.contains("omitted") && cut.text.contains("word0 ") && !cut.text.contains("word19 "));
+    assert_eq!(cut.images.iter().map(|i| i.rank).collect::<Vec<_>>(), vec![0], "the far image went with its words");
 }

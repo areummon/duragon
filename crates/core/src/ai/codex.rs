@@ -7,6 +7,7 @@ use tokio::io::AsyncWriteExt;
 use super::quiet::{cli_command, CODEX_OFF};
 use super::runner::{AiError, AiRequest};
 use super::schema_util::{extract_json, strict_schema};
+use super::vision;
 use crate::model::ThinkingLevel;
 use crate::private::{self, WorkDir};
 
@@ -63,6 +64,10 @@ pub async fn run_codex(req: &AiRequest) -> Result<Value, AiError> {
         args.push(format!("model_reasoning_effort={}", req.thinking.as_str()));
     }
     args.extend(req.provider.args.iter().cloned());
+    // One argument: the flag takes a list, so a space before the paths would let it swallow the `-` that follows.
+    if let Some(images) = image_files(req, cwd.path()).map_err(|e| AiError::Failed(format!("could not write the note's images for {command}: {e}")))? {
+        args.push(format!("--image={images}"));
+    }
     // Last, so the note's Web switch outranks the writer's own arguments.
     args.extend(["-c".into(), format!("web_search={}", if req.web.is_builtin() { "live" } else { "disabled" })]);
     args.push("-".into());
@@ -75,7 +80,8 @@ pub async fn run_codex(req: &AiRequest) -> Result<Value, AiError> {
         .spawn()
         .map_err(|e| AiError::Failed(format!("could not start {command}: {e}")))?;
 
-    let prompt = format!("{}\n\n---\n\n{}", req.system_prompt, req.payload);
+    let payload = if req.images.is_empty() { req.payload.clone() } else { vision::text_with_intro(&req.payload, &req.images) };
+    let prompt = format!("{}\n\n---\n\n{payload}", req.system_prompt);
     if let Some(mut stdin) = child.stdin.take() {
         tokio::spawn(async move {
             let _ = stdin.write_all(prompt.as_bytes()).await;
@@ -104,4 +110,16 @@ pub async fn run_codex(req: &AiRequest) -> Result<Value, AiError> {
             tail(&stderr, 300)
         ))
     })
+}
+
+/// Writes the note's pictures into `dir`, which goes with the call, and names them for `--image`.
+fn image_files(req: &AiRequest, dir: &std::path::Path) -> std::io::Result<Option<String>> {
+    let mut paths = Vec::new();
+    for (i, image) in req.images.iter().enumerate() {
+        let ext = if image.mime == "image/png" { "png" } else { "jpg" };
+        let path = dir.join(format!("image-{}.{ext}", i + 1));
+        private::options().create_new(true).open(&path)?.write_all(&image.bytes)?;
+        paths.push(path.to_string_lossy().into_owned());
+    }
+    Ok((!paths.is_empty()).then(|| paths.join(",")))
 }

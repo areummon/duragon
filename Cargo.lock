@@ -1813,12 +1813,15 @@ name = "duragon-core"
 version = "0.4.1"
 dependencies = [
  "anyhow",
+ "base64 0.22.1",
  "docx-rs",
+ "image",
  "reqwest",
  "roxmltree 0.20.0",
  "rusqlite",
  "serde",
  "serde_json",
+ "sha2 0.10.9",
  "tempfile",
  "tokio",
  "trash",

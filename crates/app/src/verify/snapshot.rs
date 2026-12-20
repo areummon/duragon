@@ -49,6 +49,21 @@ pub struct EditorSnap {
     pub leaves_with_geometry: usize,
     pub scroll_y: f32,
     pub widgets: Vec<String>,
+    /// Every image block of the note, in reading order.
+    #[serde(default)]
+    pub images: Vec<ImageSnap>,
+}
+
+/// One image block: what the note stores, whether its pixels are cached (`loading`, `ready`, `missing` or `unseen`
+/// when no frame asked for them yet), and whether it is the selected node.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct ImageSnap {
+    pub id: String,
+    pub alt: String,
+    pub width: u32,
+    pub height: u32,
+    pub pixels: String,
+    pub selected: bool,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
@@ -162,5 +177,37 @@ fn editor_snapshot(cx: &App) -> Option<EditorSnap> {
         leaves_with_geometry: view.geometry().borrow().leaves.len(),
         scroll_y: view.scroll_y(),
         widgets: view.active_widgets().to_vec(),
+        images: image_snaps(view),
     })
+}
+
+fn image_snaps(view: &crate::editor::view::NoteEditor) -> Vec<ImageSnap> {
+    use crate::editor::images::{lookup, Pic};
+    use duragon_editor::{NodeType, Selection};
+    let state = view.state();
+    let selected_at = match state.selection {
+        Selection::Node { pos } => Some(pos.get()),
+        _ => None,
+    };
+    let mut out = Vec::new();
+    state.doc.content().nodes_between(0, state.doc.content_size(), &mut |n, pos, _, _| {
+        if let NodeType::Image { id, alt, w, h, .. } = n.ty() {
+            let pixels = match lookup(id) {
+                None => "unseen",
+                Some(Pic::Loading) => "loading",
+                Some(Pic::Ready(_)) => "ready",
+                Some(Pic::Missing) => "missing",
+            };
+            out.push(ImageSnap {
+                id: id.to_string(),
+                alt: alt.to_string(),
+                width: *w,
+                height: *h,
+                pixels: pixels.into(),
+                selected: selected_at == Some(pos),
+            });
+        }
+        true
+    }, 0, Some(&state.doc));
+    out
 }

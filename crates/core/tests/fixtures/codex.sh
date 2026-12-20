@@ -16,6 +16,9 @@ ls -A > "$out/ls"
 (stat -c %a . 2>/dev/null || stat -f %Lp .) > "$out/mode"
 (stat -c %a "$schema" 2>/dev/null || stat -f %Lp "$schema") > "$out/schema-mode"
 cat "$schema" > "$out/schema"
+for a in "$@"; do
+  case "$a" in --image=*) for p in $(echo "${a#--image=}" | tr , " "); do cp "$p" "$out/got-$(basename "$p")"; done ;; esac
+done
 touch left-behind
 [ -f "$out/hang" ] && exec sleep 30
 if [ -z "$skip" ]; then

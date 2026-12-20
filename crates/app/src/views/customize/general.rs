@@ -194,6 +194,20 @@ pub fn render(s: &Settings, t: &Theme, window: &mut Window, cx: &mut App) -> Any
             cx,
         )))
         .child(div().mt(r(22.)).child(switch_row(
+            "gen-show-images",
+            "Show images to AI",
+            Some("Models that can see get the images in your notes. Others read only the image\u{2019}s description. Duragon can\u{2019}t hide emails or keys inside an image."),
+            s.show_images_to_ai,
+            |v, _, cx| {
+                Models::cloned(cx)
+                    .settings
+                    .update(cx, |st, cx| st.update(|s| s.show_images_to_ai = v, cx));
+            },
+            t,
+            window,
+            cx,
+        )))
+        .child(div().mt(r(22.)).child(switch_row(
             "gen-explain-symbols",
             "Explain symbols in formulas",
             Some("Point at a symbol in a formula Duragon writes to see what it stands for. Click it to ask for more."),

@@ -107,6 +107,7 @@ pub fn slash_icon(id: SlashItemId) -> Icon {
         SlashItemId::Blockquote => Icon::TextQuote,
         SlashItemId::CodeBlock => Icon::SquareCode,
         SlashItemId::Divider => Icon::Minus,
+        SlashItemId::Image => Icon::Image,
     }
 }
 

@@ -34,6 +34,21 @@ pub fn doc(blocks: Vec<Value>) -> Value {
 pub struct Block {
     pub text: String,
     pub heading: bool,
+    /// The file an image block shows, when its attrs name one.
+    pub image: Option<ImageAttr>,
+}
+
+/// Which stored attachment an image block points at, as its attrs say it. Untrusted until `attachments::path` accepts it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ImageAttr {
+    pub id: String,
+    pub ext: String,
+}
+
+fn image_attr(n: &Value) -> Option<ImageAttr> {
+    let attrs = n.get("attrs")?;
+    let get = |k: &str| attrs.get(k).and_then(Value::as_str).map(str::to_string);
+    Some(ImageAttr { id: get("id")?, ext: get("ext")? })
 }
 
 fn push_inline(n: &Value, out: &mut String) {
@@ -54,10 +69,27 @@ fn push_inline(n: &Value, out: &mut String) {
     }
 }
 
+/// What an image block reads as in every text derivation. AI readers never see pixels, so this is how they learn
+/// an image is there; the editor crate keeps an identical copy and the corpus tests hold them equal.
+pub fn image_text(n: &Value) -> String {
+    match n.get("attrs").and_then(|a| a.get("alt")).and_then(Value::as_str) {
+        Some(alt) if !alt.is_empty() => format!("[image: {alt}]"),
+        _ => "[image]".into(),
+    }
+}
+
 /// Block text joined by newlines. The frontend derives `plain` the same way.
 pub fn plain_text(doc: &Value) -> String {
     fn walk(n: &Value, out: &mut String, first: &mut bool) {
         let kind = n.get("type").and_then(Value::as_str);
+        if kind == Some("image") {
+            if !*first {
+                out.push('\n');
+            }
+            *first = false;
+            out.push_str(&image_text(n));
+            return;
+        }
         if matches!(kind, Some("title" | "paragraph" | "heading" | "codeBlock")) {
             if !*first {
                 out.push('\n');
@@ -80,10 +112,14 @@ pub fn plain_text(doc: &Value) -> String {
 pub fn blocks(doc: &Value) -> Vec<Block> {
     fn walk(n: &Value, out: &mut Vec<Block>) {
         let kind = n.get("type").and_then(Value::as_str);
+        if kind == Some("image") {
+            out.push(Block { text: image_text(n), heading: false, image: image_attr(n) });
+            return;
+        }
         if matches!(kind, Some("title" | "paragraph" | "heading" | "codeBlock")) {
             let mut text = String::new();
             push_inline(n, &mut text);
-            out.push(Block { text, heading: matches!(kind, Some("title" | "heading")) });
+            out.push(Block { text, heading: matches!(kind, Some("title" | "heading")), image: None });
         } else {
             for c in children(n) {
                 walk(c, out);
@@ -100,6 +136,28 @@ pub fn children(n: &Value) -> &[Value] {
         .and_then(Value::as_array)
         .map(Vec::as_slice)
         .unwrap_or(&[])
+}
+
+/// The `(id, ext)` of every image block in reading order, repeats removed. Attrs are untrusted: resolve them through
+/// `attachments::path`, which refuses anything that is not a hash and a known extension.
+pub fn image_refs(doc: &Value) -> Vec<(String, String)> {
+    fn walk(n: &Value, out: &mut Vec<(String, String)>) {
+        if n.get("type").and_then(Value::as_str) == Some("image") {
+            let attr = |k| n.get("attrs").and_then(|a| a.get(k)).and_then(Value::as_str);
+            if let (Some(id), Some(ext)) = (attr("id"), attr("ext")) {
+                let r = (id.to_string(), ext.to_string());
+                if !out.contains(&r) {
+                    out.push(r);
+                }
+            }
+        }
+        for c in children(n) {
+            walk(c, out);
+        }
+    }
+    let mut out = Vec::new();
+    walk(doc, &mut out);
+    out
 }
 
 /// Deduplicated `attrs.id` values from all `noteLink` nodes in reading order.
@@ -361,4 +419,23 @@ pub fn linked_note_ids_from_json(doc_json: &str) -> Result<Vec<String>, serde_js
     NodeSeed(&mut out).deserialize(&mut de)?;
     de.end()?;
     Ok(out)
+}
+
+#[cfg(test)]
+mod image_tests {
+    use super::*;
+
+    #[test]
+    fn an_image_reads_as_a_placeholder_block() {
+        let d = doc(vec![
+            title("T"),
+            json!({"type": "image", "attrs": {"id": "a", "ext": "png", "alt": "a cat", "width": 1, "height": 1}}),
+            json!({"type": "image", "attrs": {"id": "b", "ext": "png", "alt": "", "width": 1, "height": 1}}),
+            paragraph("after"),
+        ]);
+        assert_eq!(plain_text(&d), "T\n[image: a cat]\n[image]\nafter");
+        let b = blocks(&d);
+        assert_eq!(b.iter().map(|b| b.text.as_str()).collect::<Vec<_>>(), ["T", "[image: a cat]", "[image]", "after"]);
+        assert!(b.iter().all(|b| !b.heading || b.text == "T"));
+    }
 }

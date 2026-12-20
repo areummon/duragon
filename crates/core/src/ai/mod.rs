@@ -15,6 +15,7 @@ pub mod spec;
 pub mod svg;
 pub mod tasks;
 pub mod tools;
+pub mod vision;
 mod veil;
 pub mod web_fetch;
 

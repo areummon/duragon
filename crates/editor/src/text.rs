@@ -43,8 +43,21 @@ fn raw_inline(v: &Value, out: &mut String) {
     }
 }
 
+/// What an image contributes to every text derivation: AI readers never see pixels, so they learn it exists.
+pub fn image_placeholder(alt: &str) -> String {
+    if alt.is_empty() { "[image]".into() } else { format!("[image: {alt}]") }
+}
+
+fn raw_image_text(v: &Value) -> String {
+    image_placeholder(v.get("attrs").and_then(|a| a.get("alt")).and_then(Value::as_str).unwrap_or(""))
+}
+
 fn raw_blocks(v: &Value, out: &mut Vec<Block>) {
     let kind = v.get("type").and_then(Value::as_str);
+    if kind == Some("image") {
+        out.push(Block { text: raw_image_text(v), heading: false });
+        return;
+    }
     if matches!(kind, Some("title" | "paragraph" | "heading" | "codeBlock")) {
         let mut text = String::new();
         raw_inline(v, &mut text);
@@ -57,6 +70,10 @@ fn raw_blocks(v: &Value, out: &mut Vec<Block>) {
 }
 
 fn walk(n: &Node, out: &mut Vec<Block>) {
+    if let NodeType::Image { alt, .. } = n.ty() {
+        out.push(Block { text: image_placeholder(alt), heading: false });
+        return;
+    }
     if let NodeType::Opaque(v) = n.ty() {
         raw_blocks(v, out);
     } else if n.ty().is_textblock() {
@@ -68,8 +85,18 @@ fn walk(n: &Node, out: &mut Vec<Block>) {
     }
 }
 
-fn raw_append_block_text(v: &Value, first: &mut bool, out: &mut String) {
+fn raw_append_block_text(v: &Value, first: &mut bool, out: &mut String, images: bool) {
     let kind = v.get("type").and_then(Value::as_str);
+    if kind == Some("image") {
+        if images {
+            if !*first {
+                out.push('\n');
+            }
+            *first = false;
+            out.push_str(&raw_image_text(v));
+        }
+        return;
+    }
     if matches!(kind, Some("title" | "paragraph" | "heading" | "codeBlock")) {
         if !*first {
             out.push('\n');
@@ -78,14 +105,24 @@ fn raw_append_block_text(v: &Value, first: &mut bool, out: &mut String) {
         raw_inline(v, out);
     } else {
         for c in v.get("content").and_then(Value::as_array).into_iter().flatten() {
-            raw_append_block_text(c, first, out);
+            raw_append_block_text(c, first, out, images);
         }
     }
 }
 
-pub(crate) fn append_block_text(n: &Node, first: &mut bool, out: &mut String) {
+pub(crate) fn append_block_text(n: &Node, first: &mut bool, out: &mut String, images: bool) {
+    if let NodeType::Image { alt, .. } = n.ty() {
+        if images {
+            if !*first {
+                out.push('\n');
+            }
+            *first = false;
+            out.push_str(&image_placeholder(alt));
+        }
+        return;
+    }
     if let NodeType::Opaque(v) = n.ty() {
-        raw_append_block_text(v, first, out);
+        raw_append_block_text(v, first, out, images);
     } else if n.ty().is_textblock() {
         if !*first {
             out.push('\n');
@@ -93,7 +130,7 @@ pub(crate) fn append_block_text(n: &Node, first: &mut bool, out: &mut String) {
         *first = false;
         n.children().iter().for_each(|c| inline_text(c, out));
     } else {
-        n.children().iter().for_each(|c| append_block_text(c, first, out));
+        n.children().iter().for_each(|c| append_block_text(c, first, out, images));
     }
 }
 
@@ -110,17 +147,29 @@ pub fn block_texts(doc: &Node) -> Vec<String> {
     for b in doc.children() {
         let mut s = String::new();
         let mut first = true;
-        append_block_text(b, &mut first, &mut s);
+        append_block_text(b, &mut first, &mut s, true);
         out.push(s);
     }
     out
+}
+
+/// `block_texts` without the `[image: alt]` placeholders, at any depth: the words the writer typed.
+pub fn typed_block_texts(doc: &Node) -> Vec<String> {
+    doc.children()
+        .iter()
+        .map(|b| {
+            let mut s = String::new();
+            append_block_text(b, &mut true, &mut s, false);
+            s
+        })
+        .collect()
 }
 
 /// Block text joined by newlines, as `duragon_core::doc::plain_text`.
 pub fn plain(doc: &Node) -> String {
     let mut out = String::with_capacity(doc.content_size() as usize);
     let mut first = true;
-    append_block_text(doc, &mut first, &mut out);
+    append_block_text(doc, &mut first, &mut out, true);
     out
 }
 

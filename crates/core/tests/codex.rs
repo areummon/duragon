@@ -1,6 +1,7 @@
 #![cfg(unix)]
 mod common;
 use common::fixture;
+use duragon_core::ai::vision::PreparedImage;
 use duragon_core::ai::{run_ai, AiError, AiRequest, WebAccess};
 use duragon_core::model::{ProviderConfig, ProviderKind, ThinkingLevel};
 use serde_json::{json, Value};
@@ -34,6 +35,7 @@ fn request(dir: &Path) -> AiRequest {
         notes_exclude: None,
         mcp_server: None,
         db: None,
+        images: vec![],
     }
 }
 
@@ -127,4 +129,55 @@ async fn codex_is_given_nothing_that_reads_files_and_no_servers_of_the_writers()
     for tool in ["shell_tool", "unified_exec", "view_image"] {
         assert!(args.windows(2).any(|w| w == ["--disable", tool]), "{tool}: {args:?}");
     }
+}
+
+fn picture(label: &str, mime: &'static str, bytes: &[u8]) -> PreparedImage {
+    PreparedImage { bytes: bytes.to_vec(), mime, label: label.into() }
+}
+
+#[tokio::test]
+async fn codex_gets_the_pictures_as_one_image_argument_and_files_that_go_with_the_call() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut req = request(dir.path());
+    req.images = vec![
+        picture("Image 1, shown as [image: cat]", "image/jpeg", b"JPEG-BYTES"),
+        picture("Image 2, shown as [image: chart]", "image/png", b"PNG-BYTES"),
+    ];
+    run_ai(req).await.unwrap();
+    let args = recorded(dir.path(), "args");
+    let args: Vec<&str> = args.lines().collect();
+    let flags: Vec<&&str> = args.iter().filter(|a| a.starts_with("--image")).collect();
+    assert_eq!(flags.len(), 1, "{args:?}");
+    assert_eq!(args.last(), Some(&"-"), "{args:?}");
+    let named = flags[0].strip_prefix("--image=").expect("the paths follow an equals sign");
+    let paths: Vec<&str> = named.split(',').collect();
+    assert_eq!(paths.len(), 2);
+    let cwd = PathBuf::from(recorded(dir.path(), "cwd"));
+    assert!(paths.iter().all(|p| Path::new(p).starts_with(&cwd)), "{paths:?} in {cwd:?}");
+    assert!(paths[0].ends_with(".jpg") && paths[1].ends_with(".png"), "{paths:?}");
+    assert_eq!(std::fs::read(dir.path().join("got-image-1.jpg")).unwrap(), b"JPEG-BYTES");
+    assert_eq!(std::fs::read(dir.path().join("got-image-2.png")).unwrap(), b"PNG-BYTES");
+    let stdin = recorded(dir.path(), "stdin");
+    assert!(stdin.contains("Image 1, shown as [image: cat]") && stdin.contains("Image 2, shown as [image: chart]"), "{stdin}");
+    assert!(stdin.ends_with("hello"));
+    for p in paths {
+        assert!(!Path::new(p).exists(), "{p} was left");
+    }
+}
+
+#[tokio::test]
+async fn codex_without_pictures_gets_no_image_argument_and_the_plain_prompt() {
+    let dir = tempfile::tempdir().unwrap();
+    run_ai(request(dir.path())).await.unwrap();
+    assert!(!recorded(dir.path(), "args").contains("--image"));
+    assert_eq!(recorded(dir.path(), "stdin"), "SYS\n\n---\n\nhello");
+}
+
+#[tokio::test]
+async fn a_picture_label_is_veiled_like_the_note() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut req = request(dir.path());
+    req.images = vec![picture("Image 1, shown as [image: mail ana@example.com]", "image/png", b"P")];
+    run_ai(req).await.unwrap();
+    assert!(!recorded(dir.path(), "stdin").contains("ana@example.com"));
 }

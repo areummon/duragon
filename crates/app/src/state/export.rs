@@ -24,16 +24,19 @@ impl ExportFormat {
     }
 }
 
-/// Writes `duragon_core::export::to_markdown(doc)` to `path`.
-pub fn export_note_markdown(doc: &Value, path: &Path) -> Result<()> {
-    let md = duragon_core::export::to_markdown(doc);
+/// Writes `duragon_core::export::to_markdown_with(doc)` to `path`, and copies the images it links into an
+/// `attachments/` folder beside it (made only when there are images).
+pub fn export_note_markdown(doc: &Value, root: &Path, path: &Path) -> Result<()> {
+    let links = duragon_core::export::ImageLinks { root, prefix: "attachments" };
+    let md = duragon_core::export::to_markdown_with(doc, Some(links));
     std::fs::write(path, md.as_bytes())?;
-    Ok(())
+    let folder = path.parent().unwrap_or_else(|| Path::new("."));
+    duragon_core::export::copy_attachments(root, doc, &folder.join("attachments"))
 }
 
-/// Writes `duragon_core::export::to_docx(doc, path)`.
-pub fn export_note_docx(doc: &Value, path: &Path) -> Result<()> {
-    duragon_core::export::to_docx(doc, path)
+/// Writes `duragon_core::export::to_docx(doc, root, path)`.
+pub fn export_note_docx(doc: &Value, root: &Path, path: &Path) -> Result<()> {
+    duragon_core::export::to_docx(doc, root, path)
 }
 
 /// Markdown-flavoured plain text for the clipboard, as `markdownish`:
@@ -109,6 +112,7 @@ fn md(n: &Value, indent: &str, out: &mut Vec<String>, counter: Option<&mut f64>)
             let lang = attr(n, "language").and_then(Value::as_str).unwrap_or_default();
             out.extend([format!("```{lang}"), inline_text(n), "```".into(), String::new()]);
         }
+        "image" => out.extend([duragon_core::doc::image_text(n), String::new()]),
         "horizontalRule" => out.extend(["---".into(), String::new()]),
         "blockquote" => {
             let mut inner = Vec::new();
@@ -160,7 +164,7 @@ fn md(n: &Value, indent: &str, out: &mut Vec<String>, counter: Option<&mut f64>)
 
 /// Renders a self-contained styled HTML document matching Duragon's typography and colors
 /// for browser print-to-PDF (synthesis amendment 8).
-pub fn render_pdf_html(title: &str, doc: &Value, theme: &Theme) -> String {
+pub fn render_pdf_html(title: &str, doc: &Value, root: &Path, theme: &Theme) -> String {
     let page_title = if title.trim().is_empty() { "Untitled" } else { title.trim() };
     let paper = to_hex(theme.c.paper);
     let ink = to_hex(theme.c.ink);
@@ -172,7 +176,7 @@ pub fn render_pdf_html(title: &str, doc: &Value, theme: &Theme) -> String {
     let mut body_html = String::new();
     if let Some(nodes) = doc.get("content").and_then(Value::as_array) {
         for node in nodes {
-            render_block(node, &mut body_html);
+            render_block(node, root, &mut body_html);
         }
     }
     if body_html.is_empty() {
@@ -259,6 +263,8 @@ pub fn render_pdf_html(title: &str, doc: &Value, theme: &Theme) -> String {
     padding: 0;
     font-size: 13.5px;
   }}
+  img {{ max-width: 100%; height: auto; }}
+  .missing-image {{ color: var(--faint); font-style: italic; }}
   hr {{
     border: 0;
     border-top: 1.5px solid var(--rule);
@@ -289,8 +295,8 @@ pub fn render_pdf_html(title: &str, doc: &Value, theme: &Theme) -> String {
 }
 
 /// Writes the rendered PDF HTML to a temporary `.html` file and returns its path.
-pub fn write_pdf_html_temp(title: &str, doc: &Value, theme: &Theme) -> Result<PathBuf> {
-    let html = render_pdf_html(title, doc, theme);
+pub fn write_pdf_html_temp(title: &str, doc: &Value, root: &Path, theme: &Theme) -> Result<PathBuf> {
+    let html = render_pdf_html(title, doc, root, theme);
     let safe = sanitize_filename(title);
     let stamp = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -321,7 +327,7 @@ pub fn sanitize_filename(raw: &str) -> String {
     }
 }
 
-fn render_block(node: &Value, out: &mut String) {
+fn render_block(node: &Value, root: &Path, out: &mut String) {
     let ty = node.get("type").and_then(Value::as_str).unwrap_or("");
     let children = node.get("content").and_then(Value::as_array);
     match ty {
@@ -356,7 +362,7 @@ fn render_block(node: &Value, out: &mut String) {
             out.push_str("<blockquote>\n");
             if let Some(ch) = children {
                 for child in ch {
-                    render_block(child, out);
+                    render_block(child, root, out);
                 }
             }
             out.push_str("</blockquote>\n");
@@ -365,7 +371,7 @@ fn render_block(node: &Value, out: &mut String) {
             out.push_str("<ul>\n");
             if let Some(ch) = children {
                 for child in ch {
-                    render_block(child, out);
+                    render_block(child, root, out);
                 }
             }
             out.push_str("</ul>\n");
@@ -379,7 +385,7 @@ fn render_block(node: &Value, out: &mut String) {
             }
             if let Some(ch) = children {
                 for child in ch {
-                    render_block(child, out);
+                    render_block(child, root, out);
                 }
             }
             out.push_str("</ol>\n");
@@ -388,7 +394,7 @@ fn render_block(node: &Value, out: &mut String) {
             out.push_str("<li>");
             if let Some(ch) = children {
                 for child in ch {
-                    render_block(child, out);
+                    render_block(child, root, out);
                 }
             }
             out.push_str("</li>\n");
@@ -410,11 +416,26 @@ fn render_block(node: &Value, out: &mut String) {
             }
             out.push_str("</code></pre>\n");
         }
+        "image" => {
+            let alt = escape_html(n_alt(node));
+            let src = attr_str(node, "id")
+                .zip(attr_str(node, "ext"))
+                .and_then(|(id, ext)| duragon_core::attachments::path(root, id, ext))
+                .filter(|p| p.is_file());
+            match src {
+                Some(p) => {
+                    let _ = writeln!(out, "<p><img src=\"{}\" alt=\"{alt}\"></p>", file_url(&p));
+                }
+                None => {
+                    let _ = writeln!(out, "<p class=\"missing-image\">{}</p>", escape_html(&duragon_core::doc::image_text(node)));
+                }
+            }
+        }
         "horizontalRule" => out.push_str("<hr>\n"),
         _ => {
             if let Some(ch) = children {
                 for child in ch {
-                    render_block(child, out);
+                    render_block(child, root, out);
                 }
             }
         }
@@ -458,6 +479,28 @@ fn render_inlines(nodes: &[Value], out: &mut String) {
     }
 }
 
+fn n_alt(node: &Value) -> &str {
+    attr_str(node, "alt").unwrap_or("")
+}
+
+fn attr_str<'a>(n: &'a Value, key: &str) -> Option<&'a str> {
+    n.get("attrs")?.get(key)?.as_str()
+}
+
+/// `file:///...` for an absolute path, with everything outside the URL-safe set percent-encoded.
+fn file_url(p: &Path) -> String {
+    use std::os::unix::ffi::OsStrExt;
+    let mut s = String::from("file://");
+    for &b in p.as_os_str().as_bytes() {
+        if b.is_ascii_alphanumeric() || matches!(b, b'/' | b'-' | b'_' | b'.' | b'~') {
+            s.push(b as char);
+        } else {
+            let _ = write!(s, "%{b:02X}");
+        }
+    }
+    s
+}
+
 fn escape_html(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     for c in s.chars() {
@@ -492,7 +535,7 @@ mod tests {
     fn pdf_html_uses_greene_typography_and_rules() {
         let t = crate::theme::Theme::resolve(&crate::theme::ThemeInputs::default(), false);
         let doc = serde_json::json!({ "type": "doc", "content": [] });
-        let html = super::render_pdf_html("Note", &doc, &t);
+        let html = super::render_pdf_html("Note", &doc, std::path::Path::new("/nonexistent"), &t);
         assert!(html.contains("\"Alegreya\""), "body font should be Alegreya");
         assert!(html.contains("\"Alegreya SC\""), "heading font should be Alegreya SC");
         assert!(html.contains("\"Courier Prime\""), "code font should be Courier Prime");

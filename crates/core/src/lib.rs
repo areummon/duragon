@@ -1,4 +1,5 @@
 pub mod ai;
+pub mod attachments;
 pub mod consent;
 pub mod credentials;
 pub mod db;

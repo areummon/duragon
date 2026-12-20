@@ -71,6 +71,8 @@ fn collect_slice_blocks(nodes: &[Node], out: &mut Vec<String>) {
                     append_inline_text(c, &mut t);
                 }
                 out.push(t);
+            } else if let NodeType::Image { alt, .. } = n.ty() {
+                out.push(crate::text::image_placeholder(alt));
             } else if n.ty().kind() == Kind::HorizontalRule {
                 out.push(String::new());
             } else {
@@ -463,6 +465,14 @@ impl HtmlParser {
                     }
                     "hr" => {
                         self.push_block(Node::leaf(NodeType::HorizontalRule));
+                    }
+                    "img" => {
+                        // Never fetched: a pasted picture keeps only its alt text.
+                        if let Some((_, alt)) = attrs.iter().find(|(k, _)| k.eq_ignore_ascii_case("alt")) {
+                            if !alt.trim().is_empty() {
+                                self.push_text(alt.trim());
+                            }
+                        }
                     }
                     "p" | "div" => {
                         if !self_closing {

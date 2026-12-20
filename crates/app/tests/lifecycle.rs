@@ -159,7 +159,7 @@ fn export_markdown_is_byte_equal_to_core_to_markdown() {
 
     // Also verify pure helper directly.
     let pure_path = tmp.path().join("pure.md");
-    export_note_markdown(&doc, &pure_path).expect("pure export");
+    export_note_markdown(&doc, h.dirs.root(), &pure_path).expect("pure export");
     assert_eq!(std::fs::read(&pure_path).expect("read pure"), expected.as_bytes());
 }
 
@@ -173,7 +173,7 @@ fn export_pdf_generates_valid_styled_html_with_title_and_body() {
     });
 
     let t = h.cx.update(|cx| theme(cx));
-    let html = render_pdf_html("Quarterly Plan", &doc, &t);
+    let html = render_pdf_html("Quarterly Plan", &doc, h.dirs.root(), &t);
 
     assert!(html.starts_with("<!DOCTYPE html>"), "HTML must have doctype");
     assert!(html.contains("<style>"), "HTML must include Duragon styles");

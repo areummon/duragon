@@ -7,14 +7,15 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use super::budget::{fit, Section, Stage};
-use super::local::payload_budget_and_window;
+use super::budget::{fit_images, Section, Stage};
+use super::local::{payload_budget_and_window, sees_images_on_server};
 use super::notes_mcp::NotesSearch;
 use super::prompts;
 use super::runner::{cancel, cancellable, run_ai, run_ai_with_window, AiError, AiRequest, CancelKey, WebAccess};
 use super::search::SearchClient;
 use super::spec::TaskSpec;
 use super::svg;
+use super::vision::{self, Sight};
 use crate::credentials::{env_key, CredentialsStore};
 use crate::db::{Db, NewMessage};
 use crate::doc;
@@ -32,6 +33,8 @@ pub struct Ai {
     /// Local `0600` credentials store for HTTP API keys (with env-var fallback).
     pub credentials: Option<CredentialsStore>,
     /// Notes with a summary call in flight.
+    /// The data folder, where the pictures a note holds live.
+    pub root: PathBuf,
     summarizing: Arc<Mutex<HashSet<String>>>,
 }
 
@@ -209,7 +212,7 @@ fn timeout_of(provider: &ProviderConfig, spec: TaskSpec) -> Duration {
 
 impl Ai {
     pub fn new(db: Db, events: Arc<dyn Events>) -> Self {
-        Self { db, events, bin: None, notes_search: None, credentials: None, summarizing: Arc::default() }
+        Self { db, events, bin: None, notes_search: None, credentials: None, root: PathBuf::new(), summarizing: Arc::default() }
     }
 
     fn resolve_api_key(&self, provider: &ProviderConfig) -> Result<Option<String>> {
@@ -314,6 +317,7 @@ impl Ai {
             notes_exclude,
             mcp_server: self.notes_search.clone(),
             db: Some(self.db.clone()),
+            images: vec![],
         })
     }
 
@@ -326,9 +330,13 @@ impl Ai {
             let mut req = self.request(ctx, task)?;
             let (budget, local_window) =
                 cancellable(req.cancel.clone(), payload_budget_and_window(&req, task.spec().budget)).await?;
-            let (payload, cut) = fit(&payload, budget);
-            trimmed = cut.contains(&Stage::DistantNote);
-            req.payload = payload;
+            let with_images = self.shows_images(ctx, &req).await;
+            let fitted = fit_images(&payload, budget, with_images);
+            trimmed = fitted.stages.contains(&Stage::DistantNote);
+            req.payload = fitted.text;
+            if with_images {
+                req.images = vision::prepare(&self.root, fitted.images).await;
+            }
             run_ai_with_window(req, local_window).await
         }
         .await;
@@ -346,6 +354,18 @@ impl Ai {
                 self.error(note_id, task, &format!("unexpected {} output: {e}", task.as_str()));
                 None
             }
+        }
+    }
+
+    /// Whether this call carries the note's pictures: the writer turned them on, and the model is not known to be blind.
+    async fn shows_images(&self, ctx: &Ctx, req: &AiRequest) -> bool {
+        if !ctx.settings.show_images_to_ai {
+            return false;
+        }
+        match vision::sees_images(&req.provider, &req.model) {
+            Sight::Yes => true,
+            Sight::No => false,
+            Sight::Unknown => sees_images_on_server(req).await != Sight::No,
         }
     }
 
@@ -369,6 +389,7 @@ impl Ai {
             notes_exclude: None,
             mcp_server: None,
             db: None,
+            images: vec![],
         };
         serde_json::from_value(run_ai(req).await.ok()?).ok()
     }
