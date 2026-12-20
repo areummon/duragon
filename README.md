@@ -45,23 +45,23 @@ Download an archive from the [latest release](https://github.com/areummon/durago
 | Platform | Archive |
 | :--- | :--- |
 | Linux (x86_64) | `duragon-<tag>-x86_64-unknown-linux-gnu.tar.gz` |
-| Linux (ARM64), from the next release | `duragon-<tag>-aarch64-unknown-linux-gnu.tar.gz` |
-| Windows (x64) | `duragon-<tag>-x86_64-pc-windows-msvc.zip` |
-| macOS (Apple Silicon) | `duragon-<tag>-aarch64-apple-darwin.tar.gz` |
-| macOS (Intel), from the next release | `duragon-<tag>-x86_64-apple-darwin.tar.gz` |
+| Linux (ARM64) | `duragon-<tag>-aarch64-unknown-linux-gnu.tar.gz` |
 | Linux (x86_64) | `Duragon-<tag>-x86_64.AppImage` |
 | Linux (x86_64) | `Duragon-<tag>-x86_64.flatpak` |
+| Windows (x64) | `duragon-<tag>-x86_64-pc-windows-msvc.zip` |
+| macOS (Apple Silicon) | `duragon-<tag>-aarch64-apple-darwin.tar.gz` |
+| macOS (Intel) | `duragon-<tag>-x86_64-apple-darwin.tar.gz` |
 
 Unpack it and run `duragon`.
 
-Package managers, each available after the next release and once its manifest is published (see [`packaging/`](packaging/README.md)):
+Coming soon: these commands will work once each package is published (see [`packaging/`](packaging/README.md)). None is published yet.
 
 - Arch Linux (AUR): `yay -S duragon-bin`
 - macOS (Homebrew): `brew install --cask areummon/tap/duragon`
 - Windows (Scoop): `scoop bucket add areummon https://github.com/areummon/scoop-bucket`, then `scoop install duragon`
 - Windows (winget): `winget install areummon.Duragon`
 
-For the AppImage, run `chmod +x Duragon-<tag>-x86_64.AppImage`, then run it. For the Flatpak, run `flatpak install --user Duragon-<tag>-x86_64.flatpak`, then `flatpak run io.github.areummon.Duragon`. The Flatpak runs the `claude`, `codex` and `agy` CLIs, and a custom ACP command, on the host through `flatpak-spawn --host`, so they must be installed on the host and signed in there. This needs the `org.freedesktop.Flatpak` bus name, which the manifest grants and which Flatseal can revoke. Its data lives under `~/.var/app/io.github.areummon.Duragon/data/dev.duragon.app/`. Releases up to 0.4.1 used the Flatpak id `dev.duragon.app`; to keep those notes, run `mkdir -p ~/.var/app/io.github.areummon.Duragon/data && mv ~/.var/app/dev.duragon.app/data/dev.duragon.app ~/.var/app/io.github.areummon.Duragon/data/` once, before the first launch of the new Flatpak. The builds are unsigned, so Windows SmartScreen and macOS Gatekeeper warn on the first launch. On macOS, run `xattr -cr` on the unpacked files, or select **Open Anyway** in **System Settings**, **Privacy & Security**.
+For the AppImage, run `chmod +x Duragon-<tag>-x86_64.AppImage`, then run it. For the Flatpak, run `flatpak install --user Duragon-<tag>-x86_64.flatpak`, then `flatpak run io.github.areummon.Duragon`. The Flatpak runs the `claude`, `codex` and `agy` CLIs, and a custom ACP command, on the host through `flatpak-spawn --host`, so they must be installed on the host and signed in there. This needs the `org.freedesktop.Flatpak` bus name, which the manifest grants and which Flatseal can revoke. Its data lives under `~/.var/app/io.github.areummon.Duragon/data/dev.duragon.app/`. Release 0.5.0 changed the Flatpak id from `dev.duragon.app` to `io.github.areummon.Duragon`. To keep notes from earlier Flatpaks, run `mkdir -p ~/.var/app/io.github.areummon.Duragon/data && mv ~/.var/app/dev.duragon.app/data/dev.duragon.app ~/.var/app/io.github.areummon.Duragon/data/` once, before the first launch of the new Flatpak. Notes with images open fine in 0.4.x but may show empty in the old 0.3.x (Tauri) builds, so do not downgrade past 0.4. The builds are unsigned, so Windows SmartScreen and macOS Gatekeeper warn on the first launch. On macOS, run `xattr -cr` on the unpacked files, or select **Open Anyway** in **System Settings**, **Privacy & Security**.
 
 ### AI backends and data
 

@@ -22,15 +22,15 @@
   <url type="vcs-browser">https://github.com/areummon/duragon</url>
   <screenshots>
     <screenshot type="default">
-      <image>https://raw.githubusercontent.com/areummon/duragon/master/packaging/linux/screenshots/writing-and-margin.png</image>
+      <image>https://raw.githubusercontent.com/areummon/duragon/v0.5.0/packaging/linux/screenshots/writing-and-margin.png</image>
       <caption>Duragon asks questions in the margin while you write</caption>
     </screenshot>
     <screenshot>
-      <image>https://raw.githubusercontent.com/areummon/duragon/master/packaging/linux/screenshots/links-and-find.png</image>
+      <image>https://raw.githubusercontent.com/areummon/duragon/v0.5.0/packaging/linux/screenshots/links-and-find.png</image>
       <caption>Note links, backlinks and in-note find</caption>
     </screenshot>
     <screenshot>
-      <image>https://raw.githubusercontent.com/areummon/duragon/master/packaging/linux/screenshots/customize-and-history.png</image>
+      <image>https://raw.githubusercontent.com/areummon/duragon/v0.5.0/packaging/linux/screenshots/customize-and-history.png</image>
       <caption>Revision history, providers and keyboard settings</caption>
     </screenshot>
   </screenshots>
@@ -43,6 +43,11 @@
   </categories>
   <content_rating type="oars-1.1"/>
   <releases>
+    <release version="0.5.0" date="2026-12-19">
+      <description>
+        <p>Notes can hold images: paste, drop, export and import them. Images can optionally be sent to AI models that can see them. New Intel macOS and Linux ARM builds.</p>
+      </description>
+    </release>
     <release version="0.4.1" date="2026-12-17"/>
     <release version="0.4.0" date="2026-12-15"/>
     <release version="0.3.0" date="2026-11-29"/>

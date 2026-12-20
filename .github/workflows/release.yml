@@ -9,7 +9,7 @@ on:
       tag:
         description: 'Release tag name (e.g. v0.3.0)'
         required: true
-        default: 'v0.4.1'
+        default: 'v0.5.0'
       publish:
         description: 'Publish a GitHub Release (untick to only build artifacts)'
         type: boolean
