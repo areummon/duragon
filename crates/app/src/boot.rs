@@ -7,6 +7,8 @@ use gpui_kit::{
     WindowBackgroundAppearance, WindowBounds, WindowOptions,
 };
 
+use duragon_core::host::DEFAULT_APP_ID;
+
 use crate::cursors;
 use crate::dirs::DataDirs;
 use crate::events;
@@ -47,6 +49,7 @@ pub fn start(cx: &mut App, dirs: &DataDirs, rt: tokio::runtime::Handle) -> anyho
 pub fn window_options(cx: &App, window_size: Size<Pixels>) -> WindowOptions {
     WindowOptions {
         titlebar: Some(TitlebarOptions { title: Some("Duragon".into()), ..Default::default() }),
+        app_id: Some(DEFAULT_APP_ID.into()),
         window_bounds: Some(WindowBounds::Windowed(Bounds::centered(None, window_size, cx))),
         // gpui has no window background colour: the root view paints `paper` on its first frame.
         window_background: WindowBackgroundAppearance::Opaque,

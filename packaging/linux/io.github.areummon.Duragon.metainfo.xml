@@ -1,0 +1,52 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>io.github.areummon.Duragon</id>
+  <name>Duragon</name>
+  <summary>A quiet local-first notebook where an AI mind reads along</summary>
+  <developer id="io.github.areummon">
+    <name>areummon</name>
+  </developer>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>MIT</project_license>
+  <description>
+    <p>
+      Duragon is a local-first desktop notebook where an AI mind reads along,
+      asks questions in the margin, answers inline when addressed, and sketches
+      step-by-step diagrams. Notes are stored in SQLite, voice runs offline on CPU,
+      and AI works with local CLIs, HTTP APIs, or local Ollama servers.
+    </p>
+  </description>
+  <launchable type="desktop-id">io.github.areummon.Duragon.desktop</launchable>
+  <url type="homepage">https://github.com/areummon/duragon</url>
+  <url type="bugtracker">https://github.com/areummon/duragon/issues</url>
+  <url type="vcs-browser">https://github.com/areummon/duragon</url>
+  <screenshots>
+    <screenshot type="default">
+      <image>https://raw.githubusercontent.com/areummon/duragon/master/packaging/linux/screenshots/writing-and-margin.png</image>
+      <caption>Duragon asks questions in the margin while you write</caption>
+    </screenshot>
+    <screenshot>
+      <image>https://raw.githubusercontent.com/areummon/duragon/master/packaging/linux/screenshots/links-and-find.png</image>
+      <caption>Note links, backlinks and in-note find</caption>
+    </screenshot>
+    <screenshot>
+      <image>https://raw.githubusercontent.com/areummon/duragon/master/packaging/linux/screenshots/customize-and-history.png</image>
+      <caption>Revision history, providers and keyboard settings</caption>
+    </screenshot>
+  </screenshots>
+  <branding>
+    <color type="primary" scheme_preference="light">#f1ebdd</color>
+    <color type="primary" scheme_preference="dark">#2b2620</color>
+  </branding>
+  <categories>
+    <category>Office</category>
+  </categories>
+  <content_rating type="oars-1.1"/>
+  <releases>
+    <release version="0.4.1" date="2026-12-17"/>
+    <release version="0.4.0" date="2026-12-15"/>
+    <release version="0.3.0" date="2026-11-29"/>
+    <release version="0.2.0" date="2026-11-27"/>
+    <release version="0.1.0" date="2026-11-26"/>
+  </releases>
+</component>

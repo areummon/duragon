@@ -56,32 +56,68 @@ jobs:
           curl -fsSL -o linuxdeploy https://github.com/linuxdeploy/linuxdeploy/releases/download/continuous/linuxdeploy-x86_64.AppImage
           curl -fsSL -o linuxdeploy-plugin-appimage https://github.com/linuxdeploy/linuxdeploy-plugin-appimage/releases/download/continuous/linuxdeploy-plugin-appimage-x86_64.AppImage
           chmod +x linuxdeploy linuxdeploy-plugin-appimage
-          install -Dm644 packaging/linux/dev.duragon.app.metainfo.xml AppDir/usr/share/metainfo/dev.duragon.app.metainfo.xml
+          install -Dm644 packaging/linux/io.github.areummon.Duragon.metainfo.xml AppDir/usr/share/metainfo/io.github.areummon.Duragon.metainfo.xml
           for pair in 32x32:32x32 128x128:128x128 256x256:128x128@2x 512x512:icon; do
-            install -Dm644 "packaging/icons/${pair#*:}.png" "AppDir/usr/share/icons/hicolor/${pair%%:*}/apps/dev.duragon.app.png"
+            install -Dm644 "packaging/icons/${pair#*:}.png" "AppDir/usr/share/icons/hicolor/${pair%%:*}/apps/io.github.areummon.Duragon.png"
           done
           export APPIMAGE_EXTRACT_AND_RUN=1 ARCH=x86_64
           ./linuxdeploy --appdir AppDir \
             --executable target/release/duragon \
             --executable target/release/duragon-voice \
-            --desktop-file packaging/linux/dev.duragon.app.desktop \
-            --icon-file packaging/icons/icon.png --icon-filename dev.duragon.app \
+            --desktop-file packaging/linux/io.github.areummon.Duragon.desktop \
+            --icon-file packaging/icons/icon.png --icon-filename io.github.areummon.Duragon \
             --output appimage
           mv Duragon-*.AppImage "dist-bundles/Duragon-${TAG}-x86_64.AppImage"
 
       - name: Build Flatpak
         run: |
-          sudo apt-get install -y flatpak flatpak-builder
-          flatpak remote-add --user --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo
-          flatpak install --user -y flathub org.freedesktop.Platform//26.08 org.freedesktop.Sdk//26.08
-          flatpak-builder --user --force-clean --repo=flatpak-repo flatpak-build packaging/linux/dev.duragon.app.yml
-          flatpak build-bundle flatpak-repo "dist-bundles/Duragon-${TAG}-x86_64.flatpak" dev.duragon.app
+          docker run --rm --privileged -v "$PWD:/w" -w /w -e TAG -e OWNER="$(id -u):$(id -g)" ghcr.io/flathub-infra/flatpak-github-actions:freedesktop-26.08 bash -ec '
+            flatpak remote-add --system --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo
+            flatpak-builder --install-deps-from=flathub --disable-rofiles-fuse --force-clean --repo=flatpak-repo flatpak-build packaging/flatpak/io.github.areummon.Duragon.yml
+            flatpak build-bundle flatpak-repo "dist-bundles/Duragon-${TAG}-x86_64.flatpak" io.github.areummon.Duragon
+            chown -R "$OWNER" . 2>/dev/null || true
+          '
           ls -lh dist-bundles
 
       - name: Upload Linux bundle
         uses: actions/upload-artifact@v4
         with:
           name: bundles-linux
+          path: dist-bundles/*
+          if-no-files-found: error
+
+  build-linux-arm:
+    runs-on: ubuntu-22.04-arm
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Install Linux build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libasound2-dev libssl-dev pkg-config libwayland-dev libxkbcommon-x11-dev libxcb1-dev libx11-xcb-dev libvulkan-dev libfontconfig-dev
+
+      - uses: dtolnay/rust-toolchain@1.100.1
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Build release binaries
+        run: |
+          cargo build --release -p duragon-app --bin duragon
+          cargo build --release -p duragon-voice --bin duragon-voice
+
+      - name: Stage Linux archive
+        run: |
+          TAG="${GITHUB_REF_NAME}"
+          if [ "${GITHUB_EVENT_NAME}" = "workflow_dispatch" ]; then
+            TAG="${{ github.event.inputs.tag }}"
+          fi
+          mkdir -p dist-bundles stage
+          cp target/release/duragon target/release/duragon-voice stage/
+          tar -C stage -czf "dist-bundles/duragon-${TAG}-aarch64-unknown-linux-gnu.tar.gz" duragon duragon-voice
+
+      - name: Upload Linux ARM bundle
+        uses: actions/upload-artifact@v4
+        with:
+          name: bundles-linux-arm
           path: dist-bundles/*
           if-no-files-found: error
 
@@ -115,19 +151,23 @@ jobs:
 
   build-macos:
     runs-on: macos-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        target: [aarch64-apple-darwin, x86_64-apple-darwin]
     steps:
       - uses: actions/checkout@v7
 
       - uses: dtolnay/rust-toolchain@1.100.1
         with:
-          targets: aarch64-apple-darwin
+          targets: ${{ matrix.target }}
 
       - uses: Swatinem/rust-cache@v2
 
       - name: Build release binaries
         run: |
-          cargo build --release --target aarch64-apple-darwin -p duragon-app --bin duragon
-          cargo build --release --target aarch64-apple-darwin -p duragon-voice --bin duragon-voice
+          cargo build --release --target ${{ matrix.target }} -p duragon-app --bin duragon
+          cargo build --release --target ${{ matrix.target }} -p duragon-voice --bin duragon-voice
 
       - name: Stage macOS archive
         run: |
@@ -136,19 +176,19 @@ jobs:
             TAG="${{ github.event.inputs.tag }}"
           fi
           mkdir -p dist-bundles stage
-          cp target/aarch64-apple-darwin/release/duragon target/aarch64-apple-darwin/release/duragon-voice stage/
-          tar -C stage -czf "dist-bundles/duragon-${TAG}-aarch64-apple-darwin.tar.gz" duragon duragon-voice
+          cp target/${{ matrix.target }}/release/duragon target/${{ matrix.target }}/release/duragon-voice stage/
+          tar -C stage -czf "dist-bundles/duragon-${TAG}-${{ matrix.target }}.tar.gz" duragon duragon-voice
           ls -lh dist-bundles
 
       - name: Upload macOS bundle
         uses: actions/upload-artifact@v4
         with:
-          name: bundles-macos
+          name: bundles-macos-${{ matrix.target }}
           path: dist-bundles/*
           if-no-files-found: error
 
   publish:
-    needs: [build-linux, build-windows, build-macos]
+    needs: [build-linux, build-linux-arm, build-windows, build-macos]
     if: github.event_name == 'push' || github.event.inputs.publish == 'true'
     runs-on: ubuntu-latest
     permissions:
