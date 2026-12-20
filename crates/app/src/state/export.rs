@@ -489,10 +489,22 @@ fn attr_str<'a>(n: &'a Value, key: &str) -> Option<&'a str> {
 
 /// `file:///...` for an absolute path, with everything outside the URL-safe set percent-encoded.
 fn file_url(p: &Path) -> String {
-    use std::os::unix::ffi::OsStrExt;
+    #[cfg(unix)]
+    let (path, keep_colon) = {
+        use std::os::unix::ffi::OsStrExt;
+        (p.as_os_str().as_bytes().to_vec(), false)
+    };
+    #[cfg(windows)]
+    let (path, keep_colon) = {
+        let mut s = p.to_string_lossy().replace('\\', "/");
+        if !s.starts_with('/') {
+            s.insert(0, '/');
+        }
+        (s.into_bytes(), true)
+    };
     let mut s = String::from("file://");
-    for &b in p.as_os_str().as_bytes() {
-        if b.is_ascii_alphanumeric() || matches!(b, b'/' | b'-' | b'_' | b'.' | b'~') {
+    for b in path {
+        if b.is_ascii_alphanumeric() || matches!(b, b'/' | b'-' | b'_' | b'.' | b'~') || (keep_colon && b == b':') {
             s.push(b as char);
         } else {
             let _ = write!(s, "%{b:02X}");
@@ -518,6 +530,18 @@ fn escape_html(s: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[cfg(unix)]
+    #[test]
+    fn file_url_percent_encodes_unix_path_bytes() {
+        assert_eq!(super::file_url(std::path::Path::new("/tmp/a b/é.png")), "file:///tmp/a%20b/%C3%A9.png");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn file_url_turns_drive_path_into_file_url() {
+        assert_eq!(super::file_url(std::path::Path::new(r"C:\a b\x.png")), "file:///C:/a%20b/x.png");
+    }
+
     /// Expected strings come from master's `markdownish` under node: `tests/fixtures/markdownish_oracle.sh`.
     #[test]
     fn markdownish_matches_master_byte_for_byte() {
