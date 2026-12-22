@@ -33,16 +33,16 @@ Run state is in `$RUN/env` (`RUN`, `SOCK`, `PID`, `ROOT`). Set `DURAGON_VERIFY_R
 $S/doctor.sh
 ```
 
-Read-only. Checks the PID is alive and is this checkout's `target/debug/duragon`, the data dir is under `/tmp/duragon-verify`, the socket exists, and `wait ready` holds. Run it first whenever anything looks off. Exit 0 means worth driving.
+Read-only. Checks the PID is alive and is this checkout's `target/debug/duragon`, the data dir is under `/tmp/duragon-verify`, the socket exists, and `wait ready` holds (an app that does not answer in 10 s fails). Run it first whenever anything looks off. Exit 0 means worth driving.
 
 ## Drive
 
 `$S/drive.sh <command>` is `duragon-drive` aimed at the current run. Commands come from `crates/app/src/verify/drive.rs` and `bin/duragon-drive.rs`. Snapshot fields are built in `verify/snapshot.rs`.
 
-- `snapshot` returns JSON state: `ready`, `failure`, `open_note_id`, `open_note_title`, `notes[]` (id, title, folder_id, has_open_question), `folders[]`, `minds[]`, `layers[]` (what is open, such as `modal:customize:general`, `chat`, `modal:palette`, `find-bar`, `sidebar:pinned`), `sidebar`, `toast`, `just_my_words`, `last_action`, `theme`, `threads` (count, open_count, open_id, thinking), `editor` (blocks, widgets such as `inline-answer:<id>`, scroll_y).
+- `snapshot` returns JSON state: `ready`, `failure`, `open_note_id`, `open_note_title`, `notes[]` (id, title, folder_id, has_open_question), `folders[]`, `minds[]`, `layers[]` (what is open, such as `modal:customize:general`, `chat`, `modal:palette`, `find-bar`, `sidebar:pinned`, `sidebar:peek`), `sidebar`, `toast`, `toast_action`, `just_my_words`, `last_action`, `theme`, `threads` (count, open_count, open_id, thinking), `voice`, `editor` (blocks, widgets such as `inline-answer:<id>` and `q-mark:<id>`, scroll_y, and `images[]` with id, alt, width, height, selected and `pixels`: `unseen`, `loading`, `ready` or `missing`).
 - `keys "ctrl-n"` sends space-separated gpui keystrokes straight to the window (no focus needed). `type "text"` types characters. `Mod` is `ctrl` on Linux. It sends key-down only. GPUI presses a focused button on key-up of Enter or Space (`ClickEvent::Keyboard`), so `tab` moves the focus ring through a dialog, but `enter` or `space` on a focused button does nothing live (proven 2026-12-17 in Customize).
-- `wait ready [ms]` and `wait note_drawn [ms]`. Any other predicate errors.
-- `action open_note '{"id":"<id>"}'`, `action scroll_note '{"y":300}'`, `action scroll_code '{"index":0,"x":50}'`.
+- `wait ready [ms]` and `wait note_drawn [ms]`. Any other predicate errors. A wait that times out prints `"held": false` and still exits 0, so read the answer, not the exit code.
+- `action open_note '{"id":"<id>"}'`, `action scroll_note '{"y":300}'`, `action scroll_code '{"index":0,"x":50}'`, `action insert_image_file '{"path":"/abs/file.png"}'` (stores the file and inserts it at the caret; answers `inserting` at once, then poll `editor.images` or `toast`).
 - `click` and `hover` are accepted but always answer `error: there is nothing to act on yet`. The `TestId` names (`NoteRow`, `SidebarTrash`, ...) exist in `verify/test_id.rs` and are used by headless tests, not by the live driver.
 
 Default chords (`state/keymap.rs`): `ctrl-k` find or start a note, `ctrl-n` new note, `ctrl-j` chat, `ctrl-,` settings, `ctrl-f` find in note, `ctrl-shift-c` copy note, `ctrl-shift-e` export, `ctrl-shift-.` just my words, `ctrl-enter` ask Mind about selection, `escape` closes the newest open surface.
@@ -51,7 +51,9 @@ Drive limits. The live driver cannot click or press a focused button, so the sid
 
 The machine has no `python3`, `jq` or `sqlite3`. `snapshot` prints pretty JSON, so read fields with `grep '"open_note_title"'`, or flatten with `tr -d '\n '` and `grep -o '"layers":\[[^]]*\]'`. Count notes with `grep -c '"has_open_question"'`. Write the snapshot to a file before grepping it: piping into a reader that exits early panics `duragon-drive` with a broken pipe.
 
-Pause 0.5 to 1 s after a key that opens a surface or a new note before typing, or the text is lost. Poll `snapshot` for AI results instead of sleeping long.
+Pause 0.5 to 1 s after a key that opens a surface or a new note before typing, or the text is lost. Poll `snapshot` for AI results and `widgets` instead of trusting one read.
+
+The desktop pointer reaches this window. A pointer at its left edge opens `sidebar:peek`, and a stray click can open a dialog (both seen 2026-12-22). Check that `layers` is what the recipe expects before each step, and send `escape` or relaunch if it is not.
 
 ## Evidence
 
@@ -76,7 +78,7 @@ Verified 2026-12-15 while the user's release `duragon` was open: a second instan
 $S/cleanup.sh
 ```
 
-Kills only the PID recorded in `$RUN/env` (after checking `/proc/$PID/exe` is this checkout's binary), removes `$RUN/data` and the socket, and keeps `$RUN/evidence`, `app.log`, `build.log`. Run it after a failed attempt too. Never `pkill duragon` or kill by name: the user's own window has the same name. Delete old runs under `/tmp/duragon-verify/` only when their evidence is no longer needed.
+Kills only the PID recorded in `$RUN/env` (after checking `/proc/$PID/exe` is this checkout's binary, even if a later build replaced the file), removes `$RUN/data` and the socket, and keeps `$RUN/evidence`, `app.log`, `build.log`. Exits 1 if the process survives. Run it after a failed attempt too. Never `pkill duragon` or kill by name: the user's own window has the same name. Delete old runs under `/tmp/duragon-verify/` only when their evidence is no longer needed.
 
 ## Headless visual parity (`parity`)
 
@@ -120,6 +122,7 @@ Idle CPU: start the release binary with `--data-dir <temp>` on a live Wayland wi
 
 ## Gotchas
 
-- AI features need a `claude` CLI. The app runs `$DURAGON_CLAUDE_BIN`, else `claude` from PATH, and the default provider is the Claude CLI. With no CLI installed, an addressed line or a chat message fails with no reply. `launch.sh --fake-claude` sets `DURAGON_CLAUDE_BIN` to a script that returns one canned answer to every call, logging calls to `$RUN/claude.calls` and stdin to `$RUN/claude.stdin` (each request's `TARGET` line says which passage it was about). The answer parses as an addressed-line or chat reply, a margin question and a selection question alike (`said: true`, `kind: question`, `quote: "monad"`, `message`, `drawing: false`). A margin question therefore lands only on a line containing "monad". A drawn reply cannot be shown live: `drawing: true` chains a Draw call that needs `{svg}`, which the fake does not return. Prove answer quality with the real CLI (`cargo test -p duragon-core --test real_cli -- --ignored --nocapture <test>`) and drawings with headless `p7_chat_drawings.rs`.
+- AI features need a `claude` CLI. The app runs `$DURAGON_CLAUDE_BIN`, else `claude` from PATH, and the default provider is the Claude CLI. With no CLI installed, an addressed line or a chat message fails with no reply. `launch.sh --fake-claude` sets `DURAGON_CLAUDE_BIN` to a script that returns one canned answer to every call, logging calls to `$RUN/claude.calls` and stdin to `$RUN/claude.stdin` (each request's `TARGET` line says which passage it was about). The answer parses as an addressed-line or chat reply, a margin question and a selection question alike (`said: true`, `kind: question`, `quote: "monad"`, `message`, `drawing: false`). A margin question therefore lands only on a line containing "monad". A drawn reply cannot be shown live: `drawing: true` chains a Draw call that needs `{svg}`, which the fake does not return. Prove answer quality with the real CLI (`cargo test -p duragon-core --test real_cli -- --ignored --nocapture <test>`) and drawings headless: `p7_chat_drawings.rs` covers SVG theming and the enlarge dialog, and the `parity` states `chat-reply-light` and `chat-reply-dark` render a seeded reply.
+- A toast's 6 s lifetime runs only while the window is active and the pointer is off it. Driver keys do not focus the window, so a toast can stay in `snapshot.toast` and in screenshots for the whole run. An old toast is not a new failure.
 - The window theme follows the system. The test machine is dark.
 - `target/` is per worktree. A first build in a new worktree takes minutes and gigabytes. Clean the worktree's target dir when finished with it.

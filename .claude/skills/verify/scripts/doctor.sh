@@ -7,10 +7,13 @@ RUN_LINK=${DURAGON_VERIFY_RUN:-/tmp/duragon-verify/current}
 fail=0
 if kill -0 "$PID" 2>/dev/null; then echo "ok   pid $PID alive"; else echo "FAIL pid $PID not running"; fail=1; fi
 EXE=$(readlink "/proc/$PID/exe" 2>/dev/null || true)
+EXE=${EXE% (deleted)}  # a later cargo build replaces the file; the process is still ours
 [ "$EXE" = "$ROOT/target/debug/duragon" ] && echo "ok   binary $EXE" || { echo "FAIL binary is '$EXE', want $ROOT/target/debug/duragon"; fail=1; }
 case "$RUN" in /tmp/duragon-verify/*) echo "ok   data dir $RUN/data (temp)";; *) echo "FAIL run dir outside /tmp/duragon-verify"; fail=1;; esac
 [ -S "$SOCK" ] && echo "ok   socket $SOCK" || { echo "FAIL no socket"; fail=1; }
-OUT=$("$ROOT/target/debug/duragon-drive" --socket "$SOCK" wait ready 3000 2>&1) && echo "ok   ready: $(echo $OUT | tr -d '\n ')" || { echo "FAIL not ready: $OUT"; fail=1; }
-DB=$("$ROOT/target/debug/duragon-drive" --socket "$SOCK" snapshot 2>/dev/null | grep -m1 '"failure"' || true)
+# A timed-out wait prints "held": false and still exits 0, so read the answer. `timeout` covers a wedged app that never answers.
+OUT=$(timeout 10 "$ROOT/target/debug/duragon-drive" --socket "$SOCK" wait ready 3000 2>&1)
+case "$OUT" in *'"held": true'*) echo "ok   ready";; *) echo "FAIL not ready: ${OUT:-no answer in 10 s}"; fail=1;; esac
+DB=$(timeout 10 "$ROOT/target/debug/duragon-drive" --socket "$SOCK" snapshot 2>/dev/null | grep -m1 '"failure"' || true)
 echo "info $DB"
 exit $fail
