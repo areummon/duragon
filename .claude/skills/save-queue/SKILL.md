@@ -25,17 +25,18 @@ Each is a rule in the model. The harm is what the user would see if it broke.
 Run the check when a change touches any file in the coverage table, or adds code that writes a note's `doc` or calls `Saves`. To see what changed since the model was last confirmed:
 
 ```sh
-git diff --stat f0043bd -- crates/app/src/state/saves.rs crates/app/src/editor/view.rs crates/app/src/state/session.rs crates/app/src/boot.rs crates/core/src/db/notes.rs
+git diff --stat d67bdb8 -- crates/app/src/state/saves.rs crates/app/src/editor/view.rs crates/app/src/state/session.rs crates/app/src/boot.rs crates/core/src/db/notes.rs crates/app/src/state/voice.rs
 ```
 
-### Coverage (sync commit `f0043bd`, 2026-12-17)
+### Coverage (sync commit `d67bdb8`, 2026-12-22)
 
-The model was confirmed to describe this code at commit `f0043bd`, the fix from PR #10. Each action in the model is one indivisible step in the code: one `Saves` method or one `this.update` closure on the UI thread, or the one background write in `Saves::kick`, which runs under the `write_gate` lock.
+The model was confirmed to describe this code at commit `d67bdb8`. Each action in the model is one indivisible step in the code: one `Saves` method or one `this.update` closure on the UI thread, or the one background write in `Saves::kick`, which runs under the `write_gate` lock.
 
 | Model action | Code |
 |---|---|
-| `Commit`, `PutVals` | `EditorView::commit_save` → `Saves::put_node` → `put_pending` (refuses while `refusing`) |
-| `EditorFlush`, `Flushed` | `EditorView::flush` → `Saves::flushed` |
+| `Commit`, `PutVals` | `NoteEditor::commit_save` → `Saves::put_node` → `put_pending` (refuses while `refusing`) |
+| `LateStart`, `LateLand` | `NoteEditor::insert_images` → `place_image_run`, and `Voice::pump_listen` → `insert_transcript_into_target`: work that starts while the window is open and edits the note when it finishes, even after close. `retire` clears `note_id`, so an image for a note that was left is dropped |
+| `EditorFlush`, `Flushed` | `NoteEditor::flush` → `Saves::flushed` |
 | `Kick` | `Saves::kick`: takes `pending`, reads the `write_gate` generation, spawns the write |
 | `DbWrite` | The `Services::query` closure in `kick`: skips when the generation moved, else `Db::save_note_raw` (fails with "note not found" for a deleted note) |
 | `Landed`, `Overtaken` | `Saves::landed`: ignores a slot not in flight; Ok, skipped, or a failure whose `write_gate` generation close moved past → kick; Err with newer words → kick; Err → put the failed copy back, tell waiters false, arm the retry |
@@ -43,8 +44,8 @@ The model was confirmed to describe this code at commit `f0043bd`, the fix from 
 | `StartHold`, `Drain`, `FlushAnswered` | `Saves::hold`, `Saves::drain` (sets `refusing` in the same turn it finds nothing waiting) |
 | `Work`, `Show` | `Db::restore_revision` then `s.show(note)` in `Session::restore_revision`; `trash.delete` in `Session::leave_and_delete` |
 | `Release`, `Forget` | `Saves::release`; `Saves::forget` in `Session::delete_note` after the hold |
-| `Leave`, `Reopen` | `Session::leave` → `EditorView::retire`; `Session::open` (wait_hold, flushed, then load) |
-| `Close` | `boot.rs` `on_window_should_close` → `EditorView::flush_sync` → `Saves::store_all_now_node` |
+| `Leave`, `Reopen` | `Session::leave` → `NoteEditor::retire`; `Session::open` (wait_hold, flushed, then load) |
+| `Close` | `boot.rs` `on_window_should_close` → `NoteEditor::flush_sync` → `Saves::store_all_now_node` |
 
 Move the sync commit forward, here and in the `git diff` line above, only after you confirm the model describes the code at the new commit.
 
@@ -56,7 +57,7 @@ $S/check.sh              # the code as it is
 $S/check.sh mutations    # every deliberate break must be caught
 ```
 
-The checker is everystate 0.4.13, a TLA+ model checker with TLC's language and exit codes. It needs no Java. `check.sh` runs it through `npx -y everystate@0.4.13`; the first run downloads it. Each run takes about a second. `scripts/trace.mjs` prints the verdict and, for a failure, the shortest trace with only the variables that change at each step.
+The checker is everystate 0.4.13, a TLA+ model checker with TLC's language and exit codes. It needs no Java. `check.sh` runs it through `npx -y --prefer-offline everystate@0.4.13`; the first run downloads it, and later runs need no network. Each run takes about a second. `scripts/trace.mjs` prints the verdict and, for a failure, the shortest trace with only the variables that change at each step.
 
 Exit codes: 0 nothing found, 12 an invariant broke, 13 a property broke, 150 or 151 the spec or config does not parse. `check.sh mutations` exits 1 if a break goes uncaught.
 
@@ -65,9 +66,10 @@ Read every result with the `/statechart` skill. It turns each broken rule into i
 ### Bounds and assumptions
 
 - One note. Notes do not share a slot, so the queue's races are within one note; `write_gate` is per note.
-- `MaxV = 4` versions (edits plus restored drafts), `MaxFails = 1` failed write, `MaxHolds = 2` holds queued at once. Raising them to `MaxV = 6`, `MaxFails = 2` (169,887 states) takes under a second and finds nothing.
+- `MaxV = 4` versions (edits plus restored drafts), `MaxFails = 1` failed write, `MaxHolds = 2` holds queued at once. Raising them to `MaxV = 6`, `MaxFails = 2` (367,670 states) takes under a second and finds nothing.
 - Words are versions: each edit and each restored draft gets a larger number, so "older words" means a smaller number.
 - After window close the model lets every already-started step keep running. That is what happens on macOS, where GPUI's default `QuitMode::Explicit` keeps the app alive after its window closes. On Linux the process quits when the window closes.
+- One late edit is on its way at a time. It may also land in the note after it was left and reopened, which dictation can do and an image cannot, so the model allows more orders than the code there.
 - `EditorFlush` may run as a separate step after `Commit`. In the code they run in one call, so the model allows more orders than the code, never fewer.
 
 ### Not covered
@@ -76,6 +78,9 @@ Read every result with the `/statechart` skill. It turns each broken rule into i
 - `undo_delete`, the trash dialog, and switching between two notes (a second slot).
 - The debounce timer itself. The model lets the editor commit at any time, which covers any debounce delay.
 - A write already out when the window closes: `store_all_now` does not wait for it, by design ("A write already out is not waited for."). The model checks what was waiting or in the editor.
+- Quitting before a late edit is saved. An image still being stored or speech still being transcribed when the app quits is lost: close stores only what is in the editor. On Linux closing the window quits.
+- Image files. The model covers the note's text, not whether the attachment file is on disk.
+- Which note dictation lands in. It goes to the note open when the words arrive (a second slot).
 - Liveness ("the words are eventually stored"): the rules are safety rules. `AtRestEverythingStored` covers the resting state.
 
 ## Findings
@@ -95,6 +100,10 @@ This model found it on `CloseStoresWords`, and from the same cause on `AtRestEve
 Harm: on macOS, where closing the window does not quit the app, the last words before closing were replaced by older ones after one failed write. Commit `099c185` (2026-12-13, "close-flush race") added `write_gate` for writes in flight and left this path out.
 
 The fix passes each write's generation to `landed`, which drops a failed copy whose generation was overtaken (`Overtaken` in the model). The break `noOvertakenCheck` removes that check again and must fail on `CloseStoresWords`. Regression test: `lifecycle_races::a_failed_write_retried_after_close_cannot_overwrite_what_close_stored`.
+
+### Edits that land after window close were not in the model (2026-12-22)
+
+Not a bug: the code keeps every promise with them. Until this date the model let words appear only while the window was open, but an image being stored (since `1b723dd`) or speech being transcribed can edit the note after close, and `Saves` then writes it. A write gate that stayed shut after close would have lost those words, and the old model passed with that break. `LateStart` and `LateLand` add the path, and the standing break `gateStaysShut` must fail on `AtRestEverythingStored`.
 
 ## When the check fails
 
