@@ -24,6 +24,8 @@ PID=$!
 printf 'RUN=%s\nSOCK=%s\nPID=%s\nROOT=%s\n' "$RUN" "$SOCK" "$PID" "$ROOT" >"$RUN/env"
 ln -sfn "$RUN" /tmp/duragon-verify/current 2>/dev/null || { mkdir -p /tmp/duragon-verify; ln -sfn "$RUN" /tmp/duragon-verify/current; }
 for _ in $(seq 40); do [ -S "$SOCK" ] && break; sleep 0.25; done
-"$ROOT/target/debug/duragon-drive" --socket "$SOCK" wait ready 15000 >/dev/null \
+# A timed-out wait prints "held": false and still exits 0, so read the answer.
+READY=$(timeout 20 "$ROOT/target/debug/duragon-drive" --socket "$SOCK" wait ready 15000 2>&1 || true)
+[[ "$READY" == *'"held": true'* ]] \
   || { echo "not ready; see $RUN/app.log" >&2; bash "$HERE/cleanup.sh" "$RUN" >&2; exit 1; }
 echo "$RUN"

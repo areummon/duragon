@@ -15,6 +15,7 @@ The maintained source for what to verify in Duragon and how. Read this, then the
 - `scripts/drive.sh` is `duragon-drive`. Prefer `keys` and `type`. `click` and `hover` do not work live yet, and `enter` or `space` cannot press a focused button (key-down only).
 - Read state with `snapshot` fields, not pixels, then confirm with a screenshot.
 - After a key that opens a surface or a note, wait about 0.5 s before typing.
+- Check `layers` before each recipe. The desktop pointer can open the sidebar or a dialog in this window.
 - Reset with `scripts/cleanup.sh` then `scripts/launch.sh` when a recipe needs the baseline again.
 
 ## Proof and skip reporting
@@ -30,7 +31,7 @@ Each file has an H1, one paragraph, then the H2s `Sub-features`, `How to get to 
 
 ## Features
 
-- [Editor](./editor.md) covers new notes, titles, typing, find in note, just my words, copy and export.
+- [Editor](./editor.md) covers new notes, titles, typing, images, find in note, just my words, copy and export.
 - [Notes sidebar, find palette and trash](./notes-sidebar.md) covers the library, switching notes, the palette, delete and restore, history.
 - [Inline replies and margin threads](./inline-replies.md) covers addressing Duragon in a line and Mind's margin questions.
 - [Side chat](./side-chat.md) covers the chat panel.

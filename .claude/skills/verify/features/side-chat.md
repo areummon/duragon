@@ -7,7 +7,7 @@ A panel on the right where the user talks to Duragon about the open note. It sho
 - `chat-toggle` open and close the panel.
 - `chat-send` send a message and get an answer.
 - `chat-actions` Copy, Clear, Pin, Close in the header.
-- `chat-drawing` a reply that comes with a drawing (headless only).
+- `chat-drawing` a reply that comes with a drawing (not live).
 - `chat-voice` spoken replies (not mapped live: needs a microphone and a voice setup).
 
 ## How to get to it (user POV)
@@ -25,10 +25,13 @@ Preconditions: `launch.sh --fake-claude`, `doctor.sh` exit 0.
 - **Side effect.** `$RUN/claude.calls` gained at least one line (a chat send can also start a summary or about-you call).
 - **Close.** `drive.sh keys escape`. `snapshot.layers` is `[]`. `ctrl-j` reopens it with the conversation kept, and `ctrl-j` again closes it.
 
-Proven live 2026-12-17 with the fake CLI: open, send, canned answer rendered, escape, reopen with history, toggle closed.
+Proven live 2026-12-22 with the fake CLI: open, send, canned answer rendered, escape, reopen with history, toggle closed.
 
 ## Gotchas
 
-- With no `claude` CLI and no fake, the send fails: source shows an error toast and `duragon: ai error (chat): …` in `app.log`. Without `--fake-claude` the app runs the real `claude` on PATH if there is one.
-- Copy, Clear, Pin and Close are mouse targets (Copy and Clear appear once there are messages). Cover them and drawn replies with `tests/p7_chat_drawings.rs` headless.
+- With no `claude` CLI and no fake, the send fails: a toast `Couldn’t reach the model: …` (`--test f3_dogfood_fixes`) and `duragon: ai error (chat): …` in `app.log`. Without `--fake-claude` the app runs the real `claude` on PATH if there is one.
+- Copy, Clear, Pin and Close are mouse targets (Copy and Clear appear once there are messages), and no test clicks them. What exists: clearing in core (`cargo test -p duragon-core --test chat_summary`), and seeded pictures of a reply and of the pinned panel (`parity` states `chat-reply-*`, `chat-pinned-*`). Report the clicks as unverified.
+- `--test p7_chat_drawings` covers send, waiting and reply, SVG theming and the drawing dialog.
+- `Ctrl+J` does nothing while a dialog is open.
+- A send carries the note's images only when "Show images to AI" is on (off by default).
 - The fake answer proves wiring only.
