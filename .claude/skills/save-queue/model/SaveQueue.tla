@@ -4,7 +4,7 @@
 (* note, with the editor that feeds it (crates/app/src/editor/view.rs), the *)
 (* two holds that use it (Session::restore_revision and                     *)
 (* Session::leave_and_delete in crates/app/src/state/session.rs) and window *)
-(* close (boot.rs -> EditorView::flush_sync -> Saves::store_all_now).       *)
+(* close (boot.rs -> NoteEditor::flush_sync -> Saves::store_all_now).       *)
 (*                                                                         *)
 (* Each action is one indivisible step in the code: one `Saves` method or   *)
 (* one `this.update` closure on the UI thread, or the one background DB     *)
@@ -26,7 +26,7 @@ DELETED == 100
 Max(a, b) == IF a >= b THEN a ELSE b
 
 VARIABLES
-    ed, edDirty, edOpen,   \* EditorView: newest words, `dirty`, editor shows this note
+    ed, edDirty, edOpen,   \* NoteEditor: newest words, `dirty`, editor shows this note
     nv,                    \* last version number handed out
     pending, inFlight,     \* Slot.pending (0 = none), Slot.in_flight
     retry,                 \* Slot.retry is set
@@ -42,10 +42,11 @@ VARIABLES
     lie,                   \* a `flushed` caller was told "landed" while its words were not in SQLite
     closed, closeNeed,     \* window closed; words store_all_now had to store
     deleted, toForget,     \* the note is deleted; `forget` still to run
+    late,                  \* an image being stored or speech being transcribed, whose edit is still to come
     fails
 
 vars == <<ed, edDirty, edOpen, nv, pending, inFlight, retry, waiters, writes, landings, gate,
-          hq, hp, flushRes, refusing, db, accepted, lie, closed, closeNeed, deleted, toForget, fails>>
+          hq, hp, flushRes, refusing, db, accepted, lie, closed, closeNeed, deleted, toForget, late, fails>>
 edVars == <<ed, edDirty, edOpen, nv>>
 kickVars == <<pending, inFlight, retry, waiters, writes, lie, flushRes>>
 holdVars == <<hq, hp, refusing>>
@@ -84,23 +85,39 @@ Init ==
     /\ writes = {} /\ landings = {} /\ gate = 0
     /\ hq = <<>> /\ hp = "drain" /\ flushRes = "none" /\ refusing = FALSE
     /\ db = 1 /\ accepted = 1 /\ lie = FALSE
-    /\ closed = FALSE /\ closeNeed = 0 /\ deleted = FALSE /\ toForget = FALSE /\ fails = 0
+    /\ closed = FALSE /\ closeNeed = 0 /\ deleted = FALSE /\ toForget = FALSE /\ late = FALSE /\ fails = 0
 
 (* The writer types: the editor holds newer words, not yet given to Saves. *)
 Type ==
     /\ edOpen /\ ~closed /\ nv < MaxV
     /\ nv' = nv + 1 /\ ed' = nv + 1 /\ edDirty' = TRUE
     /\ UNCHANGED <<edOpen, pending, inFlight, retry, waiters, writes, landings, gate, holdVars,
-                   flushRes, db, accepted, lie, closed, closeNeed, deleted, toForget, fails>>
+                   flushRes, db, accepted, lie, closed, closeNeed, deleted, toForget, late, fails>>
 
-(* EditorView::commit_save (debounce fired, or flush): Saves::put_node. Refused words stay dirty. *)
+(* NoteEditor::insert_images stores a file off the UI thread, and voice.rs transcribes speech; the edit comes when
+   that is done. Both start from the open window. *)
+LateStart ==
+    /\ edOpen /\ ~closed /\ ~late
+    /\ late' = TRUE
+    /\ UNCHANGED <<edVars, kickVars, landings, gate, holdVars, db, accepted, closed, closeNeed, deleted, toForget, fails>>
+
+(* The edit lands (place_image_run, insert_transcript_into_target): it makes the open editor dirty even after window close, since
+   flush_sync leaves the note open. With the note left, or a file that is no image, nothing is edited. *)
+LateLand ==
+    /\ late /\ late' = FALSE
+    /\ \/ /\ edOpen /\ nv < MaxV
+          /\ nv' = nv + 1 /\ ed' = nv + 1 /\ edDirty' = TRUE
+       \/ UNCHANGED <<nv, ed, edDirty>>
+    /\ UNCHANGED <<edOpen, kickVars, landings, gate, holdVars, db, accepted, closed, closeNeed, deleted, toForget, fails>>
+
+(* NoteEditor::commit_save (debounce fired, or flush): Saves::put_node. Refused words stay dirty. *)
 Commit ==
     /\ edOpen /\ edDirty /\ ~RefusesPut
     /\ edDirty' = FALSE
     /\ PutVals(ed)
-    /\ UNCHANGED <<ed, edOpen, nv, landings, gate, holdVars, db, closed, closeNeed, deleted, toForget, fails>>
+    /\ UNCHANGED <<ed, edOpen, nv, landings, gate, holdVars, db, closed, closeNeed, deleted, toForget, late, fails>>
 
-(* EditorView::flush after commit: Saves::flushed registers a waiter and kicks when idle. *)
+(* NoteEditor::flush after commit: Saves::flushed registers a waiter and kicks when idle. *)
 Flushed(isHold) ==
     LET w == [need |-> accepted, hold |-> isHold] IN
     IF inFlight
@@ -111,13 +128,13 @@ Flushed(isHold) ==
 EditorFlush ==
     /\ edOpen /\ ~edDirty /\ ~closed /\ Busy /\ ~refusing /\ Cardinality(waiters) < 2
     /\ Flushed(FALSE)
-    /\ UNCHANGED <<edVars, landings, gate, holdVars, db, accepted, closed, closeNeed, deleted, toForget, fails>>
+    /\ UNCHANGED <<edVars, landings, gate, holdVars, db, accepted, closed, closeNeed, deleted, toForget, late, fails>>
 
 (* The query in Saves::kick on the DB worker, under the write_gate lock: skipped when the generation moved. *)
 DbWrite ==
     \E w \in writes :
         /\ writes' = writes \ {w}
-        /\ IF w.gen # gate /\ Mutation # "noGate"
+        /\ IF (w.gen # gate /\ Mutation # "noGate") \/ (gate # 0 /\ Mutation = "gateStaysShut")
            THEN /\ landings' = landings \cup {[v |-> w.v, gen |-> w.gen, res |-> "skip"]}
                 /\ UNCHANGED <<db, fails>>
            ELSE IF deleted     \* save_note_raw: "note not found"
@@ -130,7 +147,7 @@ DbWrite ==
                    /\ landings' = landings \cup {[v |-> w.v, gen |-> w.gen, res |-> "err"]}
                    /\ UNCHANGED db
     /\ UNCHANGED <<edVars, pending, inFlight, retry, waiters, gate, holdVars, flushRes, accepted, lie,
-                   closed, closeNeed, deleted, toForget>>
+                   closed, closeNeed, deleted, toForget, late>>
 
 (* A failed write whose generation close has moved past: close stored words at least as new. *)
 Overtaken(l) == l.gen # gate /\ Mutation # "noOvertakenCheck"
@@ -147,7 +164,7 @@ Landed ==
            ELSE /\ pending' = IF Mutation = "dropFailedWrite" THEN 0 ELSE l.v
                 /\ inFlight' = FALSE /\ retry' = TRUE /\ writes' = writes
                 /\ Tell(waiters, Mutation = "flushLiesOnError")
-        /\ UNCHANGED <<edVars, gate, holdVars, db, accepted, closed, closeNeed, deleted, toForget, fails>>
+        /\ UNCHANGED <<edVars, gate, holdVars, db, accepted, closed, closeNeed, deleted, toForget, late, fails>>
 
 (* The retry timer set in Saves::landed fires after RETRY_MS. *)
 RetryFire ==
@@ -155,14 +172,14 @@ RetryFire ==
     /\ IF ~inFlight /\ pending # 0
        THEN Kick(pending, waiters)
        ELSE /\ retry' = FALSE /\ UNCHANGED <<pending, inFlight, waiters, writes, lie, flushRes>>
-    /\ UNCHANGED <<edVars, landings, gate, holdVars, db, accepted, closed, closeNeed, deleted, toForget, fails>>
+    /\ UNCHANGED <<edVars, landings, gate, holdVars, db, accepted, closed, closeNeed, deleted, toForget, late, fails>>
 
 (* Session::restore_revision / leave_and_delete call Saves::hold. A delete first leaves the note (Leave). *)
 StartHold(k) ==
     /\ ~closed /\ Len(hq) < MaxHolds /\ ~deleted /\ "delete" \notin {hq[i] : i \in 1..Len(hq)}
     /\ IF k = "restore" THEN edOpen ELSE ~edOpen
     /\ hq' = Append(hq, k)
-    /\ UNCHANGED <<edVars, kickVars, landings, gate, hp, refusing, db, accepted, closed, closeNeed, deleted, toForget, fails>>
+    /\ UNCHANGED <<edVars, kickVars, landings, gate, hp, refusing, db, accepted, closed, closeNeed, deleted, toForget, late, fails>>
 
 (* One turn of Saves::drain: store what waits, or start refusing in the same turn. *)
 Drain ==
@@ -172,11 +189,11 @@ Drain ==
        ELSE IF Mutation = "lateRefuse"
        THEN /\ hp' = "refuse" /\ UNCHANGED <<refusing, kickVars>>
        ELSE /\ refusing' = TRUE /\ hp' = "work" /\ UNCHANGED kickVars
-    /\ UNCHANGED <<edVars, landings, gate, hq, db, accepted, closed, closeNeed, deleted, toForget, fails>>
+    /\ UNCHANGED <<edVars, landings, gate, hq, db, accepted, closed, closeNeed, deleted, toForget, late, fails>>
 
 LateRefuse ==   \* only reachable under Mutation = "lateRefuse"
     /\ hp = "refuse" /\ refusing' = TRUE /\ hp' = "work"
-    /\ UNCHANGED <<edVars, kickVars, landings, gate, hq, db, accepted, closed, closeNeed, deleted, toForget, fails>>
+    /\ UNCHANGED <<edVars, kickVars, landings, gate, hq, db, accepted, closed, closeNeed, deleted, toForget, late, fails>>
 
 (* drain awaits its `flushed`: landed -> drain again; failed -> the hold fails without its work. *)
 FlushAnswered ==
@@ -184,7 +201,7 @@ FlushAnswered ==
     /\ flushRes' = "none"
     /\ hp' = IF flushRes = "true" THEN "drain" ELSE "release"
     /\ UNCHANGED <<edVars, pending, inFlight, retry, waiters, writes, lie, landings, gate, hq, refusing,
-                   db, accepted, closed, closeNeed, deleted, toForget, fails>>
+                   db, accepted, closed, closeNeed, deleted, toForget, late, fails>>
 
 (* The hold's work: Db::restore_revision, or Trash::delete. Either may fail. *)
 Work ==
@@ -196,7 +213,7 @@ Work ==
           /\ db' = DELETED /\ deleted' = TRUE /\ hp' = "release"
           /\ UNCHANGED nv
        \/ /\ hp' = "release" /\ UNCHANGED <<nv, db, deleted>>
-    /\ UNCHANGED <<ed, edDirty, edOpen, kickVars, landings, gate, hq, refusing, accepted, closed, closeNeed, toForget, fails>>
+    /\ UNCHANGED <<ed, edDirty, edOpen, kickVars, landings, gate, hq, refusing, accepted, closed, closeNeed, toForget, late, fails>>
 
 (* restore_revision's `s.show(note)`: the old editor retires (its commit is refused), the restored draft shows. *)
 Show ==
@@ -204,36 +221,36 @@ Show ==
     /\ IF edOpen /\ edDirty /\ ~RefusesPut THEN PutVals(ed) ELSE UNCHANGED <<accepted, kickVars>>
     /\ IF edOpen THEN ed' = db ELSE UNCHANGED ed
     /\ edDirty' = FALSE
-    /\ UNCHANGED <<edOpen, nv, landings, gate, hq, refusing, db, closed, closeNeed, deleted, toForget, fails>>
+    /\ UNCHANGED <<edOpen, nv, landings, gate, hq, refusing, db, closed, closeNeed, deleted, toForget, late, fails>>
 
 (* Saves::release: stop refusing, give the next hold its turn. leave_and_delete then forgets a deleted note. *)
 Release ==
     /\ hp = "release"
     /\ refusing' = FALSE /\ hq' = Tail(hq) /\ hp' = "drain"
     /\ toForget' = (toForget \/ (Head(hq) = "delete" /\ deleted))
-    /\ UNCHANGED <<edVars, kickVars, landings, gate, db, accepted, closed, closeNeed, deleted, fails>>
+    /\ UNCHANGED <<edVars, kickVars, landings, gate, db, accepted, closed, closeNeed, deleted, late, fails>>
 
 (* Saves::forget, after the delete's hold released. *)
 Forget ==
     /\ toForget /\ toForget' = FALSE
     /\ pending' = 0 /\ retry' = FALSE /\ inFlight' = FALSE /\ writes' = writes
     /\ Tell(waiters, FALSE)
-    /\ UNCHANGED <<edVars, landings, gate, holdVars, db, accepted, closed, closeNeed, deleted, fails>>
+    /\ UNCHANGED <<edVars, landings, gate, holdVars, db, accepted, closed, closeNeed, deleted, late, fails>>
 
-(* Session::leave -> EditorView::retire: commit, then stop saving this note. *)
+(* Session::leave -> NoteEditor::retire: commit, then stop saving this note. *)
 Leave ==
     /\ edOpen /\ ~closed
     /\ IF edDirty /\ ~RefusesPut THEN PutVals(ed) ELSE UNCHANGED <<accepted, kickVars>>
     /\ edOpen' = FALSE /\ edDirty' = FALSE
-    /\ UNCHANGED <<ed, nv, landings, gate, holdVars, db, closed, closeNeed, deleted, toForget, fails>>
+    /\ UNCHANGED <<ed, nv, landings, gate, holdVars, db, closed, closeNeed, deleted, toForget, late, fails>>
 
 (* Session::open: wait_hold, flushed, then load the note from SQLite. *)
 Reopen ==
     /\ ~edOpen /\ ~deleted /\ ~closed /\ hq = <<>> /\ ~Busy
     /\ edOpen' = TRUE /\ ed' = db /\ edDirty' = FALSE
-    /\ UNCHANGED <<nv, kickVars, landings, gate, holdVars, db, accepted, closed, closeNeed, deleted, toForget, fails>>
+    /\ UNCHANGED <<nv, kickVars, landings, gate, holdVars, db, accepted, closed, closeNeed, deleted, toForget, late, fails>>
 
-(* Window close: EditorView::flush_sync -> Saves::store_all_now_node, written straight to SQLite. *)
+(* Window close: NoteEditor::flush_sync -> Saves::store_all_now_node, written straight to SQLite. *)
 Close ==
     /\ ~closed
     /\ closed' = TRUE /\ edDirty' = FALSE
@@ -249,10 +266,10 @@ Close ==
                        /\ db' = IF deleted THEN db ELSE p
                        /\ closeNeed' = IF deleted THEN 0 ELSE p
                   ELSE /\ closeNeed' = 0 /\ UNCHANGED <<gate, db>>
-    /\ UNCHANGED <<ed, edOpen, nv, inFlight, waiters, writes, lie, flushRes, landings, holdVars, deleted, toForget, fails>>
+    /\ UNCHANGED <<ed, edOpen, nv, inFlight, waiters, writes, lie, flushRes, landings, holdVars, deleted, toForget, late, fails>>
 
 Next ==
-    \/ Type \/ Commit \/ EditorFlush \/ DbWrite \/ Landed \/ RetryFire
+    \/ Type \/ LateStart \/ LateLand \/ Commit \/ EditorFlush \/ DbWrite \/ Landed \/ RetryFire
     \/ StartHold("restore") \/ StartHold("delete") \/ Drain \/ LateRefuse \/ FlushAnswered
     \/ Work \/ Show \/ Release \/ Forget \/ Leave \/ Reopen \/ Close
 
@@ -263,7 +280,7 @@ TypeOK ==
     /\ ed \in 0..MaxV /\ nv \in 1..MaxV /\ pending \in 0..MaxV /\ accepted \in 0..MaxV
     /\ db \in (0..MaxV) \cup {DELETED}
     /\ hp \in {"drain", "waitFlush", "refuse", "work", "show", "release"}
-    /\ flushRes \in {"none", "true", "false"} /\ Len(hq) \in 0..MaxHolds
+    /\ late \in BOOLEAN /\ flushRes \in {"none", "true", "false"} /\ Len(hq) \in 0..MaxHolds
 
 (* Newer words are never overwritten by older ones, and a deleted note stays deleted. *)
 NeverOlderWords == [][db' >= db]_db

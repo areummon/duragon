@@ -8,7 +8,8 @@
 set -uo pipefail
 HERE=$(cd "$(dirname "$0")" && pwd)
 MODEL="$HERE/../model"
-ES=(npx -y everystate@0.4.13)
+# --prefer-offline: once downloaded, a run needs no network. Without it npx asks the registry every time and can hang.
+ES=(npx -y --prefer-offline everystate@0.4.13)
 
 run() {
   local cfg=$1
